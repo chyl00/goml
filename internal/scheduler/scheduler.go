@@ -1,0 +1,445 @@
+// Package scheduler 实现任务调度循环：ticker 驱动，轮询 PG 中的 Queued/Blocked 任务。
+// 设计要点：
+//   - Queued：尝试 AcquireSlot，成功则 Transition Queued→Running
+//   - Blocked：检查依赖，满足后推进到 Queued（有并发限制）或 Running（无限制）
+//   - Simulator（学习用）：Running 且 updated_at 超时 → Complete Succeeded(90%)/Failed(10%)
+//   - 阶段 2 换成 K8s 事件驱动，本文件保留为学习骨架
+package scheduler // scheduler 层：调度核心，不感知 HTTP/K8s，只调 store
+
+import (
+	"context"       // 上下文（取消信号）
+	"encoding/json" // cron task_spec 反序列化
+	"fmt"           // 错误包装 + ID 生成
+	"log"           // 调度日志
+	"math/rand"     // 模拟器：随机成功/失败
+	"time"          // ticker 间隔 + 超时判断
+
+	"base/internal/config"       // 配置（TickInterval / ConcurrencyLimits / Simulate）
+	cronpkg "base/internal/cron" // cron 表达式匹配（第一梯队-1，避免与函数名冲突）
+	"base/internal/model"        // 领域模型（Phase）
+	"base/internal/store"        // 仓储接口
+	"base/internal/types"        // TaskSpec（cron task_spec 解析）
+)
+
+// Run 启动调度循环：在独立 goroutine 中运行，直到 ctx 取消。
+// 设计：ticker 驱动轮询（每 TickInterval 毫秒一次 tick），生产可用 K8s watch/informer 事件驱动替代。
+// 参数：
+//
+//	ctx → 生命周期控制（收到取消信号后退出循环）
+//	cfg → 全局配置（TickInterval/ConcurrencyLimits/Simulate/CronEnabled 等）
+//	st  → 仓储接口（store.Store，对接 PG 状态机）
+func Run(ctx context.Context, cfg *config.Config, st store.Store) {
+	// ticker 间隔：TickInterval=0 或负数时用默认 500ms
+	interval := time.Duration(cfg.Scheduler.TickInterval) * time.Millisecond
+	if interval <= 0 {
+		interval = 500 * time.Millisecond // 默认 500ms
+	}
+	ticker := time.NewTicker(interval) // 定时器：每隔 interval 触发一次 ticker.C
+	defer ticker.Stop()                // 主函数返回时停止定时器（防泄漏）
+	log.Printf("scheduler started (tick=%v)", interval)
+
+	// 主循环：select 多路等待（ctx 取消 或 ticker 触发）
+	for {
+		select {
+		case <-ctx.Done(): // 收到取消信号（SIGTERM/超时）
+			log.Println("scheduler stopped")
+			return
+		case <-ticker.C: // 每隔 interval 触发一次
+			tick(ctx, cfg, st)
+		}
+	}
+}
+
+// tick 单次调度：依次处理 Cron → Gang → Queued → Blocked → Simulator → 终态清理 → 重试退避 → 抢占 → 弹性伸缩。
+// 设计：每一步独立执行，单步失败不影响其他步骤（best-effort 调度）。
+// 参数：ctx → 上下文；cfg → 配置；st → 仓储接口
+func tick(ctx context.Context, cfg *config.Config, st store.Store) {
+	// ⓪ Cron 定时任务触发（第一梯队-1，对标 Argo Workflows CronWorkflows）
+	// 到点自动创建任务，cronEnabled=false 时跳过
+	checkCron(ctx, cfg, st)
+	// ⓪b Sensor 外部事件触发（第二梯队-9，对标 Argo Sensors）
+	// HTTP sensor 轮询 source URL，2xx 视为就绪后触发任务
+	checkSensors(ctx, cfg, st)
+	// ① Gang Scheduling：全有或全无（第二梯队-6，对标 Volcano Gang Scheduling）
+	// gangSize > 1 的任务必须同时拿到所有名额才放行，否则全等
+	wakeGang(ctx, cfg, st)
+	// ② Queued 任务：尝试获取并发名额（AcquireSlot）
+	// 成功 → Transition Queued→Running；失败 → 保持 Queued 等下个 tick
+	wakeQueued(ctx, cfg, st)
+	// ③ Blocked 任务：检查依赖是否满足（CheckDeps）
+	// 依赖满足 → Queued（有并发限制）或 Running（无限制）
+	wakeBlocked(ctx, cfg, st)
+	// ④ Simulator：模拟 Running 任务完成（学习用）
+	// K8s 事件驱动接入后此步由 Controller 替代
+	if cfg.Scheduler.Simulate {
+		simulate(ctx, cfg, st)
+	}
+	// ⑤ 终态任务自动清理（对标 K8s TTLSecondsAfterFinished）
+	// terminal_at < now - TTL 的任务从 PG 删除，task_event 保留（审计追溯）
+	cleanupTerminal(ctx, cfg, st)
+	// ⑥ Failed 任务重试退避（对标 K8s BackoffLimit + 指数退避）
+	// 退避到期后重置为 Pending 重新调度
+	retryBackoff(ctx, cfg, st)
+	// ⑦ 优先级抢占：高优任务无名额时抢占低优（第二梯队-7，对标 Kueue Preemption）
+	// 高优 Queued 任务等待 >30s 后抢占同分组低优 Running 任务
+	preempt(ctx, cfg, st)
+	// ⑧ 弹性伸缩：根据队列深度动态调整 worker 副本（第三梯队-13，对标 K8s HPA）
+	elasticScale(ctx, cfg, st)
+}
+
+// checkCron 检查到期定时任务，到点自动创建任务（第一梯队-1，对标 Argo Workflows CronWorkflows）。
+// 流程：ListDueCronJobs → cronMatch 表达式匹配 → fireCronJob 创建任务 → UpdateCronJobLastRun。
+// 参数：ctx → 上下文；cfg → 配置（CronEnabled=false 时跳过）；st → 仓储接口
+func checkCron(ctx context.Context, cfg *config.Config, st store.Store) {
+	// 配置开关：cronEnabled=false 时完全跳过（降级为手动触发）
+	if !cfg.Scheduler.CronEnabled {
+		return
+	}
+	// 列出到期的 cron 任务（ListDueCronJobs 返回 enabled 且 last_run 不在当前周期的任务）
+	jobs, err := st.ListDueCronJobs(ctx)
+	if err != nil {
+		log.Printf("scheduler: list due cron: %v", err)
+		return
+	}
+	now := time.Now()
+	for _, j := range jobs {
+		// 类型断言：store 返回 any，需断言为具体类型 CronJobRow
+		r, ok := j.(store.CronJobRow)
+		if !ok {
+			continue
+		}
+		// 匹配 cron 表达式（如 "0 */5 * * *" 每 5 分钟）
+		matched, err := cronMatch(r.Expression, now)
+		if err != nil || !matched {
+			continue
+		}
+		// 解析 task_spec 并创建任务（best-effort，失败不阻塞其他 cron）
+		_ = fireCronJob(ctx, st, r)
+		// 更新 last_run_at（防止同一周期内重复触发）
+		_ = st.UpdateCronJobLastRun(ctx, r.ID)
+		log.Printf("scheduler: cron fired %s (expr=%s)", r.ID, r.Expression)
+	}
+}
+
+// checkSensors 检查到期 sensor，到点自动创建任务（第二梯队-9，对标 Argo Sensors）。
+// 流程：ListSensors → 检查 last_check 间隔 → fireSensor 触发任务 → UpdateSensorLastCheck。
+// 参数：ctx → 上下文；cfg → 配置；st → 仓储接口
+func checkSensors(ctx context.Context, cfg *config.Config, st store.Store) {
+	sensors, err := st.ListSensors(ctx)
+	if err != nil {
+		log.Printf("scheduler: list sensors: %v", err)
+		return
+	}
+	for _, s := range sensors {
+		// 类型断言：store 返回 any，需断言为 SensorRow
+		r, ok := s.(store.SensorRow)
+		if !ok {
+			continue
+		}
+		// HTTP sensor：轮询 source URL，2xx 状态码视为就绪
+		if r.Type == "http" {
+			// 简化实现：检查 last_check 是否超过 30s（生产应实际 HTTP 探测 source URL）
+			// LastCheck.Valid=false 表示从未检查过，直接触发
+			if r.LastCheck.Valid && now().Sub(r.LastCheck.Time) < 30*time.Second {
+				continue
+			}
+			// 触发任务（best-effort，失败不阻塞其他 sensor）
+			_ = fireSensor(ctx, st, r)
+			// 更新 last_check 时间戳（防止同一周期内重复触发）
+			_ = st.UpdateSensorLastCheck(ctx, r.ID)
+		}
+	}
+}
+
+// fireSensor 解析 sensor task_spec 并创建任务。
+// 参数：ctx → 上下文；st → 仓储接口；r → SensorRow（sensor 记录）
+// 返回：error（task_spec 解析失败或 Submit 失败）
+func fireSensor(ctx context.Context, st store.Store, r store.SensorRow) error {
+	// task_spec 是 JSONB，解析为 TaskSpec 结构体
+	var spec types.TaskSpec
+	if err := json.Unmarshal(r.TaskSpec, &spec); err != nil {
+		return fmt.Errorf("parse sensor task_spec: %w", err)
+	}
+	// 生成任务 ID：sensor-<sensorId>-<unix时间戳>（保证唯一）
+	taskID := fmt.Sprintf("sensor-%s-%d", r.ID, now().Unix())
+	t := &model.Task{
+		ID: taskID, Image: spec.Image, Command: spec.Command,
+		TimeoutSeconds: spec.TimeoutSeconds, BackoffLimit: spec.BackoffLimit,
+		ConcurrencyGroup: spec.ConcurrencyGroup, Spot: spec.Spot,
+		Labels: spec.Labels, Phase: model.PhasePending, // 初始态：Pending
+	}
+	return st.Submit(ctx, t)
+}
+
+// cronMatch 匹配 cron 表达式（委托给 internal/cron 包）。
+// 参数：expr → cron 表达式（如 "0 */5 * * *"）；t → 当前时间
+// 返回：(bool, error) → 是否匹配 / 表达式语法错误
+func cronMatch(expr string, t time.Time) (bool, error) {
+	return cronpkg.Match(expr, t)
+}
+
+// fireCronJob 解析 cron task_spec 并创建任务（简化实现：用 store.Submit）。
+// 参数：ctx → 上下文；st → 仓储接口；r → CronJobRow（cron 任务记录）
+// 返回：error（task_spec 解析失败或 Submit 失败）
+func fireCronJob(ctx context.Context, st store.Store, r store.CronJobRow) error {
+	// task_spec 是 JSONB，解析为 TaskSpec 结构体
+	var spec types.TaskSpec
+	if err := json.Unmarshal(r.TaskSpec, &spec); err != nil {
+		return fmt.Errorf("parse cron task_spec: %w", err)
+	}
+	// 生成任务 ID：cron-<cronJobId>-<unix时间戳>（保证唯一且可追溯来源）
+	taskID := fmt.Sprintf("cron-%s-%d", r.ID, now().Unix())
+	t := &model.Task{
+		ID: taskID, Image: spec.Image, Command: spec.Command,
+		TimeoutSeconds: spec.TimeoutSeconds, BackoffLimit: spec.BackoffLimit,
+		ConcurrencyGroup: spec.ConcurrencyGroup, Spot: spec.Spot,
+		Labels: spec.Labels, Phase: model.PhasePending,
+	}
+	return st.Submit(ctx, t)
+}
+
+// now 返回当前时间（测试时可替换为固定值，便于断言）
+func now() time.Time { return time.Now() }
+
+// wakeGang Gang Scheduling：全有或全无（第二梯队-6，对标 Volcano Gang Scheduling）。
+// gangSize > 1 的任务必须同时拿到所有名额才放行，否则全等（防止部分任务卡死）。
+// 参数：ctx → 上下文；cfg → 配置；st → 仓储接口
+func wakeGang(ctx context.Context, cfg *config.Config, st store.Store) {
+	// 扫描所有 Queued 任务中 GangSize > 1 的
+	tasks, err := st.List(ctx, string(model.PhaseQueued), 100, 0)
+	if err != nil {
+		return
+	}
+	for _, t := range tasks {
+		if t.GangSize <= 1 {
+			continue // 非 Gang 任务，跳过（普通任务由 wakeQueued 处理）
+		}
+		// Gang 任务用 gangSize 作为所需名额数（全有或全无）
+		// AcquireSlot(group, gangSize)：尝试占用 gangSize 个并发名额
+		ok, err := st.AcquireSlot(ctx, t.ConcurrencyGroup, t.GangSize)
+		if err != nil || !ok {
+			continue // 名额不够，下个 tick 再试（保持 Queued）
+		}
+		// 拿到全部名额：Transition Queued→Running
+		if err := st.Transition(ctx, t.ID, model.PhaseQueued, model.PhaseRunning, "gang slot acquired"); err != nil {
+			// 转移失败：释放刚拿到的名额（防名额泄漏）
+			_ = st.ReleaseSlot(ctx, t.ConcurrencyGroup)
+		}
+	}
+}
+
+// preempt 优先级抢占：高优任务无名额时抢占低优 Running 任务（第二梯队-7，对标 Kueue Preemption）。
+// 规则：高优 Queued 任务等待超时（>30s）后，找同分组低优 Running 任务抢占（取消低优 → 高优获名额）。
+// 参数：ctx → 上下文；cfg → 配置；st → 仓储接口
+func preempt(ctx context.Context, cfg *config.Config, st store.Store) {
+	// 扫描 Queued 任务中优先级最高的
+	tasks, err := st.List(ctx, string(model.PhaseQueued), 100, 0)
+	if err != nil {
+		return
+	}
+	if len(tasks) == 0 {
+		return
+	}
+	// 找最高优先级任务（priority 大的先获名额）
+	highest := tasks[0]
+	for _, t := range tasks {
+		if t.Priority > highest.Priority {
+			highest = t
+		}
+	}
+	// 等待超时检查（>30s 才抢占，避免频繁抢占造成抖动）
+	if now().Sub(highest.UpdatedAt) < 30*time.Second {
+		return
+	}
+	// 尝试获取名额（先试正常获取，拿不到再抢占）
+	limit := 100 // 默认上限（无分组配置时）
+	if l, ok := cfg.Scheduler.ConcurrencyLimits[highest.ConcurrencyGroup]; ok && l > 0 {
+		limit = l // 用配置的分组上限
+	}
+	ok, _ := st.AcquireSlot(ctx, highest.ConcurrencyGroup, limit)
+	if ok {
+		return // 拿到名额，无需抢占
+	}
+	_ = limit // limit 用于日志（保留引用避免 unused 编译错误）
+	// 没拿到名额：找同分组低优 Running 任务抢占
+	running, err := st.List(ctx, string(model.PhaseRunning), 100, 0)
+	if err != nil {
+		return
+	}
+	for _, r := range running {
+		if r.ConcurrencyGroup != highest.ConcurrencyGroup {
+			continue // 只抢占同分组任务（跨组抢占无意义）
+		}
+		if r.Priority >= highest.Priority {
+			continue // 不抢占同等或更高优先级的
+		}
+		// 抢占低优任务：RequestCancel → 调度器收尾（释放名额 → 高优获名额）
+		if err := st.RequestCancel(ctx, r.ID); err == nil {
+			log.Printf("scheduler: preempted %s (priority %d) for %s (priority %d)",
+				r.ID, r.Priority, highest.ID, highest.Priority)
+			return // 抢占一个就够了（名额释放后下个 tick 高优获名额）
+		}
+	}
+}
+
+// wakeQueued 扫描 Queued 任务，逐个尝试 AcquireSlot。
+// 成功 → Transition Queued→Running；失败 → 保持 Queued 等下个 tick。
+// 参数：ctx → 上下文；cfg → 配置（ConcurrencyLimits）；st → 仓储接口
+func wakeQueued(ctx context.Context, cfg *config.Config, st store.Store) {
+	// 按 priority 降序取 Queued 任务（高优先级先获名额）
+	// limit 取足够大值，一次性处理所有 Queued
+	tasks, err := st.List(ctx, string(model.PhaseQueued), 100, 0)
+	if err != nil {
+		log.Printf("scheduler: list queued: %v", err)
+		return
+	}
+	for _, t := range tasks {
+		limit := 100 // 默认上限（无分组配置时）
+		if l, ok := cfg.Scheduler.ConcurrencyLimits[t.ConcurrencyGroup]; ok && l > 0 {
+			limit = l // 用配置的分组上限
+		}
+		// AcquireSlot：尝试占用并发名额（Redis INCR + 上限检查）
+		ok, err := st.AcquireSlot(ctx, t.ConcurrencyGroup, limit)
+		if err != nil {
+			log.Printf("scheduler: acquire slot %s: %v", t.ID, err)
+			continue
+		}
+		if !ok {
+			continue // 名额满，下个 tick 再试
+		}
+		// 拿到名额：Transition Queued→Running
+		if err := st.Transition(ctx, t.ID, model.PhaseQueued, model.PhaseRunning, "slot acquired"); err != nil {
+			// 转移失败（可能已被并发改走）：释放刚拿到的名额（防泄漏）
+			_ = st.ReleaseSlot(ctx, t.ConcurrencyGroup)
+			log.Printf("scheduler: transition queued→running %s: %v", t.ID, err)
+		}
+	}
+}
+
+// wakeBlocked 扫描 Blocked 任务，逐个检查依赖。
+// 依赖满足 → Queued（有并发限制）或 Running（无限制）。
+// 参数：ctx → 上下文；cfg → 配置；st → 仓储接口
+func wakeBlocked(ctx context.Context, cfg *config.Config, st store.Store) {
+	tasks, err := st.List(ctx, string(model.PhaseBlocked), 100, 0)
+	if err != nil {
+		log.Printf("scheduler: list blocked: %v", err)
+		return
+	}
+	for _, t := range tasks {
+		// CheckDeps：检查 depends_on 是否全部 Succeeded
+		allMet, err := st.CheckDeps(ctx, t.ID)
+		if err != nil || !allMet {
+			continue // 依赖还没全满足
+		}
+		// 依赖满足：尝试推进
+		if t.ConcurrencyGroup != "" {
+			// 有并发限制：先进 Queued 等名额（再由 wakeQueued 处理）
+			if err := st.Transition(ctx, t.ID, model.PhaseBlocked, model.PhaseQueued, "deps satisfied"); err != nil {
+				log.Printf("scheduler: transition blocked→queued %s: %v", t.ID, err)
+			}
+		} else {
+			// 无并发限制：直接 Running（跳过 Queued）
+			if err := st.Transition(ctx, t.ID, model.PhaseBlocked, model.PhaseRunning, "deps satisfied"); err != nil {
+				log.Printf("scheduler: transition blocked→running %s: %v", t.ID, err)
+			}
+		}
+	}
+}
+
+// simulate 模拟 Running 任务完成（学习用，阶段 2 换成 K8s 事件驱动）。
+// 规则：updated_at < now - 2s 的 Running 任务，按 90% 成功 / 10% 失败完成。
+// 参数：ctx → 上下文；cfg → 配置（Simulate=true 才执行）；st → 仓储接口
+func simulate(ctx context.Context, cfg *config.Config, st store.Store) {
+	tasks, err := st.List(ctx, string(model.PhaseRunning), 100, 0)
+	if err != nil {
+		log.Printf("scheduler: list running: %v", err)
+		return
+	}
+	now := time.Now()
+	for _, t := range tasks {
+		if now.Sub(t.UpdatedAt) < 2*time.Second {
+			continue // 还在执行中（至少跑 2s 才模拟完成）
+		}
+		// 模拟完成：90% 成功，10% 失败（rand.Float64() < 0.1 为失败）
+		to := model.PhaseSucceeded
+		msg := "simulated success"
+		if rand.Float64() < 0.1 {
+			to = model.PhaseFailed
+			msg = "simulated failure"
+		}
+		if err := st.Complete(ctx, t.ID, to, msg); err != nil {
+			log.Printf("scheduler: complete %s: %v", t.ID, err)
+		}
+	}
+}
+
+// cleanupTerminal 清理终态超时任务（对标 K8s TTLSecondsAfterFinished）。
+// terminal_at < now - TTL 的任务从 PG 删除，task_event 保留（审计追溯）。
+// 参数：ctx → 上下文；cfg → 配置（TerminalTTLHours）；st → 仓储接口
+func cleanupTerminal(ctx context.Context, cfg *config.Config, st store.Store) {
+	ttl := cfg.Scheduler.TerminalTTLHours
+	if ttl <= 0 {
+		ttl = 24 // 默认 24h
+	}
+	n, err := st.CleanupTerminal(ctx, ttl)
+	if err != nil {
+		log.Printf("scheduler: cleanup terminal: %v", err)
+		return
+	}
+	if n > 0 {
+		log.Printf("scheduler: cleaned up %d terminal tasks (TTL=%dh)", n, ttl)
+	}
+}
+
+// retryBackoff Failed 任务重试退避（对标 K8s BackoffLimit + 指数退避）。
+// 规则：Failed 且 updated_at < now - 2^attempt 秒 → RetryFailed 重置为 Pending。
+// attempt=1 失败后 2s 重试；attempt=2 失败后 4s 重试；attempt=3 失败后 8s 重试...
+// 参数：ctx → 上下文；cfg → 配置；st → 仓储接口
+func retryBackoff(ctx context.Context, cfg *config.Config, st store.Store) {
+	tasks, err := st.ListFailed(ctx, 100)
+	if err != nil {
+		log.Printf("scheduler: list failed: %v", err)
+		return
+	}
+	now := time.Now()
+	for _, t := range tasks {
+		// 指数退避：2^attempt 秒（1<<uint(attempt) 即 2 的 attempt 次方）
+		backoff := time.Duration(1<<uint(t.Attempt)) * time.Second
+		if now.Sub(t.UpdatedAt) < backoff {
+			continue // 还没到退避时间
+		}
+		// 退避到期：重置为 Pending 重新调度
+		if err := st.RetryFailed(ctx, t.ID); err != nil {
+			log.Printf("scheduler: retry failed %s: %v", t.ID, err)
+		} else {
+			log.Printf("scheduler: retrying %s after %v backoff (attempt was %d)", t.ID, backoff, t.Attempt)
+		}
+	}
+}
+
+// elasticScale 弹性伸缩：根据队列深度动态调整 worker 副本数（第三梯队-13，对标 K8s HPA）。
+// 简化实现：统计 Queued/Pending 任务数（积压量），超过阈值时日志告警。
+// 生产应调 K8s HPA API 扩缩容（kubectl autoscale deployment compute-server ...）。
+// 参数：ctx → 上下文；cfg → 配置（ElasticScaling）；st → 仓储接口
+func elasticScale(ctx context.Context, cfg *config.Config, st store.Store) {
+	es := cfg.Scheduler.ElasticScaling
+	if !es.Enabled {
+		return
+	}
+	// 统计待调度任务数（Queued + Pending = 积压量）
+	queued, err := st.List(ctx, string(model.PhaseQueued), 1, 0) // limit=1 只需计数
+	if err != nil {
+		return
+	}
+	pending, err := st.List(ctx, string(model.PhasePending), 1, 0)
+	if err != nil {
+		return
+	}
+	backlog := len(queued) + len(pending)
+	// 简化：用绝对数判断（生产应用队列深度比例 = backlog / capacity）
+	if es.MaxReplicas > 0 && backlog > es.MaxReplicas*2 {
+		log.Printf("elastic-scale: backlog=%d exceeds maxReplicas*2=%d, consider scaling up", backlog, es.MaxReplicas*2)
+	} else if backlog < es.MinReplicas && es.MinReplicas > 0 {
+		log.Printf("elastic-scale: backlog=%d below minReplicas=%d, consider scaling down", backlog, es.MinReplicas)
+	}
+}

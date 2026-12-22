@@ -1,0 +1,10 @@
+# Prometheus 抓取配置：30s 一次，抓本地 server 的 /metrics
+global:
+  scrape_interval: 30s # 学习项目 30s 粒度足够，生产常用 15s
+
+scrape_configs:
+  - job_name: compute-server
+    static_configs:
+      - targets: ["server:8080"] # compose 网络内服务名
+        labels:
+          service: compute # 面板里区分多实例用

@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "mini-compute-platform.fullname" . }}-server
+  labels:
+    {{- include "mini-compute-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  replicas: {{ .Values.server.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "mini-compute-platform.server.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: server
+  template:
+    metadata:
+      labels:
+        {{- include "mini-compute-platform.server.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: server
+    spec:
+      containers:
+        - name: server
+          image: "{{ .Values.server.image.repository }}:{{ .Values.server.image.tag }}"
+          imagePullPolicy: {{ .Values.server.image.pullPolicy }}
+          ports:
+            - containerPort: 8080
+              name: http
+              protocol: TCP
+          env:
+            - name: CONFIG_PATH
+              value: /configs/config.yml
+            - name: DB_HOST
+              value: {{ .Values.server.env.DB_HOST | quote }}
+            - name: DB_PORT
+              value: {{ .Values.server.env.DB_PORT | quote }}
+            - name: DB_USER
+              value: {{ .Values.server.env.DB_USER | quote }}
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "mini-compute-platform.fullname" . }}-secret
+                  key: db-password
+            - name: DB_NAME
+              value: {{ .Values.server.env.DB_NAME | quote }}
+            - name: DB_SSLMODE
+              value: {{ .Values.server.env.DB_SSLMODE | quote }}
+            - name: REDIS_ADDR
+              value: {{ .Values.server.env.REDIS_ADDR | quote }}
+            - name: ADDR
+              value: {{ .Values.server.env.ADDR | quote }}
+            - name: AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "mini-compute-platform.fullname" . }}-secret
+                  key: auth-secret
+          volumeMounts:
+            - name: config
+              mountPath: /configs
+              readOnly: true
+          resources:
+            {{- toYaml .Values.server.resources | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "mini-compute-platform.fullname" . }}-config
+      {{- with .Values.server.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

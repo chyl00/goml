@@ -1,0 +1,48 @@
+# Mini Compute Platform 配置文件
+# 优先级：环境变量 > config.yml > 默认值
+# 复制为 config.yml 后按需修改，或通过 CONFIG_PATH 指定其他路径
+
+database:
+  host: "localhost"
+  port: 5432
+  user: "postgres"
+  password: "postgres"
+  dbname: "compute"
+  sslmode: "disable"
+
+addr: ":8080"
+
+k8s:
+  namespace: "default" # Job 下发目标命名空间
+
+redis:
+  addr: "localhost:6379" # 阶段 3：队列/限流/幂等缓存
+  password: ""
+  db: 0
+
+auth:
+  secret: "" # 空 = dev 模式免鉴权；生产用 AUTH_SECRET 环境变量注入
+  ttlHours: 24
+
+scheduler:
+  simulate: true # 学习模式：模拟 Running 任务完成（阶段 2 换 K8s 事件后关闭）
+  tickInterval: 500 # 调度器轮询间隔（毫秒）
+  terminalTTLHours: 24 # 终态任务保留时长（小时），到期自动清理（对标 K8s TTLSecondsAfterFinished）
+  cronEnabled: true # 启用 Cron 定时任务触发（第一梯队-1，对标 Argo Workflows CronWorkflows）
+  # concurrencyLimits: {"gpu": 2, "cpu": 10} # 各分组并发上限（也可用 CONCURRENCY_LIMITS="gpu:2,cpu:10" 环境变量）
+  # 弹性伸缩（第三梯队-13，对标 K8s HPA）
+  elasticScaling:
+    enabled: false # 是否启用弹性伸缩
+    minReplicas: 1 # 最小 worker 副本数
+    maxReplicas: 10 # 最大 worker 副本数
+    scaleUpThreshold: 0.8 # 队列深度 > 此值时扩容
+    scaleDownThreshold: 0.2 # 队列深度 < 此值时缩容
+    cooldownSeconds: 60 # 伸缩冷却期（秒）
+
+# 租户资源配额（对标阿里云 RAM / AWS IAM 配额管理）
+quota:
+  # submitQuota: {"alice": 5, "bob": 10} # 按 submitter 限制最大并发任务数（空 = 不限制）
+
+# API 限流（对标 AWS Batch 50 TPS / 腾讯云 20/s）
+rateLimit:
+  # rules: "POST /api/v1/tasks:50,GET /api/v1/stats:100" # 限流规则（空 = 不限流）

@@ -1,0 +1,138 @@
+// Package handler 是 go-zero 的 handler 层：薄壳，只做参数绑定 + 调 logic + 统一错误处理。
+// 签名遵循 go-zero 标准：func(svcCtx *svc.ServiceContext) http.HandlerFunc
+//
+// 本包职责：
+//   - 资源 handler：taskhandler.go（每个资源一个文件）
+//   - 路由注册：routes.go（RoleTable + RegisterRoutes，与 handler 同包）
+package handler
+
+import (
+	"net/http"
+
+	"github.com/prometheus/client_golang/prometheus/promhttp" // /metrics 端点处理函数
+	"github.com/zeromicro/go-zero/rest"                       // rest.Route / rest.WithMiddleware / rest.ToMiddleware
+
+	"base/internal/auth"      // JWT + RBAC 中间件
+	"base/internal/constants" // APIPrefix 等集中常量
+	"base/internal/metrics"   // Prometheus 指标中间件
+	"base/internal/ratelimit" // API 限流中间件（对标 AWS Batch TPS）
+	"base/internal/svc"       // 依赖容器
+)
+
+// RoleTable 是路由 pattern → 所需角色列表（auth 中间件查这张表做 RBAC）。
+// admin 角色在中间件内特殊放行，无需列出。
+// key 格式："METHOD path"（如 "POST /api/v1/tasks"），
+// path 参数用 go-zero 语法 :id（不是 Go 1.22 的 {id}）。
+var RoleTable = auth.RoleTable{
+	"POST   /api/v1/tasks":            {"submit"},
+	"GET    /api/v1/tasks":            {"viewer"},
+	"GET    /api/v1/tasks/:id":        {"viewer"},
+	"POST   /api/v1/tasks/:id/cancel": {"submit"},
+	"GET    /api/v1/tasks/:id/logs":   {"viewer"}, // 第一梯队-5：日志流
+	"GET    /api/v1/stats":            {"viewer"},
+	// 第一梯队-1：Cron 定时任务
+	"POST   /api/v1/cron":     {"submit"},
+	"GET    /api/v1/cron":     {"viewer"},
+	"GET    /api/v1/cron/:id": {"viewer"},
+	"DELETE /api/v1/cron/:id": {"admin"},
+	// 第一梯队-2：任务模板
+	"POST   /api/v1/templates":     {"submit"},
+	"GET    /api/v1/templates":     {"viewer"},
+	"GET    /api/v1/templates/:id": {"viewer"},
+	"DELETE /api/v1/templates/:id": {"admin"},
+	// 第三梯队-15：审计日志
+	"GET    /api/v1/audit": {"admin"},
+	// 第三梯队-14：DAG 可视化
+	"GET    /api/v1/tasks/:id/dag": {"viewer"},
+	// 第三梯队-11：多集群
+	"POST   /api/v1/clusters":     {"admin"},
+	"GET    /api/v1/clusters":     {"viewer"},
+	"DELETE /api/v1/clusters/:id": {"admin"},
+}
+
+// RegisterRoutes 注册全部路由到 go-zero rest.Server。
+// 中间件包裹顺序：ratelimit → auth（签名校验 + RBAC）→ metrics（指标打点）→ handler。
+// /metrics 单独注册免鉴权（Prometheus 抓取端点）。
+func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *auth.Service, limiter *ratelimit.Limiter) {
+	// ---- /metrics：promhttp.Handler()，免鉴权，单独注册 ----
+	server.AddRoute(rest.Route{
+		Method:  http.MethodGet,
+		Path:    "/metrics",
+		Handler: promhttp.Handler().ServeHTTP,
+	})
+
+	// ---- 登录：签发 JWT（免鉴权——登录本身不能要求已有 token）----
+	server.AddRoute(rest.Route{
+		Method:  http.MethodPost,
+		Path:    constants.APIPrefix + "/auth/login",
+		Handler: LoginHandler(svcCtx, authSvc),
+	})
+
+	// ---- 业务路由：ratelimit → auth → metrics → handler ----
+	// 路径设计：全部挂在 /api/v1 前缀下，按资源划分：
+	//   /api/v1/tasks        任务（核心资源：提交/查询/取消/日志/DAG）
+	//   /api/v1/cron         Cron 定时任务（到点自动创建任务）
+	//   /api/v1/templates    任务模板（可复用的任务 spec 预设）
+	//   /api/v1/audit        审计日志（谁对什么资源做了什么操作）
+	//   /api/v1/clusters     多集群注册（K8s Federation 入口）
+	routes := []rest.Route{
+		// ---- 任务（核心资源，对标 AWS Batch Job）----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/tasks", Handler: TaskSubmitHandler(svcCtx)},
+		// 幂等提交任务：body 带镜像/命令/依赖等，id 由客户端生成（重复提交返回同一任务）
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/tasks", Handler: TaskListHandler(svcCtx)},
+		// 分页列表：query 参数 phase(按状态过滤)/limit/offset/labels(按标签过滤)
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/tasks/:id", Handler: TaskGetHandler(svcCtx)},
+		// 查单任务详情：:id 从路径提取，返回状态机当前 phase + spec 快照
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/tasks/:id/cancel", Handler: TaskCancelHandler(svcCtx)},
+		// 幂等取消任务：已终态的任务重复取消无副作用（返回当前状态）
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/tasks/:id/logs", Handler: TaskLogsHandler(svcCtx)}, // 第一梯队-5：SSE 流式查看 Pod 日志
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/stats", Handler: StatsHandler(svcCtx)},
+		// 平台统计：各 phase 任务计数 + 各并发分组 running 数（监控面板数据源）
+		// ---- Cron 定时任务（第一梯队-1，对标 Argo CronWorkflows）----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/cron", Handler: CronCreateHandler(svcCtx)},
+		// 创建定时任务：表达式如 "0 2 * * *"（每天凌晨 2 点触发创建新任务）
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/cron", Handler: CronListHandler(svcCtx)},
+		// 列出全部定时任务
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/cron/:id", Handler: CronGetHandler(svcCtx)},
+		// 查单个定时任务详情（含上次触发时间 lastRunAt）
+		{Method: http.MethodDelete, Path: constants.APIPrefix + "/cron/:id", Handler: CronDeleteHandler(svcCtx)},
+		// 删除定时任务（admin 专属：删除 = 停止未来所有触发）
+		// ---- 任务模板（第一梯队-2，对标 Argo WorkflowTemplate）----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/templates", Handler: TemplateCreateHandler(svcCtx)},
+		// 创建模板：预定义镜像/命令/超时等，提交任务时引用避免重复填写
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/templates", Handler: TemplateListHandler(svcCtx)},
+		// 列出全部模板
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/templates/:id", Handler: TemplateGetHandler(svcCtx)},
+		// 查模板详情
+		{Method: http.MethodDelete, Path: constants.APIPrefix + "/templates/:id", Handler: TemplateDeleteHandler(svcCtx)},
+		// 删除模板（admin 专属）
+		// ---- 审计日志（第三梯队-15，对标 CloudTrail）----
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/audit", Handler: AuditListHandler(svcCtx)},
+		// 查询审计日志：query 参数 resource/resourceId/limit，按操作时间倒序
+		// ---- DAG 可视化（第三梯队-14，对标 Argo DAG）----
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/tasks/:id/dag", Handler: DAGHandler(svcCtx)},
+		// 查任务依赖 DAG 图：从该任务出发 BFS 遍历所有下游，返回 nodes + edges
+		// ---- 多集群（第三梯队-11，对标 K8s Federation）----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/clusters", Handler: ClusterCreateHandler(svcCtx)},
+		// 注册集群：登记目标 K8s 集群的 namespace/endpoint（admin 专属）
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/clusters", Handler: ClusterListHandler(svcCtx)},
+		// 列出已注册集群
+		{Method: http.MethodDelete, Path: constants.APIPrefix + "/clusters/:id", Handler: ClusterDeleteHandler(svcCtx)},
+		// 注销集群（admin 专属）
+	}
+
+	// ratelimit 中间件：按路由配置 TPS 上限（对标 AWS Batch 50 TPS）
+	if limiter != nil && svcCtx.Config.RateLimit.Rules != "" {
+		routes = rest.WithMiddleware(rest.ToMiddleware(func(next http.Handler) http.Handler {
+			return limiter.Middleware(next, svcCtx.Config.RateLimit.Rules)
+		}), routes...)
+	}
+	// auth.GoZeroMiddleware: func(http.HandlerFunc) http.HandlerFunc（原生 go-zero 签名）
+	routes = rest.WithMiddleware(authSvc.GoZeroMiddleware(RoleTable), routes...)
+	// metrics.Middleware: func(http.Handler) http.Handler（标准库签名）→ rest.ToMiddleware 转
+	routes = rest.WithMiddleware(rest.ToMiddleware(metrics.Middleware), routes...)
+
+	for _, r := range routes {
+		server.AddRoute(r)
+	}
+}

@@ -1,0 +1,174 @@
+// Package tests 集成测试：验证 REST API + PG 状态机的端到端行为。
+// HTTP 层使用 go-zero handler（签名兼容 http.HandlerFunc），直接挂到 httptest ServeMux。
+// 中间件（auth/metrics）跳过——dev 模式 authSvc=nil 放行，指标层测业务逻辑无关。
+// 运行：go test ./tests/ -v -count=1
+package tests
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"base/internal/config"
+	"base/internal/handler"
+	"base/internal/store"
+	"base/internal/svc"
+)
+
+// TestMain 全局初始化：连接 PG，执行迁移（幂等）
+func TestMain(m *testing.M) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		dsn = "postgres://postgres:postgres@localhost:5432/compute?sslmode=disable"
+	}
+
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		fmt.Println("skip integration tests:", err)
+		os.Exit(0)
+	}
+	defer db.Close()
+
+	if err := db.Ping(); err != nil {
+		fmt.Println("skip integration tests:", err)
+		os.Exit(0)
+	}
+
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS task (
+			id TEXT PRIMARY KEY, uid TEXT, job_name TEXT, phase TEXT NOT NULL,
+			attempt INT NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '',
+			image TEXT NOT NULL, command JSONB NOT NULL DEFAULT '[]',
+			timeout_seconds INT NOT NULL DEFAULT 600, backoff_limit INT NOT NULL DEFAULT 2,
+			concurrency_group TEXT NOT NULL DEFAULT '', cancel_requested BOOLEAN NOT NULL DEFAULT FALSE,
+			submitter TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), terminal_at TIMESTAMPTZ
+		);
+		CREATE TABLE IF NOT EXISTS task_event (
+			id BIGSERIAL PRIMARY KEY, task_id TEXT NOT NULL REFERENCES task(id),
+			from_phase TEXT NOT NULL, to_phase TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE INDEX IF NOT EXISTS idx_task_event_task ON task_event (task_id, created_at);
+		CREATE TABLE IF NOT EXISTS concurrency_counter (
+			concurrency_group TEXT PRIMARY KEY, running INT NOT NULL DEFAULT 0
+		);
+	`); err != nil {
+		fmt.Println("skip integration tests:", err)
+		os.Exit(0)
+	}
+
+	os.Exit(m.Run())
+}
+
+// setupServer 启动测试用 HTTP 服务：handler 直接挂 httptest ServeMux。
+// handler.TaskSubmitHandler 返回 http.HandlerFunc，兼容 stdlib ServeMux。
+func setupServer(t *testing.T) (*httptest.Server, *sql.DB) {
+	t.Helper()
+
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		dsn = "postgres://postgres:postgres@localhost:5432/compute?sslmode=disable"
+	}
+
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	st := store.New(db)
+	svcCtx := svc.NewServiceContext(config.Config{}, st, nil, nil, nil, nil, nil) // nil userStore/k8s/queue/cache/events
+
+	mux := http.NewServeMux()
+	// Go 1.22+ 语法：{id} 通配段，httpx.Parse 用 r.PathValue 取值
+	mux.HandleFunc("POST /api/v1/tasks", handler.TaskSubmitHandler(svcCtx))
+	mux.HandleFunc("GET /api/v1/tasks", handler.TaskListHandler(svcCtx))
+	mux.HandleFunc("GET /api/v1/tasks/{id}", handler.TaskGetHandler(svcCtx))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", handler.TaskCancelHandler(svcCtx))
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(func() { srv.Close() })
+
+	return srv, db
+}
+
+// TestSubmitTask 验证幂等提交：同一 id 重复提交返回同一任务
+func TestSubmitTask(t *testing.T) {
+	srv, _ := setupServer(t)
+	defer srv.Close()
+
+	body := fmt.Sprintf(`{"id":"test-%d","image":"busybox","command":["echo","hello"],"submitter":"tester"}`, time.Now().UnixNano())
+
+	// 第一次提交 → 201
+	resp, err := http.Post(srv.URL+"/api/v1/tasks", "application/json", bytes.NewReader([]byte(body)))
+	if err != nil {
+		t.Fatalf("first submit: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Errorf("first submit: want 201, got %d", resp.StatusCode)
+	}
+
+	// 第二次同一 id → 200（幂等）
+	resp2, err := http.Post(srv.URL+"/api/v1/tasks", "application/json", bytes.NewReader([]byte(body)))
+	if err != nil {
+		t.Fatalf("second submit: %v", err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Errorf("second submit: want 200, got %d", resp2.StatusCode)
+	}
+}
+
+// TestGetTaskNotFound 验证查询不存在任务 → 404
+func TestGetTaskNotFound(t *testing.T) {
+	srv, _ := setupServer(t)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/api/v1/tasks/nonexistent")
+	if err != nil {
+		t.Fatalf("get task: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("get nonexistent: want 404, got %d", resp.StatusCode)
+	}
+}
+
+// TestListTasks 验证空列表返回空数组（非 null）
+func TestListTasks(t *testing.T) {
+	srv, _ := setupServer(t)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/v1/tasks", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("list tasks: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("list tasks: want 200, got %d", resp.StatusCode)
+	}
+
+	var result []map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if result == nil {
+		t.Error("list tasks: want empty array, got null")
+	}
+}

@@ -1,0 +1,223 @@
+// Package types 定义 HTTP 契约：请求体、路径参数、查询参数、统一响应外壳。
+// go-zero rest 包用 json/form tag 做绑定，这里的结构体就是 go-zero 的接口契约源。
+package types // types 层：纯结构体 + tag，不含任何业务逻辑
+
+import "time" // createdAt/updatedAt 字段类型
+
+// ---- 统一响应外壳 ----
+
+// Envelope 所有 REST 响应的统一外壳（与 handler.go 里的 envelope 同构，go-zero 层沿用）
+type Envelope struct {
+	Code    int    `json:"code"`              // 0 成功；非 0 业务错误码（404/409/422...）
+	Message string `json:"message,omitempty"` // 错误描述（成功时省略）
+	Data    any    `json:"data,omitempty"`    // 成功时的载荷
+}
+
+// ---- 登录（鉴权入口）----
+
+// LoginReq POST /api/v1/auth/login —— 用户登录请求
+type LoginReq struct {
+	Username string `json:"username"` // 必填：用户名
+	Password string `json:"password"` // 必填：密码
+}
+
+// LoginResp 登录响应：签发 JWT
+type LoginResp struct {
+	Token string `json:"token"` // JWT Bearer Token
+}
+
+// ---- 请求体 ----
+
+// SubmitReq POST /api/v1/tasks —— 幂等提交任务（请求体）
+// 字段直接复用 model.SubmitRequest 的 json tag，go-zero 用 json 做 body 绑定
+type SubmitReq struct {
+	ID               string            `json:"id"`                         // 必填：幂等键（客户端生成）
+	Image            string            `json:"image"`                      // 必填：容器镜像
+	Command          []string          `json:"command,omitempty"`          // 可选：启动命令
+	TimeoutSeconds   int32             `json:"timeoutSeconds,omitempty"`   // 可选：0 时 logic 补默认 600
+	BackoffLimit     int32             `json:"backoffLimit,omitempty"`     // 可选：0 时 logic 补默认 2
+	ConcurrencyGroup string            `json:"concurrencyGroup,omitempty"` // 可选：并发分组
+	QueueID          string            `json:"queueId,omitempty"`          // 可选：绑定队列（第二梯队-8）
+	Priority         int               `json:"priority,omitempty"`         // 可选：优先级，默认 0
+	DependsOn        []string          `json:"dependsOn,omitempty"`        // 可选：依赖的上游任务 id 数组
+	Submitter        string            `json:"submitter,omitempty"`        // 可选：缺省时从 JWT 取
+	ArraySize        int               `json:"arraySize,omitempty"`        // 可选：数组作业规模（对标 AWS Batch array jobs）
+	Spot             bool              `json:"spot,omitempty"`             // 可选：Spot 抢占式实例
+	Template         string            `json:"template,omitempty"`         // 可选：引用任务模板名（第一梯队-2）
+	CallbackURL      string            `json:"callbackUrl,omitempty"`      // 可选：终态 Webhook 回调 URL（第一梯队-3）
+	Labels           map[string]string `json:"labels,omitempty"`           // 可选：任务标签（第一梯队-4）
+	GangSize         int               `json:"gangSize,omitempty"`         // 可选：Gang Scheduling 大小（第二梯队-6）
+	Resources        map[string]string `json:"resources,omitempty"`        // 可选：GPU 资源声明（第三梯队-12）
+}
+
+// GetReq GET /api/v1/tasks/:id —— 查任务详情（路径参数）
+// go-zero 路由用 :id 语法，id 自动注入到 PathParams
+type GetReq struct {
+	ID string `path:"id"` // path tag：从 URL 路径提取
+}
+
+// ListReq GET /api/v1/tasks —— 列表（查询参数）
+// go-zero 用 form tag 绑定 query string
+type ListReq struct {
+	Phase  string `form:"phase,optional"`  // 可选：按阶段过滤
+	Limit  int    `form:"limit,optional"`  // 可选：默认 20，最大 100
+	Offset int    `form:"offset,optional"` // 可选：默认 0
+	Labels string `form:"labels,optional"` // 可选：按标签过滤（逗号分隔 key=value 对，如 "team=ml,env=prod"）
+}
+
+// CancelReq POST /api/v1/tasks/:id/cancel —— 幂等取消（路径参数）
+type CancelReq struct {
+	ID string `path:"id"` // path tag：从 URL 路径提取
+}
+
+// ---- 响应体（任务 DTO）----
+
+// TaskResp 是任务详情/列表项的响应 DTO（与 model.Task 字段同构，json tag 复用）
+type TaskResp struct {
+	ID               string            `json:"id"`
+	UID              string            `json:"uid,omitempty"`
+	JobName          string            `json:"jobName,omitempty"`
+	QueueID          string            `json:"queueId,omitempty"` // 绑定队列（第二梯队-8）
+	Phase            string            `json:"phase"`
+	Attempt          int32             `json:"attempt"`
+	Message          string            `json:"message"`
+	Priority         int               `json:"priority"`
+	DependsOn        []string          `json:"dependsOn"`
+	Image            string            `json:"image"`
+	Command          []string          `json:"command"`
+	TimeoutSeconds   int32             `json:"timeoutSeconds"`
+	BackoffLimit     int32             `json:"backoffLimit"`
+	ConcurrencyGroup string            `json:"concurrencyGroup,omitempty"`
+	Spot             bool              `json:"spot,omitempty"`
+	CallbackURL      string            `json:"callbackUrl,omitempty"`
+	Labels           map[string]string `json:"labels,omitempty"`
+	GangSize         int               `json:"gangSize,omitempty"`
+	CancelRequested  bool              `json:"cancelRequested"`
+	Submitter        string            `json:"submitter"`
+	CreatedAt        time.Time         `json:"createdAt"`
+	UpdatedAt        time.Time         `json:"updatedAt"`
+}
+
+// StatsResp 是 GET /api/v1/stats 的响应体
+type StatsResp struct {
+	ByPhase        map[string]int `json:"byPhase"`        // 各 phase 任务计数
+	RunningByGroup map[string]int `json:"runningByGroup"` // 各并发分组当前 running 数
+}
+
+// ---- Cron 定时任务（第一梯队-1，对标 Argo Workflows CronWorkflows）----
+
+// CronJobReq POST /api/v1/cron —— 创建定时任务
+type CronJobReq struct {
+	ID         string   `json:"id"`         // 必填：定时任务 ID（幂等键）
+	Name       string   `json:"name"`       // 可选：人类可读名称
+	Expression string   `json:"expression"` // 必填：标准 5 字段 cron 表达式（分 时 日 月 周）
+	TaskSpec   TaskSpec `json:"taskSpec"`   // 必填：到点创建的任务 spec
+}
+
+// TaskSpec 是到点创建的任务定义（与 SubmitReq 复用核心字段）
+type TaskSpec struct {
+	Image            string            `json:"image"`                      // 必填：容器镜像
+	Command          []string          `json:"command,omitempty"`          // 可选：启动命令
+	TimeoutSeconds   int32             `json:"timeoutSeconds,omitempty"`   // 可选：默认 600
+	BackoffLimit     int32             `json:"backoffLimit,omitempty"`     // 可选：默认 2
+	ConcurrencyGroup string            `json:"concurrencyGroup,omitempty"` // 可选：并发分组
+	Priority         int               `json:"priority,omitempty"`         // 可选：优先级
+	Spot             bool              `json:"spot,omitempty"`             // 可选：Spot 实例
+	Labels           map[string]string `json:"labels,omitempty"`           // 可选：标签
+}
+
+// CronJobResp 是定时任务详情/列表响应
+type CronJobResp struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Expression string     `json:"expression"`
+	TaskSpec   TaskSpec   `json:"taskSpec"`
+	Enabled    bool       `json:"enabled"`
+	LastRunAt  *time.Time `json:"lastRunAt,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	UpdatedAt  time.Time  `json:"updatedAt"`
+}
+
+// ---- 任务模板（第一梯队-2，对标 Argo Workflows WorkflowTemplate）----
+
+// TemplateReq POST /api/v1/templates —— 创建任务模板
+type TemplateReq struct {
+	ID               string   `json:"id"`                         // 必填：模板 ID
+	Name             string   `json:"name"`                       // 必填：模板名称（唯一）
+	Image            string   `json:"image"`                      // 必填：容器镜像
+	Command          []string `json:"command,omitempty"`          // 可选：启动命令
+	TimeoutSeconds   int32    `json:"timeoutSeconds,omitempty"`   // 可选：默认 600
+	BackoffLimit     int32    `json:"backoffLimit,omitempty"`     // 可选：默认 2
+	ConcurrencyGroup string   `json:"concurrencyGroup,omitempty"` // 可选：并发分组
+	Submitter        string   `json:"submitter,omitempty"`        // 可选：默认提交人
+}
+
+// TemplateResp 是任务模板详情/列表响应
+type TemplateResp struct {
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	Image            string    `json:"image"`
+	Command          []string  `json:"command"`
+	TimeoutSeconds   int32     `json:"timeoutSeconds"`
+	BackoffLimit     int32     `json:"backoffLimit"`
+	ConcurrencyGroup string    `json:"concurrencyGroup,omitempty"`
+	Submitter        string    `json:"submitter"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedAt        time.Time `json:"updatedAt"`
+}
+
+// ---- 审计日志（第三梯队-15，对标 CloudTrail）----
+
+// AuditLogResp 是审计日志详情/列表响应
+type AuditLogResp struct {
+	ID         int64                  `json:"id"`
+	Actor      string                 `json:"actor"`
+	Action     string                 `json:"action"`
+	Resource   string                 `json:"resource"`
+	ResourceID string                 `json:"resourceId"`
+	Detail     map[string]interface{} `json:"detail,omitempty"`
+	IPAddress  string                 `json:"ipAddress,omitempty"`
+	CreatedAt  time.Time              `json:"createdAt"`
+}
+
+// ---- 多集群（第三梯队-11，对标 K8s Federation）----
+
+// ClusterResp 是集群详情/列表响应
+type ClusterResp struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Namespace string    `json:"namespace"`
+	Endpoint  string    `json:"endpoint,omitempty"`
+	Enabled   bool      `json:"enabled"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// ClusterReq 是创建/更新集群请求
+type ClusterReq struct {
+	ID        string `json:"id"`        // 必填：集群 ID
+	Name      string `json:"name"`      // 必填：集群名称
+	Namespace string `json:"namespace"` // 必填：目标命名空间
+	Endpoint  string `json:"endpoint"`  // 可选：API Server 地址（空 = 用 kubeconfig）
+	Enabled   bool   `json:"enabled"`   // 可选：是否启用，默认 true
+}
+
+// ---- DAG 可视化（第三梯队-14，对标 Argo Workflows DAG）----
+
+// DAGResp 是 DAG 图的响应（节点 + 边）
+type DAGResp struct {
+	Nodes []DAGNode `json:"nodes"` // 节点列表
+	Edges []DAGEdge `json:"edges"` // 边列表（依赖关系）
+}
+
+// DAGNode 是 DAG 中的一个节点（任务）
+type DAGNode struct {
+	ID    string `json:"id"`    // 任务 ID
+	Phase string `json:"phase"` // 当前状态
+}
+
+// DAGEdge 是 DAG 中的一条边（依赖关系：from → to）
+type DAGEdge struct {
+	From string `json:"from"` // 上游任务 ID
+	To   string `json:"to"`   // 下游任务 ID
+}

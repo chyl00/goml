@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "mini-compute-platform.fullname" . }}-config
+  labels:
+    {{- include "mini-compute-platform.labels" . | nindent 4 }}
+data:
+  config.yml: |
+    # Helm 自动生成 — 覆盖 configs/config.yml 默认值
+    database:
+      host: {{ .Values.server.env.DB_HOST }}
+      port: {{ .Values.server.env.DB_PORT | quote }}
+      user: {{ .Values.server.env.DB_USER | quote }}
+      dbname: {{ .Values.server.env.DB_NAME | quote }}
+      sslmode: {{ .Values.server.env.DB_SSLMODE | quote }}
+
+    addr: {{ .Values.server.env.ADDR | quote }}
+
+    k8s:
+      namespace: {{ .Release.Namespace }}
+
+    redis:
+      addr: {{ .Values.server.env.REDIS_ADDR | quote }}
+      db: 0
+
+    auth:
+      ttlHours: 24
+
+    scheduler:
+      simulate: {{ .Values.configmap.simulate | quote }}
+      tickInterval: {{ .Values.configmap.tickInterval | quote }}
+      terminalTTLHours: {{ .Values.configmap.terminalTTLHours | quote }}
+      cronEnabled: {{ .Values.configmap.cronEnabled | quote }}
+      elasticScaling:
+        enabled: {{ .Values.configmap.elasticScaling.enabled | quote }}
+        minReplicas: {{ .Values.configmap.elasticScaling.minReplicas | quote }}
+        maxReplicas: {{ .Values.configmap.elasticScaling.maxReplicas | quote }}
+        scaleUpThreshold: {{ .Values.configmap.elasticScaling.scaleUpThreshold | quote }}
+        scaleDownThreshold: {{ .Values.configmap.elasticScaling.scaleDownThreshold | quote }}
+        cooldownSeconds: {{ .Values.configmap.elasticScaling.cooldownSeconds | quote }}

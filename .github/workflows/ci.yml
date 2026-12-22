@@ -1,0 +1,104 @@
+# CI 工作流：代码质量门禁 + 集成测试 + 镜像构建
+# 触发：push（main/master）与任意 pull_request
+# 步骤：gofmt 检查 → 应用迁移 → go vet → go test（PG/Redis service 容器）→ go build → Docker 构建
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # ---- 质量门禁 + 测试 + 编译 ----
+  quality:
+    name: Format / Vet / Test / Build
+    runs-on: ubuntu-latest
+
+    # Service 容器：与 deployments/docker-compose.yml 同版本，供集成测试使用
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: compute
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d compute"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      # tests/integration_test.go 读取该环境变量连接测试库
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/compute?sslmode=disable
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # gofmt 门禁：有未格式化文件直接失败（本地用 gofmt -w 修复）
+      - name: Check gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "以下文件未按 gofmt 格式化："
+            echo "$unformatted"
+            exit 1
+          fi
+
+      # 按序应用全部 SQL 迁移（迁移均为幂等：IF NOT EXISTS / ON CONFLICT）
+      - name: Apply migrations
+        run: |
+          export PGPASSWORD=postgres
+          for f in migrations/*.sql; do
+            echo "applying $f"
+            psql -h localhost -U postgres -d compute -v ON_ERROR_STOP=1 -f "$f"
+          done
+
+      - name: go vet
+        run: go vet ./...
+
+      # 集成测试：PG 不可用时测试会自动 skip，CI 中 service 已就绪会真实执行
+      - name: go test
+        run: go test ./... -count=1 -race -coverprofile=coverage.out
+
+      - name: Coverage summary
+        run: go tool cover -func=coverage.out | tail -1
+
+      - name: go build
+        run: go build ./...
+
+  # ---- 镜像构建验证（不推送，仅验证 Dockerfile 可用）----
+  docker:
+    name: Docker build
+    runs-on: ubuntu-latest
+    needs: quality
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        run: docker build -f deployments/Dockerfile -t mini-compute-platform:ci .

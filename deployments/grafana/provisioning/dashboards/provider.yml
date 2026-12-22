@@ -1,0 +1,13 @@
+# Grafana 面板自动加载：扫描 dashboards 目录，JSON 改动即热更新
+apiVersion: 1
+
+providers:
+  - name: compute-platform
+    orgId: 1
+    folder: Compute Platform
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 10 # 改 JSON 后最多 10s 生效
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

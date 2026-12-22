@@ -1,0 +1,97 @@
+# Mini Compute Platform — Helm 默认值
+# 用法：helm install compute-platform ./helm --set auth.secret=mysecret
+
+# ---- 全局 ----
+fullnameOverride: ""
+nameOverride: ""
+
+# ---- Server 部署 ----
+server:
+  image:
+    repository: compute-server
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  replicaCount: 1
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+  # 环境变量（覆盖 config.yml 默认值）
+  env:
+    DB_HOST: compute-postgres
+    DB_PORT: "5432"
+    DB_USER: postgres
+    DB_PASSWORD: postgres
+    DB_NAME: compute
+    DB_SSLMODE: disable
+    REDIS_ADDR: compute-redis:6379
+    ADDR: ":8080"
+
+  # 额外环境变量（如 JWT secret）
+  extraEnv:
+    AUTH_SECRET: ""
+
+  service:
+    type: ClusterIP
+    port: 8080
+
+  # 节点选择器 / 容忍度
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---- PostgreSQL（可外接已有实例）----
+postgresql:
+  enabled: true
+  image: postgres:17
+  password: postgres
+  dbname: compute
+  persistence:
+    enabled: true
+    size: 10Gi
+    storageClass: ""
+
+# ---- Redis（可外接已有实例）----
+redis:
+  enabled: true
+  image: redis:7
+  persistence:
+    enabled: true
+    size: 5Gi
+    storageClass: ""
+
+# ---- CRD ----
+crd:
+  enabled: true
+
+# ---- ConfigMap（server 配置）----
+configmap:
+  # scheduler 配置
+  simulate: true
+  tickInterval: 500
+  terminalTTLHours: 24
+  cronEnabled: true
+  elasticScaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 10
+    scaleUpThreshold: "0.8"
+    scaleDownThreshold: "0.2"
+    cooldownSeconds: 60
+
+# ---- HPA 弹性伸缩 ----
+hpa:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 10
+  cpuUtilization: 80
+
+# ---- ServiceMonitor（Prometheus Operator）----
+serviceMonitor:
+  enabled: false
+  interval: 30s

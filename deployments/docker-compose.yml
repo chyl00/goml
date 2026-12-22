@@ -1,0 +1,99 @@
+# Mini Compute Platform — 本地开发编排
+# 用法：docker compose up -d
+# 停止：docker compose down
+# 数据卷：pgdata 命名卷，容器删除后数据保留
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: compute-pg
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: compute
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d compute"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:7
+    container_name: compute-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data # RDB/AOF 持久化，容器重建数据不丢
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  server:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile
+    container_name: compute-server
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      DB_NAME: compute
+      DB_SSLMODE: disable
+      REDIS_ADDR: redis:6379
+      ADDR: ":8080"
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+  # ---- 监控层：Prometheus 抓取 + Grafana 可视化 ----
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: compute-prometheus
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro # 抓取配置
+      - promdata:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d # 学习项目保留 15 天
+    ports:
+      - "9090:9090"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: compute-grafana
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_USER: admin # 学习项目默认账号（生产务必改）
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true" # 免登录看面板（内网学习环境）
+    volumes:
+      - grafana-data:/var/lib/grafana
+      # 面板与数据源自动导入：改 JSON 最多 10s 热更新
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+volumes:
+  # external: 复用手动创建的 pgdata 卷（阶段 1 遗留），数据不迁移不丢失
+  pgdata:
+    external: true
+  # Redis 持久化（RDB/AOF）
+  redisdata:
+  # Prometheus/ Grafana 数据卷（监控层：指标历史 + 面板配置）
+  promdata:
+  grafana-data:

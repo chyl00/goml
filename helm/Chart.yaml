@@ -1,0 +1,13 @@
+apiVersion: v2
+name: mini-compute-platform
+description: Mini Compute Platform — 通用计算平台（提交容器化任务 → CRD → K8s Job 执行）
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - compute
+  - kubernetes
+  - crd
+  - batch
+maintainers:
+  - name: mini-compute-platform

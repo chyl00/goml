@@ -1,0 +1,212 @@
+// Package config 集中管理项目配置：viper 读取 config.yml，提供默认值与校验。
+// 配置结构内嵌 go-zero rest.RestConf（端口/超时等 HTTP 参数统一管理）。
+// 优先级：环境变量 > config.yml > 默认值（env 覆盖便于容器/K8s 部署时注入）。
+package config
+
+import (
+	"fmt"     // 校验失败 + DSN 拼接
+	"net"     // splitHostPort：把 ":8080" 拆成 Host + Port
+	"strconv" // Atoi：解析并发上限
+	"strings" // Split：解析 CONCURRENCY_LIMITS
+
+	"github.com/spf13/viper"            // 配置加载：YAML + 环境变量 + 默认值
+	"github.com/zeromicro/go-zero/rest" // RestConf：go-zero HTTP 服务配置
+)
+
+// DatabaseConfig PG 连接参数（拆分配置，代码中拼接 DSN）
+type DatabaseConfig struct {
+	Host     string `yaml:"host" json:"host"`
+	Port     int    `yaml:"port" json:"port"`
+	User     string `yaml:"user" json:"user"`
+	Password string `yaml:"password" json:"password"`
+	DBName   string `yaml:"dbname" json:"dbname"`
+	SSLMode  string `yaml:"sslmode" json:"sslmode"`
+}
+
+// K8sConfig K8s 交互配置
+type K8sConfig struct {
+	Namespace string `yaml:"namespace" json:"namespace"`
+}
+
+// RedisConfig Redis 连接参数（队列/限流/幂等缓存共享）
+type RedisConfig struct {
+	Addr     string `yaml:"addr" json:"addr"`
+	Password string `yaml:"password" json:"password"`
+	DB       int    `yaml:"db" json:"db"`
+}
+
+// AuthConfig 鉴权配置（JWT + RBAC）
+type AuthConfig struct {
+	Secret   string `yaml:"secret" json:"secret"`     // HS256 密钥（空 = dev 模式不鉴权）
+	TTLHours int    `yaml:"ttlHours" json:"ttlHours"` // token 有效期（小时）
+}
+
+// SchedulerConfig 调度器配置
+type SchedulerConfig struct {
+	// ConcurrencyLimits 并发分组上限（"gpu:2,cpu:10" 格式解析）
+	// 空 = 所有分组默认上限 100
+	ConcurrencyLimits map[string]int `yaml:"concurrencyLimits" json:"concurrencyLimits"`
+	// Simulate 学习模式：模拟 Running 任务完成（90% 成功 / 10% 失败）
+	// 阶段 2 换成 K8s 事件驱动后关闭
+	Simulate bool `yaml:"simulate" json:"simulate"`
+	// TickInterval 调度器轮询间隔（毫秒）
+	TickInterval int `yaml:"tickInterval" json:"tickInterval"`
+	// TerminalTTLHours 终态任务保留时长（小时），到期自动清理（对标 K8s TTLSecondsAfterFinished）
+	TerminalTTLHours int `yaml:"terminalTTLHours" json:"terminalTTLHours"`
+	// CronEnabled 启用 Cron 定时任务触发（第一梯队-1，对标 Argo Workflows CronWorkflows）
+	CronEnabled bool `yaml:"cronEnabled" json:"cronEnabled"`
+	// ElasticScaling 弹性伸缩配置（第三梯队-13，对标 K8s HPA）
+	ElasticScaling ElasticScalingConfig `yaml:"elasticScaling" json:"elasticScaling"`
+}
+
+// ElasticScalingConfig 弹性伸缩配置（第三梯队-13）
+type ElasticScalingConfig struct {
+	Enabled            bool    `yaml:"enabled" json:"enabled"`                       // 是否启用弹性伸缩
+	MinReplicas        int     `yaml:"minReplicas" json:"minReplicas"`               // 最小 worker 副本数
+	MaxReplicas        int     `yaml:"maxReplicas" json:"maxReplicas"`               // 最大 worker 副本数
+	ScaleUpThreshold   float64 `yaml:"scaleUpThreshold" json:"scaleUpThreshold"`     // 队列深度 > 此值时扩容（如 0.8）
+	ScaleDownThreshold float64 `yaml:"scaleDownThreshold" json:"scaleDownThreshold"` // 队列深度 < 此值时缩容（如 0.2）
+	CooldownSeconds    int     `yaml:"cooldownSeconds" json:"cooldownSeconds"`       // 伸缩冷却期（秒）
+}
+
+// QuotaConfig 租户资源配额（对标阿里云 RAM / AWS IAM 配额管理）
+type QuotaConfig struct {
+	// SubmitQuota 按 submitter 限制最大并发任务数
+	// 格式："alice:5,bob:10" → alice 最多 5 个并发，bob 最多 10 个
+	// 空 = 不限制
+	SubmitQuota map[string]int `yaml:"submitQuota" json:"submitQuota"`
+}
+
+// RateLimitConfig API 限流配置（对标 AWS Batch 50 TPS / 腾讯云 20/s）
+type RateLimitConfig struct {
+	// Rules 限流规则："METHOD path:tps,METHOD path:tps"
+	// 格式："POST /api/v1/tasks:50,GET /api/v1/stats:100"
+	Rules string `yaml:"rules" json:"rules"`
+}
+
+// Config 是平台服务的全部配置。
+// 内嵌 rest.RestConf：端口/超时/中间件等 HTTP 参数由 go-zero 统一管理，
+// Load() 末尾会把 addr 拆分灌进 RestConf.Host/Port。
+type Config struct {
+	rest.RestConf `json:",inline"` // go-zero 约定：Config 内嵌 RestConf
+
+	Database  DatabaseConfig  `yaml:"database" json:"database"`
+	Addr      string          `yaml:"addr" json:"addr"` // 监听地址 ":8080" 或 "0.0.0.0:8080"
+	K8s       K8sConfig       `yaml:"k8s" json:"k8s"`
+	Redis     RedisConfig     `yaml:"redis" json:"redis"`
+	Auth      AuthConfig      `yaml:"auth" json:"auth"`
+	Scheduler SchedulerConfig `yaml:"scheduler" json:"scheduler"`
+	Quota     QuotaConfig     `yaml:"quota" json:"quota"`
+	RateLimit RateLimitConfig `yaml:"rateLimit" json:"rateLimit"`
+}
+
+// DSN 拼接 pgx 可用的连接串
+func (d DatabaseConfig) DSN() string {
+	return fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=%s",
+		d.User, d.Password, d.Host, d.Port, d.DBName, d.SSLMode)
+}
+
+// Load 读取配置文件 + 默认值 + 环境变量覆盖，末尾把 addr 拆分灌进 RestConf。
+// Config 文件路径优先级：CONFIG_PATH env > configs/config.yml > 当前目录 config.yml > 默认值。
+func Load() (*Config, error) {
+	viper.SetConfigName("config")
+	viper.SetConfigType("yaml")
+	viper.AddConfigPath("configs")
+	viper.AddConfigPath(".")
+
+	// ---- 默认值 ----
+	viper.SetDefault("database.host", "localhost")
+	viper.SetDefault("database.port", 5432)
+	viper.SetDefault("database.user", "postgres")
+	viper.SetDefault("database.password", "postgres")
+	viper.SetDefault("database.dbname", "compute")
+	viper.SetDefault("database.sslmode", "disable")
+	viper.SetDefault("addr", ":8080")
+	viper.SetDefault("k8s.namespace", "default")
+	viper.SetDefault("redis.addr", "localhost:6379")
+	viper.SetDefault("redis.password", "")
+	viper.SetDefault("redis.db", 0)
+	viper.SetDefault("auth.secret", "")
+	viper.SetDefault("auth.ttlHours", 24)
+	viper.SetDefault("scheduler.simulate", true)       // 学习模式默认开启
+	viper.SetDefault("scheduler.tickInterval", 500)    // 默认 500ms
+	viper.SetDefault("scheduler.terminalTTLHours", 24) // 终态任务保留 24h
+	viper.SetDefault("scheduler.cronEnabled", true)    // 启用 Cron 定时触发（第一梯队-1）
+	viper.SetDefault("rateLimit.rules", "")            // 默认不限流
+
+	// ---- 环境变量绑定 ----
+	viper.BindEnv("database.host", "DB_HOST")
+	viper.BindEnv("database.port", "DB_PORT")
+	viper.BindEnv("database.user", "DB_USER")
+	viper.BindEnv("database.password", "DB_PASSWORD")
+	viper.BindEnv("database.dbname", "DB_NAME")
+	viper.BindEnv("database.sslmode", "DB_SSLMODE")
+	viper.BindEnv("addr", "ADDR")
+	viper.BindEnv("k8s.namespace", "K8S_NAMESPACE")
+	viper.BindEnv("redis.addr", "REDIS_ADDR")
+	viper.BindEnv("redis.password", "REDIS_PASSWORD")
+	viper.BindEnv("redis.db", "REDIS_DB")
+	viper.BindEnv("auth.secret", "AUTH_SECRET")
+	viper.BindEnv("auth.ttlHours", "AUTH_TTL_HOURS")
+	viper.BindEnv("scheduler.simulate", "SIMULATE")
+	viper.BindEnv("scheduler.tickInterval", "TICK_INTERVAL")
+
+	if path := viper.GetString("CONFIG_PATH"); path != "" {
+		viper.SetConfigFile(path)
+	}
+	if err := viper.ReadInConfig(); err != nil {
+		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
+			return nil, fmt.Errorf("read config: %w", err)
+		}
+	}
+
+	var c Config
+	if err := viper.Unmarshal(&c); err != nil {
+		return nil, fmt.Errorf("unmarshal config: %w", err)
+	}
+
+	// ---- 解析 CONCURRENCY_LIMITS 环境变量（"gpu:2,cpu:10" 格式）----
+	if raw := viper.GetString("CONCURRENCY_LIMITS"); raw != "" {
+		c.Scheduler.ConcurrencyLimits = parseConcurrencyLimits(raw)
+	}
+
+	// ---- 把 addr 拆分灌进 RestConf（go-zero 约定：RestConf.Host/Port 由调用方填）----
+	host, portStr, err := net.SplitHostPort(c.Addr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid addr %q: %w", c.Addr, err)
+	}
+	port := 0
+	for _, ch := range portStr {
+		if ch >= '0' && ch <= '9' {
+			port = port*10 + int(ch-'0')
+		}
+	}
+	if host == "" {
+		host = "0.0.0.0" // RestConf 默认值，但显式填避免歧义
+	}
+	c.RestConf.Host = host
+	c.RestConf.Port = port
+
+	// ---- 必填校验 ----
+	if c.Database.DBName == "" {
+		return nil, fmt.Errorf("database.dbname must not be empty")
+	}
+	return &c, nil
+}
+
+// parseConcurrencyLimits 解析 "gpu:2,cpu:10" 格式为 map[string]int
+func parseConcurrencyLimits(raw string) map[string]int {
+	out := make(map[string]int)
+	for _, pair := range strings.Split(raw, ",") {
+		parts := strings.SplitN(strings.TrimSpace(pair), ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		n, err := strconv.Atoi(parts[1])
+		if err != nil || n <= 0 {
+			continue
+		}
+		out[parts[0]] = n
+	}
+	return out
+}
