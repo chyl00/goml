@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 520" font-family="'PingFang SC','Microsoft YaHei',sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0f172a"/>
+      <stop offset="1" stop-color="#1e293b"/>
+    </linearGradient>
+    <marker id="arr" markerWidth="9" markerHeight="9" refX="8" refY="3.5" orient="auto">
+      <path d="M0,0 L8,3.5 L0,7 z" fill="#64748b"/>
+    </marker>
+    <filter id="shadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <rect width="900" height="520" rx="14" fill="url(#bg)"/>
+
+  <text x="450" y="38" text-anchor="middle" fill="#e2e8f0" font-size="20" font-weight="700">Mini Compute Platform · 架构总览</text>
+  <text x="450" y="60" text-anchor="middle" fill="#64748b" font-size="12">提交容器化任务 → 队列派发 → K8s Job 执行 → 状态回写 → 全程可观测</text>
+
+  <!-- 客户端 -->
+  <g filter="url(#shadow)">
+    <rect x="30" y="95" width="130" height="54" rx="10" fill="#334155" stroke="#38bdf8" stroke-width="1.5"/>
+  </g>
+  <text x="95" y="116" text-anchor="middle" fill="#e2e8f0" font-size="14" font-weight="600">客户端</text>
+  <text x="95" y="134" text-anchor="middle" fill="#94a3b8" font-size="11">REST / SSE</text>
+
+  <!-- API Server -->
+  <g filter="url(#shadow)">
+    <rect x="240" y="80" width="200" height="86" rx="10" fill="#1e3a8a" stroke="#60a5fa" stroke-width="1.5"/>
+  </g>
+  <text x="340" y="104" text-anchor="middle" fill="#e2e8f0" font-size="15" font-weight="700">API Server</text>
+  <text x="340" y="122" text-anchor="middle" fill="#bfdbfe" font-size="11">go-zero 五层 · JWT + RBAC</text>
+  <text x="340" y="138" text-anchor="middle" fill="#bfdbfe" font-size="11">限流中间件 · 幂等提交</text>
+  <text x="340" y="154" text-anchor="middle" fill="#93c5fd" font-size="11">PostgreSQL 状态机</text>
+
+  <!-- Redis -->
+  <g filter="url(#shadow)">
+    <rect x="510" y="80" width="150" height="86" rx="10" fill="#7f1d1d" stroke="#f87171" stroke-width="1.5"/>
+  </g>
+  <text x="585" y="110" text-anchor="middle" fill="#fee2e2" font-size="14" font-weight="700">Redis</text>
+  <text x="585" y="128" text-anchor="middle" fill="#fecaca" font-size="11">队列 BRPOP</text>
+  <text x="585" y="144" text-anchor="middle" fill="#fecaca" font-size="11">信号量限流</text>
+  <text x="585" y="160" text-anchor="middle" fill="#fecaca" font-size="11">终态幂等缓存</text>
+
+  <!-- Dispatch Worker -->
+  <g filter="url(#shadow)">
+    <rect x="240" y="230" width="200" height="74" rx="10" fill="#14532d" stroke="#4ade80" stroke-width="1.5"/>
+  </g>
+  <text x="340" y="256" text-anchor="middle" fill="#dcfce7" font-size="14" font-weight="700">Dispatch Worker</text>
+  <text x="340" y="274" text-anchor="middle" fill="#bbf7d0" font-size="11">消费队列 → 并发限流</text>
+  <text x="340" y="290" text-anchor="middle" fill="#bbf7d0" font-size="11">下发 Task CRD</text>
+
+  <!-- Task CRD -->
+  <g filter="url(#shadow)">
+    <rect x="510" y="230" width="150" height="74" rx="10" fill="#3b0764" stroke="#c084fc" stroke-width="1.5"/>
+  </g>
+  <text x="585" y="256" text-anchor="middle" fill="#f3e8ff" font-size="14" font-weight="700">Task CRD</text>
+  <text x="585" y="274" text-anchor="middle" fill="#e9d5ff" font-size="11">compute.io/task-id</text>
+  <text x="585" y="290" text-anchor="middle" fill="#e9d5ff" font-size="11">spec 镜像/命令/资源</text>
+
+  <!-- Operator -->
+  <g filter="url(#shadow)">
+    <rect x="510" y="360" width="150" height="66" rx="10" fill="#451a03" stroke="#fbbf24" stroke-width="1.5"/>
+  </g>
+  <text x="585" y="384" text-anchor="middle" fill="#fef3c7" font-size="13" font-weight="700">Operator Controller</text>
+  <text x="585" y="402" text-anchor="middle" fill="#fde68a" font-size="11">调和 CRD → Job/Pod</text>
+  <text x="585" y="416" text-anchor="middle" fill="#fde68a" font-size="11">回写 CRD status</text>
+
+  <!-- K8s Job -->
+  <g filter="url(#shadow)">
+    <rect x="710" y="360" width="160" height="66" rx="10" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>
+  </g>
+  <text x="790" y="384" text-anchor="middle" fill="#e2e8f0" font-size="13" font-weight="700">K8s Job → Pod</text>
+  <text x="790" y="402" text-anchor="middle" fill="#94a3b8" font-size="11">容器化任务实际执行</text>
+  <text x="790" y="416" text-anchor="middle" fill="#94a3b8" font-size="11">超时 / 重试 / 优先级</text>
+
+  <!-- PG -->
+  <g filter="url(#shadow)">
+    <rect x="240" y="360" width="200" height="66" rx="10" fill="#164e63" stroke="#22d3ee" stroke-width="1.5"/>
+  </g>
+  <text x="340" y="384" text-anchor="middle" fill="#cffafe" font-size="13" font-weight="700">PostgreSQL 状态机</text>
+  <text x="340" y="402" text-anchor="middle" fill="#a5f3fc" font-size="11">8 态 + 乐观锁 · task_event 审计</text>
+  <text x="340" y="416" text-anchor="middle" fill="#a5f3fc" font-size="11">Cron / 模板 / 审计 / 集群</text>
+
+  <!-- Prometheus / Grafana -->
+  <g filter="url(#shadow)">
+    <rect x="30" y="360" width="180" height="66" rx="10" fill="#312e81" stroke="#818cf8" stroke-width="1.5"/>
+  </g>
+  <text x="120" y="384" text-anchor="middle" fill="#e0e7ff" font-size="13" font-weight="700">Prometheus + Grafana</text>
+  <text x="120" y="402" text-anchor="middle" fill="#c7d2fe" font-size="11">9 指标 · 10 面板大盘</text>
+  <text x="120" y="416" text-anchor="middle" fill="#c7d2fe" font-size="11">对账吞吐 / 错误率 / 队列</text>
+
+  <!-- 连线 -->
+  <g stroke="#64748b" stroke-width="1.6" fill="none" marker-end="url(#arr)">
+    <path d="M160,122 L238,110"/>
+    <path d="M440,110 L508,110"/>
+    <path d="M340,166 L340,228"/>
+    <path d="M440,262 L508,262"/>
+    <path d="M585,304 L585,358"/>
+    <path d="M660,392 L708,392"/>
+    <path d="M585,430 L470,430"/>
+    <path d="M240,392 L210,392"/>
+    <path d="M120,358 L120,426" stroke-dasharray="4 3"/>
+  </g>
+
+  <!-- 循环标注 -->
+  <text x="340" y="222" text-anchor="middle" fill="#475569" font-size="10">submit / 幂等</text>
+  <text x="585" y="354" text-anchor="middle" fill="#475569" font-size="10">watch</text>
+  <text x="527" y="448" text-anchor="middle" fill="#475569" font-size="10">5s 对账回写</text>
+  <text x="205" y="398" text-anchor="middle" fill="#475569" font-size="10">指标抓取</text>
+</svg>

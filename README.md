@@ -1,20 +1,33 @@
 # Mini Compute Platform
 
-通用计算平台（对标 AWS Batch / Argo Workflows 的学习型实现）：提交容器化任务 → 队列派发 → K8s Job 执行 → 状态回写 → 全程可观测。
+![CI](https://img.shields.io/github/actions/workflow/status/chyl00/goml/ci?branch=main&label=CI&style=for-the-badge)
+![Go](https://img.shields.io/badge/Go-1.25-00ADD8?style=for-the-badge)
+![K8s](https://img.shields.io/badge/Kubernetes-CRD%20%2B%20Operator-326CE5?style=for-the-badge)
+![Grafana](https://img.shields.io/badge/Grafana-10%20%E9%9D%A2%E6%9D%BF-F46800?style=for-the-badge)
 
-## 技术栈
+> 通用计算平台 —— 对标 AWS Batch / Argo Workflows 的学习型实现
+> **提交容器化任务 → 队列派发 → K8s Job 执行 → 状态回写 → 全程可观测**
 
-| 层 | 选型 |
+---
+
+## ✨ 核心特性
+
+| 能力 | 说明 |
 |---|---|
-| HTTP 框架 | go-zero（types / svc / handler / logic / store 五层） |
-| 状态存储 | PostgreSQL（8 态状态机 + 乐观锁） |
-| 队列 / 限流 / 幂等 | Redis（BRPOP 消费、信号量限流、终态缓存） |
-| 执行引擎 | Kubernetes（自定义 Task CRD + Operator Controller → Job/Pod） |
-| 可观测 | Prometheus（9 个指标）+ Grafana（10 面板大盘，自动 provisioning） |
-| 部署 | Docker Compose（本地）/ Helm Chart（集群） |
-| CI | GitHub Actions（gofmt 门禁 → 迁移 → vet → 集成测试 → 构建 → Docker 镜像） |
+| 🔄 **8 态状态机** | Pending / Queued / Blocked / Running / Succeeded / Failed / Cancelled / TimedOut，乐观锁防并发 |
+| 🔁 **三层幂等** | PG `ON CONFLICT`（提交）· CRD 存在即跳过（下发）· Transition 乐观锁（回写） |
+| 🚦 **并发限流** | Redis 信号量按分组限流（对标 K8s PodDisruptionBudget 思路） |
+| 🔐 **JWT + RBAC** | HS256 签发，路由 → 角色映射表；secret 为空 = dev 免鉴权 |
+| ⚖️ **优雅降级** | Redis 挂 → 直发 K8s · K8s 挂 → 停 Pending · secret 空 → dev 模式 |
+| 📊 **全链路可观测** | Prometheus 9 指标 + Grafana 10 面板（provisioning 自动导入） |
+| 🧩 **K8s Operator** | 自定义 Task CRD + Controller，调和 CRD → Job/Pod → 回写 status |
+| 🛠️ **工程化** | gofmt 门禁 + 集成测试（PG/Redis service 容器）+ Docker 多阶段构建 + Helm Chart |
 
-## 架构
+---
+
+## 🏗 架构总览
+
+![架构图](docs/architecture.svg)
 
 ```
 客户端 ──HTTP──> [API Server]
@@ -29,22 +42,37 @@
 [Metrics Loop] 10s 采样任务分布 / 队列深度 / 并发占用
 ```
 
-核心机制：
+**双状态机对账**：Task CRD（集群侧）与 PG task 表（平台侧）由 5s 对账循环收敛，任何一侧漂移都会在 `task_event` 留痕。
 
-- **8 态状态机**：Pending / Queued / Blocked / Running / Succeeded / Failed / Cancelled / TimedOut，迁移合法性由 `model.IsValidTransition` 校验，`UPDATE ... WHERE phase=from` 乐观锁防并发
-- **三层幂等**：PG `ON CONFLICT DO NOTHING`（提交）/ CRD 存在即跳过（下发）/ Transition 乐观锁（回写）
-- **JWT + RBAC**：`auth.New(secret, ttl)` 签发 HS256；secret 为空 = dev 免鉴权；路由 → 角色映射在 `RoleTable`
-- **优雅降级**：Redis 挂 → 直发 K8s；K8s 挂 → 停 Pending；secret 空 → dev 模式
+---
 
-## 快速开始
+## 🧰 技术栈
 
-### Docker Compose（推荐）
+| 层 | 选型 |
+|---|---|
+| HTTP 框架 | go-zero（types / svc / handler / logic / store 五层） |
+| 状态存储 | PostgreSQL（状态机 + 事件审计） |
+| 队列 / 限流 / 幂等 | Redis（BRPOP / 信号量 / 终态缓存） |
+| 执行引擎 | Kubernetes（Task CRD + Operator Controller → Job/Pod） |
+| 可观测 | Prometheus（9 指标）+ Grafana（10 面板） |
+| 部署 | Docker Compose（本地）· Helm Chart（集群） |
+| CI | GitHub Actions（gofmt → 迁移 → vet → 测试 → 构建 → 镜像） |
+
+---
+
+## 🚀 快速开始
+
+### Docker Compose（推荐，一条命令全栈）
 
 ```bash
 docker compose -f deployments/docker-compose.yml up -d
-# 启动：postgres / redis / server / prometheus / grafana
-# Grafana: http://localhost:3000 （匿名登录，大盘自动导入）
 ```
+
+| 服务 | 地址 | 说明 |
+|---|---|---|
+| API Server | http://localhost:8080 | `POST /api/v1/auth/login` 获取 JWT |
+| Grafana | http://localhost:3000 | 匿名登录，大盘自动导入 |
+| Prometheus | http://localhost:9090 | 指标与告警规则 |
 
 ### 本地开发
 
@@ -59,7 +87,9 @@ go test ./tests/ -v -count=1 # 集成测试（需本地 PG/Redis）
 helm upgrade --install mcp helm/ -n compute --create-namespace
 ```
 
-## API（一览）
+---
+
+## 📡 API 一览
 
 鉴权：`POST /api/v1/auth/login`（用户名/密码 → JWT），业务路由需 `Authorization: Bearer <token>`。
 
@@ -78,9 +108,28 @@ helm upgrade --install mcp helm/ -n compute --create-namespace
 | POST/GET/DELETE | `/api/v1/clusters` | admin/viewer | 多集群注册（K8s Federation 入口） |
 | GET | `/metrics` | — | Prometheus 指标（免鉴权） |
 
-完整请求/响应示例见 [docs/integration.md](docs/integration.md)。
+<details>
+<summary>提交任务示例</summary>
 
-## 项目结构
+```bash
+curl -X POST http://localhost:8080/api/v1/tasks \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "id": "task-001",
+    "image": "busybox",
+    "command": ["echo", "hello"],
+    "submitter": "alice",
+    "concurrencyGroup": "cpu",
+    "timeoutSeconds": 60
+  }'
+```
+
+</details>
+
+---
+
+## 📁 项目结构
 
 ```
 cmd/server/         入口：装配 + 三个后台循环（metrics/dispatch/reconcile）
@@ -97,23 +146,26 @@ internal/
   eventbus/        事件发布（状态变更广播）
   errcode/          统一错误码（枚举 + HTTP 映射）
   constants/        集中常量（API 前缀 / Redis key / devToken）
-migrations/         12 个 SQL 迁移（task/task_event/concurrency_counter/cron/template/sensor/audit/cluster/users…）
+migrations/         12 个 SQL 迁移（task / task_event / cron / template / sensor / audit / cluster / users…）
 deployments/        Dockerfile / docker-compose / CRD / Grafana provisioning
 helm/               Helm Chart（PG / Redis / server / HPA / ServiceMonitor）
 tests/              集成测试（REST API + PG 状态机）
-docs/               接入文档 / 故障排查手册 / 基准报告
+docs/               接入文档 / 故障排查手册 / 基准报告 / 架构图
 ```
 
-## 可观测
+---
 
-- **指标**（9 个）：`http_requests_total`、`http_request_duration_seconds`、`http_inflight_requests`、`tasks_by_phase`、`queue_depth`、`tasks_submitted_total`、`reconcile_total`、`reconcile_errors_total`、`concurrency_in_use`
-- **Grafana 大盘**（10 面板）：任务状态分布、队列深度、请求速率、P95 延迟、提交吞吐、对账错误、在途请求、并发占用、错误速率、对账吞吐
+## 📖 文档
 
-线上故障排查（日志关键字 → 原因 → 处理）见 [docs/troubleshooting.md](docs/troubleshooting.md)。
+- [接入文档](docs/integration.md) —— 完整请求/响应示例、部署配置
+- [故障排查手册](docs/troubleshooting.md) —— 日志关键字 → 原因 → 处理（黄金三件套）
+- [基准报告](docs/benchmark-report.html) —— 性能压测数据
 
-## 配置
+---
 
-`configs/config.yml`（dev 默认值），优先级：**环境变量 > config.yml > 默认值**。关键项：
+## ⚙️ 配置
+
+`configs/config.yml`（dev 默认值），优先级：**环境变量 > config.yml > 默认值**。
 
 ```yaml
 database:    # host/port/user/password/dbname
