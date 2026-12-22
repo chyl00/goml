@@ -315,3 +315,54 @@ type RunDetailResp struct {
 	Run     mlflow.Run                      `json:"run"`
 	History map[string][]mlflow.MetricPoint `json:"history"`
 }
+
+// SubmitPipelineReq POST /api/v1/pipelines —— 提交训练流水线（数据准备→训练→评估→注册）
+type SubmitPipelineReq struct {
+	ID             string  `json:"id"`                      // 必填：幂等键
+	Name           string  `json:"name,optional"`           // 可选：名称
+	Image          string  `json:"image,optional"`          // 可选：训练/数据准备镜像（空用默认）
+	Config         string  `json:"config,optional"`         // 可选：训练 YAML 配置
+	ExperimentName string  `json:"experimentName,optional"` // 可选：MLflow 实验名（默认 ml-platform）
+	ModelName      string  `json:"modelName"`               // 必填：评估通过后注册的模型名
+	MinAccuracy    float64 `json:"minAccuracy,optional"`    // 可选：评估门槛（默认 0.5）
+	Workers        int     `json:"workers,optional"`        // 可选：DDP worker 数
+	TimeoutSeconds int32   `json:"timeoutSeconds,optional"` // 可选：训练超时秒数
+	BackoffLimit   int32   `json:"backoffLimit,optional"`   // 可选：训练失败重试次数
+	Submitter      string  `json:"submitter,optional"`      // 可选：提交人
+}
+
+// PipelineStepResp 流水线步骤事件
+type PipelineStepResp struct {
+	ID        int64     `json:"id"`
+	Step      string    `json:"step"`
+	Phase     string    `json:"phase"`
+	Message   string    `json:"message"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// PipelineResp 流水线详情/列表响应
+type PipelineResp struct {
+	ID             string             `json:"id"`
+	Name           string             `json:"name,omitempty"`
+	Image          string             `json:"image"`
+	Config         string             `json:"config,omitempty"`
+	ExperimentName string             `json:"experimentName,omitempty"`
+	ModelName      string             `json:"modelName"`
+	MinAccuracy    float64            `json:"minAccuracy"`
+	Workers        int                `json:"workers"`
+	TimeoutSeconds int32              `json:"timeoutSeconds"`
+	BackoffLimit   int32              `json:"backoffLimit"`
+	Phase          string             `json:"phase"`
+	CurrentStep    string             `json:"currentStep,omitempty"`
+	Message        string             `json:"message"`
+	DataTaskID     string             `json:"dataTaskId,omitempty"`
+	TrainJobID     string             `json:"trainJobId,omitempty"`
+	MLflowRunID    string             `json:"mlflowRunId,omitempty"`
+	ModelVersion   string             `json:"modelVersion,omitempty"`
+	EvalScore      float64            `json:"evalScore"`
+	Attempt        int                `json:"attempt"`
+	Submitter      string             `json:"submitter,omitempty"`
+	CreatedAt      time.Time          `json:"createdAt"`
+	UpdatedAt      time.Time          `json:"updatedAt"`
+	Steps          []PipelineStepResp `json:"steps,omitempty"`
+}

@@ -128,6 +128,8 @@ func main() {
 		go k8s.RunTrainingController(ctx, k8sClient, trainNS)
 		go runTrainingDispatchLoop(ctx, st, k8sClient, cfg, trainNS)
 		go runTrainingReconcileLoop(ctx, st, k8sClient, mlflowClient, trainNS)
+		// 阶段 B4：训练流水线编排循环（数据准备 → 训练 → 评估 → 注册）
+		go runPipelineLoop(ctx, st, cfg, mlflowClient, taskQueue)
 	}
 
 	// ---- 三个后台循环（与旧 main.go 完全一致，HTTP 框架切换不影响业务循环）----
@@ -410,6 +412,216 @@ func fillTrainingArtifacts(ctx context.Context, st store.Store, ml *mlflow.Clien
 			log.Printf("training artifacts %s: update pg: %v", t.ID, err)
 		}
 	}
+}
+
+// ---- 阶段 B4：训练流水线编排循环 ----
+
+// runPipelineLoop 每 2s 驱动非终态流水线推进四个步骤（data_prepare → train → evaluate → register）。
+// 组件级重试由 Task/TrainingJob 自身 backoff 负责；流水线级失败后可通过 retry API 整体重跑。
+func runPipelineLoop(ctx context.Context, st store.Store, cfg *config.Config, ml *mlflow.Client, q *queue.Queue) {
+	log.Println("pipeline loop started")
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("pipeline loop stopped")
+			return
+		case <-ticker.C:
+			pipelines, err := st.ListActivePipelines(ctx, 20)
+			if err != nil {
+				log.Printf("pipeline loop: list active: %v", err)
+				continue
+			}
+			for _, p := range pipelines {
+				drivePipeline(ctx, st, cfg, ml, q, p)
+			}
+		}
+	}
+}
+
+func drivePipeline(ctx context.Context, st store.Store, cfg *config.Config, ml *mlflow.Client, q *queue.Queue, p *model.Pipeline) {
+	switch p.Phase {
+	case model.PhasePending:
+		p.Phase = model.PhaseRunning
+		p.CurrentStep = model.PipelineStepDataPrepare
+		p.Message = ""
+		if err := st.UpdatePipeline(ctx, p); err != nil {
+			log.Printf("pipeline %s: start: %v", p.ID, err)
+		}
+		return
+	case model.PhaseRunning:
+	default:
+		return
+	}
+
+	switch p.CurrentStep {
+	case model.PipelineStepDataPrepare:
+		if p.DataTaskID == "" {
+			taskID := fmt.Sprintf("%s-prep-%d", p.ID, p.Attempt)
+			task := &model.Task{
+				ID:    taskID,
+				Image: p.Image,
+				// prepare_dataset.py 通过训练镜像入口分发（train.py 识别首参）
+				Command:        []string{"prepare_dataset.py", "--endpoint", cfg.Minio.PodEndpoint, "--require-upload"},
+				TimeoutSeconds: 600,
+				BackoffLimit:   1,
+				Submitter:      p.Submitter,
+				Labels:         map[string]string{"pipeline": p.ID, "step": "data_prepare"},
+				Phase:          model.PhasePending,
+			}
+			if err := st.Submit(ctx, task); err != nil {
+				failPipeline(ctx, st, p, p.CurrentStep, "submit data prepare task: "+err.Error())
+				return
+			}
+			if q != nil {
+				if err := q.Push(ctx, taskID); err != nil {
+					log.Printf("pipeline %s: enqueue data task %s: %v", p.ID, taskID, err)
+				}
+			}
+			p.DataTaskID = taskID
+			_ = st.AddPipelineStep(ctx, p.ID, p.CurrentStep, "Running", "submitted data prepare task "+taskID)
+			if err := st.UpdatePipeline(ctx, p); err != nil {
+				log.Printf("pipeline %s: save data task id: %v", p.ID, err)
+			}
+			return
+		}
+		t, err := st.Get(ctx, p.DataTaskID)
+		if err != nil {
+			log.Printf("pipeline %s: get data task %s: %v", p.ID, p.DataTaskID, err)
+			return
+		}
+		switch t.Phase {
+		case model.PhaseSucceeded:
+			_ = st.AddPipelineStep(ctx, p.ID, p.CurrentStep, "Succeeded", "dataset prepared by task "+p.DataTaskID)
+			p.CurrentStep = model.PipelineStepTrain
+			if err := st.UpdatePipeline(ctx, p); err != nil {
+				log.Printf("pipeline %s: advance to train: %v", p.ID, err)
+			}
+		case model.PhaseFailed, model.PhaseTimedOut, model.PhaseCancelled:
+			failPipeline(ctx, st, p, p.CurrentStep,
+				fmt.Sprintf("data prepare task %s %s: %s", p.DataTaskID, t.Phase, t.Message))
+		}
+
+	case model.PipelineStepTrain:
+		if p.TrainJobID == "" {
+			if ml == nil {
+				failPipeline(ctx, st, p, p.CurrentStep, "mlflow unavailable")
+				return
+			}
+			exp, err := ml.GetOrCreateExperiment(ctx, p.ExperimentName)
+			if err != nil {
+				failPipeline(ctx, st, p, p.CurrentStep, "mlflow experiment: "+err.Error())
+				return
+			}
+			runName := p.Name
+			if runName == "" {
+				runName = p.ID
+			}
+			runID, err := ml.CreateRun(ctx, exp.ExperimentID, runName+"-train", map[string]string{
+				"pipeline_id": p.ID,
+				"submitter":   p.Submitter,
+				"workers":     strconv.Itoa(p.Workers),
+			})
+			if err != nil {
+				failPipeline(ctx, st, p, p.CurrentStep, "mlflow create run: "+err.Error())
+				return
+			}
+			trainID := fmt.Sprintf("%s-train-%d", p.ID, p.Attempt)
+			tj := &model.TrainingJob{
+				ID: trainID, Name: runName + "-train", Image: p.Image, Config: p.Config,
+				Workers: p.Workers, TimeoutSeconds: p.TimeoutSeconds, BackoffLimit: p.BackoffLimit,
+				ExperimentName: p.ExperimentName, MLflowExperimentID: exp.ExperimentID,
+				MLflowRunID: runID, Phase: model.PhasePending, Submitter: p.Submitter,
+			}
+			if err := st.CreateTrainingJob(ctx, tj); err != nil {
+				failPipeline(ctx, st, p, p.CurrentStep, "create training job: "+err.Error())
+				return
+			}
+			p.TrainJobID = trainID
+			p.MLflowRunID = runID
+			_ = st.AddPipelineStep(ctx, p.ID, p.CurrentStep, "Running",
+				fmt.Sprintf("submitted training job %s (run %s)", trainID, runID))
+			if err := st.UpdatePipeline(ctx, p); err != nil {
+				log.Printf("pipeline %s: save train job id: %v", p.ID, err)
+			}
+			return
+		}
+		tj, err := st.GetTrainingJob(ctx, p.TrainJobID)
+		if err != nil {
+			log.Printf("pipeline %s: get train job %s: %v", p.ID, p.TrainJobID, err)
+			return
+		}
+		switch tj.Phase {
+		case model.PhaseSucceeded:
+			_ = st.AddPipelineStep(ctx, p.ID, p.CurrentStep, "Succeeded",
+				"training succeeded, model artifact logged to run "+p.MLflowRunID)
+			p.CurrentStep = model.PipelineStepEvaluate
+			if err := st.UpdatePipeline(ctx, p); err != nil {
+				log.Printf("pipeline %s: advance to evaluate: %v", p.ID, err)
+			}
+		case model.PhaseFailed, model.PhaseTimedOut, model.PhaseCancelled:
+			failPipeline(ctx, st, p, p.CurrentStep,
+				fmt.Sprintf("training job %s %s: %s", p.TrainJobID, tj.Phase, tj.Message))
+		}
+
+	case model.PipelineStepEvaluate:
+		if ml == nil {
+			failPipeline(ctx, st, p, p.CurrentStep, "mlflow unavailable")
+			return
+		}
+		run, err := ml.GetRun(ctx, p.MLflowRunID)
+		if err != nil {
+			failPipeline(ctx, st, p, p.CurrentStep, "get mlflow run: "+err.Error())
+			return
+		}
+		score := run.Metrics["val_accuracy"]
+		p.EvalScore = score
+		if score < p.MinAccuracy {
+			failPipeline(ctx, st, p, p.CurrentStep,
+				fmt.Sprintf("eval gate failed: val_accuracy=%.4f < threshold=%.2f", score, p.MinAccuracy))
+			return
+		}
+		_ = st.AddPipelineStep(ctx, p.ID, p.CurrentStep, "Succeeded",
+			fmt.Sprintf("eval gate passed: val_accuracy=%.4f >= %.2f", score, p.MinAccuracy))
+		p.CurrentStep = model.PipelineStepRegister
+		if err := st.UpdatePipeline(ctx, p); err != nil {
+			log.Printf("pipeline %s: advance to register: %v", p.ID, err)
+		}
+
+	case model.PipelineStepRegister:
+		if ml == nil {
+			failPipeline(ctx, st, p, p.CurrentStep, "mlflow unavailable")
+			return
+		}
+		mv, err := ml.CreateModelVersion(ctx, p.ModelName, p.MLflowRunID, "",
+			fmt.Sprintf("pipeline %s eval val_accuracy=%.4f", p.ID, p.EvalScore))
+		if err != nil {
+			failPipeline(ctx, st, p, p.CurrentStep, "register model: "+err.Error())
+			return
+		}
+		p.ModelVersion = mv.Version
+		p.Phase = model.PhaseSucceeded
+		p.Message = fmt.Sprintf("model %s version %s registered (val_accuracy=%.4f)",
+			p.ModelName, mv.Version, p.EvalScore)
+		_ = st.AddPipelineStep(ctx, p.ID, p.CurrentStep, "Succeeded", p.Message)
+		if err := st.UpdatePipeline(ctx, p); err != nil {
+			log.Printf("pipeline %s: finish: %v", p.ID, err)
+		}
+		log.Printf("pipeline %s succeeded: %s", p.ID, p.Message)
+	}
+}
+
+func failPipeline(ctx context.Context, st store.Store, p *model.Pipeline, step, msg string) {
+	p.Phase = model.PhaseFailed
+	p.Message = msg
+	if step != "" {
+		_ = st.AddPipelineStep(ctx, p.ID, step, "Failed", msg)
+	}
+	if err := st.UpdatePipeline(ctx, p); err != nil {
+		log.Printf("pipeline %s: mark failed: %v", p.ID, err)
+	}
+	log.Printf("pipeline %s failed at %s: %s", p.ID, step, msg)
 }
 
 func dispatchOne(ctx context.Context, q *queue.Queue, st store.Store,

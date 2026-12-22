@@ -8,6 +8,7 @@
 import argparse
 import io
 import os
+import sys
 
 import numpy as np
 
@@ -37,6 +38,8 @@ def main():
     parser.add_argument("--access-key", default=os.environ.get("MINIO_ACCESS_KEY", "minioadmin"))
     parser.add_argument("--secret-key", default=os.environ.get("MINIO_SECRET_KEY", "minioadmin"))
     parser.add_argument("--local-path", default="")
+    parser.add_argument("--require-upload", action="store_true",
+                        help="上传失败时非零退出（流水线数据准备步骤使用）")
     args = parser.parse_args()
 
     x_train, y_train, x_val, y_val = generate_synthetic(
@@ -63,6 +66,8 @@ def main():
         print(f"uploaded s3://{args.bucket}/{args.key} ({len(payload)} bytes)")
     except Exception as exc:  # noqa: BLE001
         print(f"upload skipped/failed: {exc}")
+        if args.require_upload:
+            sys.exit(1)
 
 
 if __name__ == "__main__":

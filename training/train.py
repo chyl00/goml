@@ -458,6 +458,14 @@ def evaluate(model, loader, criterion, device):
 
 def main():
     global _TRACKER
+    # 兼容 Task 容器 Args 模式：python /app/train.py prepare_dataset.py --endpoint ...
+    # （数据准备阶段复用训练镜像，由流水线以 Task 形式调度）
+    if len(sys.argv) >= 2 and sys.argv[1].endswith("prepare_dataset.py"):
+        import prepare_dataset
+        sys.argv = [sys.argv[0]] + sys.argv[2:]
+        prepare_dataset.main()
+        return
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=os.environ.get("TRAIN_CONFIG", "/app/config.example.yaml"))
     args = parser.parse_args()

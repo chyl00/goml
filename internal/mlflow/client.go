@@ -427,7 +427,8 @@ func (c *Client) SearchRegisteredModels(ctx context.Context, name string) ([]Reg
 	return out, nil
 }
 
-// CreateModelVersion 从 Run 产物注册新模型版本（source 为空时默认 runs:/<runID>/model）
+// CreateModelVersion 从 Run 产物注册新模型版本（source 为空时默认 runs:/<runID>/model）。
+// 若注册模型名尚不存在，先自动创建 Registered Model 再创建版本（MLflow 首次注册必经路径）。
 func (c *Client) CreateModelVersion(ctx context.Context, name, runID, source, description string) (*ModelVersion, error) {
 	if source == "" && runID != "" {
 		source = "runs:/" + runID + "/model"
@@ -442,11 +443,33 @@ func (c *Client) CreateModelVersion(ctx context.Context, name, runID, source, de
 	var resp struct {
 		ModelVersion rawModelVersion `json:"model_version"`
 	}
-	if err := c.do(ctx, http.MethodPost, "/api/2.0/mlflow/model-versions/create", nil, body, &resp); err != nil {
-		return nil, err
+	err := c.do(ctx, http.MethodPost, "/api/2.0/mlflow/model-versions/create", nil, body, &resp)
+	if err != nil {
+		apiErr, ok := err.(*APIError)
+		if !ok || (apiErr.StatusCode != http.StatusNotFound && !strings.Contains(strings.ToLower(apiErr.Message), "not found")) {
+			return nil, err
+		}
+		if createErr := c.CreateRegisteredModel(ctx, name, description); createErr != nil {
+			if ce, ok := createErr.(*APIError); !ok || ce.StatusCode != http.StatusConflict {
+				return nil, fmt.Errorf("create registered model %s: %w (original: %v)", name, createErr, err)
+			}
+		}
+		resp.ModelVersion = rawModelVersion{}
+		if err := c.do(ctx, http.MethodPost, "/api/2.0/mlflow/model-versions/create", nil, body, &resp); err != nil {
+			return nil, err
+		}
 	}
 	v := resp.ModelVersion.toModelVersion()
 	return &v, nil
+}
+
+// CreateRegisteredModel 创建 Registered Model（模型名已存在由调用方按 409 处理）
+func (c *Client) CreateRegisteredModel(ctx context.Context, name, description string) error {
+	body := map[string]any{"name": name}
+	if description != "" {
+		body["description"] = description
+	}
+	return c.do(ctx, http.MethodPost, "/api/2.0/mlflow/registered-models/create", nil, body, nil)
 }
 
 // SearchModelVersions 按 filter 查询模型版本（如 name='m' / run_id='xxx'）

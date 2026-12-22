@@ -64,6 +64,11 @@ var RoleTable = auth.RoleTable{
 	"GET    /api/v1/models":                               {"viewer"},
 	"GET    /api/v1/models/:name/versions":                {"viewer"},
 	"POST   /api/v1/models/:name/versions/:version/stage": {"admin"},
+	// ---- 阶段 B4：训练流水线（数据准备 → 训练 → 评估 → 注册）----
+	"POST   /api/v1/pipelines":           {"submit"},
+	"GET    /api/v1/pipelines":           {"viewer"},
+	"GET    /api/v1/pipelines/:id":       {"viewer"},
+	"POST   /api/v1/pipelines/:id/retry": {"submit"},
 }
 
 // RegisterRoutes 注册全部路由到 go-zero rest.Server。
@@ -151,6 +156,11 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/models", Handler: ModelListHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/models/:name/versions", Handler: ModelVersionsHandler(svcCtx)},
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/models/:name/versions/:version/stage", Handler: ModelTransitionStageHandler(svcCtx)},
+		// ---- 阶段 B4：训练流水线 ----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/pipelines", Handler: PipelineSubmitHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/pipelines", Handler: PipelineListHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/pipelines/:id", Handler: PipelineGetHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/pipelines/:id/retry", Handler: PipelineRetryHandler(svcCtx)},
 	}
 
 	// ratelimit 中间件：按路由配置 TPS 上限（对标 AWS Batch 50 TPS）

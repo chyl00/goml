@@ -224,9 +224,10 @@ func podSpecFor(image string, command []string, spot bool, resources map[string]
 		Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever, // Job 语义：失败由 Job backoff 重试，不靠 Pod restart
 			Containers: []corev1.Container{{
-				Name:  "task",
-				Image: image,
-				Args:  command, // ["echo","hello"] → 容器入口参数（追加到镜像 CMD 之后）
+				Name:            "task",
+				Image:           image,
+				ImagePullPolicy: corev1.PullIfNotPresent, // 本地 kind load 的镜像不触发远程拉取
+				Args:            command,                 // ["echo","hello"] → 容器入口参数（追加到镜像 CMD 之后）
 			}},
 		},
 	}

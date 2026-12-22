@@ -118,6 +118,15 @@ type Store interface {
 	ResetTrainingJobForAutoRetry(ctx context.Context, id string) error
 	UpdateTrainingJobArtifacts(ctx context.Context, id, checkpointURI, modelName, modelVersion string) error
 	CountTrainingJobsByPhase(ctx context.Context) (map[string]int, error)
+	// ---- 阶段 B4：训练流水线（数据准备 → 训练 → 评估 → 注册）----
+	CreatePipeline(ctx context.Context, p *model.Pipeline) error
+	GetPipeline(ctx context.Context, id string) (*model.Pipeline, error)
+	ListPipelines(ctx context.Context, limit, offset int) ([]*model.Pipeline, error)
+	ListActivePipelines(ctx context.Context, limit int) ([]*model.Pipeline, error)
+	UpdatePipeline(ctx context.Context, p *model.Pipeline) error
+	RetryPipeline(ctx context.Context, id string) error
+	AddPipelineStep(ctx context.Context, pipelineID, step, phase, message string) error
+	ListPipelineSteps(ctx context.Context, pipelineID string) ([]*model.PipelineStep, error)
 }
 
 // pgStore 是 Store 的 PG 实现

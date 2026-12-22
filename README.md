@@ -69,6 +69,11 @@ PG training_job 状态机 <─────────────────�
 `MASTER_ADDR` 组成 gloo/nccl process group；任一 worker 失败即整任务失败并清理其余 worker（all-or-nothing），
 重试/续训时训练脚本从 MinIO `latest.pt` 恢复 epoch/模型/优化器，并复用同一 MLflow Run。
 
+**训练流水线（B4 工作流编排）**：`POST /api/v1/pipelines` 提交后由编排循环按顺序驱动
+`data_prepare（Task 容器生成并上传数据集）→ train（TrainingJob 训练并记录 MLflow 产物）→ evaluate（读取 Run 的 val_accuracy 评估门槛）→ register（评估通过后注册模型版本）`，
+每步写入 `pipeline_step` 时间线；组件级失败由 Task/TrainingJob 自身退避重试，流水线级失败可通过 retry API 整体重跑。
+同时提供 Airflow 示例 DAG（`deployments/airflow/dags/ml_training_pipeline.py`，含 `KubernetesPodOperator`），用于对照学习 Airflow 编排方式。
+
 ---
 
 ## 🧰 技术栈
@@ -155,6 +160,13 @@ curl -X POST http://localhost:8080/api/v1/training-jobs -H 'Content-Type: applic
 curl -N 'http://localhost:8080/api/v1/training-jobs/train-single-001/logs?rank=0'
 curl -X POST http://localhost:8080/api/v1/training-jobs/train-single-001/cancel
 curl -X POST http://localhost:8080/api/v1/training-jobs/train-fail-001/retry
+
+# 训练流水线（数据准备 → 训练 → 评估门槛 → 注册），详情包含步骤时间线 steps
+curl -X POST http://localhost:8080/api/v1/pipelines -H 'Content-Type: application/json' -d '{
+  "id": "pipe-001", "modelName": "synthetic-digits-clf", "minAccuracy": 0.8,
+  "experimentName": "ml-platform", "config": "epochs: 2\nlr: 0.01\nhidden: 64\n"
+}'
+curl http://localhost:8080/api/v1/pipelines/pipe-001
 ```
 
 </details>
@@ -206,6 +218,10 @@ helm upgrade --install mcp helm/ -n compute --create-namespace
 | GET | `/api/v1/models` | viewer | 注册模型列表（含最新版本） |
 | GET | `/api/v1/models/:name/versions` | viewer | 模型版本查询（可按 stage 过滤） |
 | POST | `/api/v1/models/:name/versions/:version/stage` | admin | 模型版本生命周期流转（Staging/Production/Archived） |
+| POST | `/api/v1/pipelines` | submit | 幂等提交训练流水线（数据准备→训练→评估→注册） |
+| GET | `/api/v1/pipelines` | viewer | 流水线列表（limit / offset） |
+| GET | `/api/v1/pipelines/:id` | viewer | 流水线详情 + 步骤时间线（steps） |
+| POST | `/api/v1/pipelines/:id/retry` | submit | 重试失败流水线（整体重跑并递增 attempt） |
 | GET | `/metrics` | — | Prometheus 指标（免鉴权） |
 
 <details>
@@ -235,8 +251,8 @@ curl -X POST http://localhost:8080/api/v1/tasks \
 cmd/server/         入口：装配 + 后台循环（metrics/dispatch/reconcile + 阶段 B 训练 dispatch/reconcile）
 internal/
   handler/          go-zero handler 层（薄壳：参数绑定 + 路由注册）
-  logic/            业务逻辑层
-  store/            PG 数据访问（task / training_job / user 仓储）
+  logic/            业务逻辑层（任务/训练/MLflow 代理/模型注册/训练流水线）
+  store/            PG 数据访问（task / training_job / training_pipeline / user 仓储）
   k8s/              client-go：Task/TrainingJob CRD 下发 + 两个 Controller + Job 查询
   mlflow/           MLflow REST API 2.0 客户端（实验/Run/指标历史/模型注册与版本）
   queue/            Redis 队列（BRPOP）
@@ -248,8 +264,8 @@ internal/
   errcode/          统一错误码（枚举 + HTTP 映射）
   constants/        集中常量（API 前缀 / Redis key / devToken）
 training/           PyTorch 训练项目：train.py / ml_model.py / prepare_dataset.py / config.example.yaml / Dockerfile
-migrations/         14 个 SQL 迁移（task / task_event / cron / template / sensor / audit / cluster / users / training_job…）
-deployments/        Dockerfile / docker-compose（MinIO + MLflow）/ Task & TrainingJob CRD / mlflow Dockerfile / Grafana provisioning
+migrations/         15 个 SQL 迁移（task / task_event / cron / template / sensor / audit / cluster / users / training_job / training_pipeline…）
+deployments/        Dockerfile / docker-compose（MinIO + MLflow）/ Task & TrainingJob CRD / mlflow Dockerfile / airflow 示例 DAG / Grafana provisioning
 helm/               Helm Chart（PG / Redis / server / HPA / ServiceMonitor）
 tests/              集成测试（REST API + PG 状态机 + 训练任务/MLflow 降级）
 docs/               接入文档 / 故障排查手册 / 基准报告 / 架构图

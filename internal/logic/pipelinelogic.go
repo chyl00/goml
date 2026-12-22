@@ -1,0 +1,165 @@
+// 阶段 B4：训练流水线业务逻辑（数据准备 → 训练 → 评估 → 注册）
+package logic
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+
+	"base/internal/model"
+	"base/internal/svc"
+	"base/internal/types"
+)
+
+// PipelineLogic 封装训练流水线 API 业务方法
+type PipelineLogic struct {
+	ctx    context.Context
+	svcCtx *svc.ServiceContext
+}
+
+// NewPipelineLogic 构造 PipelineLogic
+func NewPipelineLogic(ctx context.Context, svcCtx *svc.ServiceContext) *PipelineLogic {
+	return &PipelineLogic{ctx: ctx, svcCtx: svcCtx}
+}
+
+// Submit 幂等提交流水线：落 PG Pending，由后台 pipeline loop 顺序驱动四个步骤
+func (l *PipelineLogic) Submit(req *types.SubmitPipelineReq) (*types.PipelineResp, int, error) {
+	if req.ID == "" || req.ModelName == "" {
+		return nil, 422, fmt.Errorf("%w: id and modelName are required", ErrInvalidArgument)
+	}
+	if req.Image == "" {
+		req.Image = l.svcCtx.Config.Training.Image
+		if req.Image == "" {
+			req.Image = "mini-ml-trainer:latest"
+		}
+	}
+	if req.ExperimentName == "" {
+		req.ExperimentName = "ml-platform"
+	}
+	if req.Config == "" {
+		req.Config = "{}"
+	}
+	if req.MinAccuracy == 0 {
+		req.MinAccuracy = 0.5
+	}
+	if req.MinAccuracy < 0 || req.MinAccuracy > 1 {
+		return nil, 422, fmt.Errorf("%w: minAccuracy must be in [0,1]", ErrInvalidArgument)
+	}
+	if req.Workers <= 0 {
+		req.Workers = 1
+	}
+	if req.TimeoutSeconds == 0 {
+		req.TimeoutSeconds = l.svcCtx.Config.Training.TimeoutSeconds
+		if req.TimeoutSeconds == 0 {
+			req.TimeoutSeconds = 3600
+		}
+	}
+	if req.BackoffLimit == 0 {
+		req.BackoffLimit = l.svcCtx.Config.Training.DefaultBackoffLimit
+		if req.BackoffLimit == 0 {
+			req.BackoffLimit = 2
+		}
+	}
+
+	// 幂等：已存在返回 200
+	if existing, err := l.svcCtx.Store.GetPipeline(l.ctx, req.ID); err == nil {
+		resp, err := l.withSteps(existing)
+		if err != nil {
+			return nil, 500, err
+		}
+		return resp, 200, nil
+	}
+
+	p := &model.Pipeline{
+		ID: req.ID, Name: req.Name, Image: req.Image, Config: req.Config,
+		ExperimentName: req.ExperimentName, ModelName: req.ModelName,
+		MinAccuracy: req.MinAccuracy, Workers: req.Workers,
+		TimeoutSeconds: req.TimeoutSeconds, BackoffLimit: req.BackoffLimit,
+		Phase: model.PhasePending, Submitter: req.Submitter,
+	}
+	if err := l.svcCtx.Store.CreatePipeline(l.ctx, p); err != nil {
+		return nil, 500, err
+	}
+	created, err := l.svcCtx.Store.GetPipeline(l.ctx, req.ID)
+	if err != nil {
+		return nil, 500, err
+	}
+	resp, err := l.withSteps(created)
+	if err != nil {
+		return nil, 500, err
+	}
+	return resp, 201, nil
+}
+
+// GetPipeline 查询流水线详情（含步骤时间线）
+func (l *PipelineLogic) GetPipeline(id string) (*types.PipelineResp, error) {
+	p, err := l.svcCtx.Store.GetPipeline(l.ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return l.withSteps(p)
+}
+
+// ListPipelines 分页列表（不含步骤时间线）
+func (l *PipelineLogic) ListPipelines(limitStr, offsetStr string) ([]*types.PipelineResp, error) {
+	limit, _ := strconv.Atoi(limitStr)
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	offset, _ := strconv.Atoi(offsetStr)
+	if offset < 0 {
+		offset = 0
+	}
+	ps, err := l.svcCtx.Store.ListPipelines(l.ctx, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*types.PipelineResp, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, convertPipeline(p, nil))
+	}
+	return out, nil
+}
+
+// RetryPipeline 手动重试失败流水线（重置 Pending 并递增 attempt，整体重跑）
+func (l *PipelineLogic) RetryPipeline(id string) (*types.PipelineResp, error) {
+	if err := l.svcCtx.Store.RetryPipeline(l.ctx, id); err != nil {
+		return nil, err
+	}
+	p, err := l.svcCtx.Store.GetPipeline(l.ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return l.withSteps(p)
+}
+
+func (l *PipelineLogic) withSteps(p *model.Pipeline) (*types.PipelineResp, error) {
+	steps, err := l.svcCtx.Store.ListPipelineSteps(l.ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	return convertPipeline(p, steps), nil
+}
+
+func convertPipeline(p *model.Pipeline, steps []*model.PipelineStep) *types.PipelineResp {
+	if p == nil {
+		return nil
+	}
+	resp := &types.PipelineResp{
+		ID: p.ID, Name: p.Name, Image: p.Image, Config: p.Config,
+		ExperimentName: p.ExperimentName, ModelName: p.ModelName,
+		MinAccuracy: p.MinAccuracy, Workers: p.Workers,
+		TimeoutSeconds: p.TimeoutSeconds, BackoffLimit: p.BackoffLimit,
+		Phase: string(p.Phase), CurrentStep: p.CurrentStep, Message: p.Message,
+		DataTaskID: p.DataTaskID, TrainJobID: p.TrainJobID,
+		MLflowRunID: p.MLflowRunID, ModelVersion: p.ModelVersion,
+		EvalScore: p.EvalScore, Attempt: p.Attempt, Submitter: p.Submitter,
+		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+	}
+	for _, s := range steps {
+		resp.Steps = append(resp.Steps, types.PipelineStepResp{
+			ID: s.ID, Step: s.Step, Phase: s.Phase, Message: s.Message, CreatedAt: s.CreatedAt,
+		})
+	}
+	return resp
+}

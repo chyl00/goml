@@ -84,6 +84,24 @@ func TestMain(m *testing.M) {
 			from_phase TEXT NOT NULL, to_phase TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		);
+		CREATE TABLE IF NOT EXISTS training_pipeline (
+			id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', image TEXT NOT NULL,
+			config TEXT NOT NULL DEFAULT '', experiment_name TEXT NOT NULL DEFAULT '',
+			model_name TEXT NOT NULL DEFAULT '', min_accuracy DOUBLE PRECISION NOT NULL DEFAULT 0,
+			workers INT NOT NULL DEFAULT 1, timeout_seconds INT NOT NULL DEFAULT 3600,
+			backoff_limit INT NOT NULL DEFAULT 2, phase TEXT NOT NULL,
+			current_step TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '',
+			data_task_id TEXT NOT NULL DEFAULT '', train_job_id TEXT NOT NULL DEFAULT '',
+			mlflow_run_id TEXT NOT NULL DEFAULT '', model_version TEXT NOT NULL DEFAULT '',
+			eval_score DOUBLE PRECISION NOT NULL DEFAULT 0, attempt INT NOT NULL DEFAULT 0,
+			submitter TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), terminal_at TIMESTAMPTZ
+		);
+		CREATE TABLE IF NOT EXISTS pipeline_step (
+			id BIGSERIAL PRIMARY KEY, pipeline_id TEXT NOT NULL REFERENCES training_pipeline(id),
+			step TEXT NOT NULL, phase TEXT NOT NULL, message TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
 	`); err != nil {
 		fmt.Println("skip integration tests:", err)
 		os.Exit(0)
@@ -129,6 +147,11 @@ func setupServer(t *testing.T) (*httptest.Server, *sql.DB) {
 	mux.HandleFunc("GET /api/v1/training-jobs/{id}", withID(handler.TrainingGetHandler(svcCtx)))
 	mux.HandleFunc("POST /api/v1/training-jobs/{id}/cancel", withID(handler.TrainingCancelHandler(svcCtx)))
 	mux.HandleFunc("GET /api/v1/experiments", handler.ExperimentsListHandler(svcCtx))
+	// 阶段 B4：训练流水线
+	mux.HandleFunc("POST /api/v1/pipelines", handler.PipelineSubmitHandler(svcCtx))
+	mux.HandleFunc("GET /api/v1/pipelines", handler.PipelineListHandler(svcCtx))
+	mux.HandleFunc("GET /api/v1/pipelines/{id}", withID(handler.PipelineGetHandler(svcCtx)))
+	mux.HandleFunc("POST /api/v1/pipelines/{id}/retry", withID(handler.PipelineRetryHandler(svcCtx)))
 
 	srv := httptest.NewServer(mux)
 	t.Cleanup(func() { srv.Close() })
