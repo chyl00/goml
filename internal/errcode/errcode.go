@@ -80,9 +80,8 @@ func (e ErrCode) defaultMsg() string {
 }
 
 // WriteOK 写成功响应（Envelope code=0 + data）
+// httpx.WriteJson 内部会设置 Content-Type 并 WriteHeader，不要重复调用
 func WriteOK(w http.ResponseWriter, status int, data any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
 	httpx.WriteJson(w, status, types.Envelope{Code: 0, Data: data})
 }
 
@@ -93,7 +92,5 @@ func WriteError(w http.ResponseWriter, code ErrCode, msg ...string) {
 	if len(msg) > 0 && msg[0] != "" {
 		message = msg[0]
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(code.httpStatus())
 	httpx.WriteJson(w, code.httpStatus(), types.Envelope{Code: int(code), Message: message})
 }

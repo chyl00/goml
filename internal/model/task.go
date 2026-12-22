@@ -32,11 +32,11 @@ func (p Phase) IsTerminal() bool {
 func IsValidTransition(from, to Phase) bool {
 	switch from {
 	case PhasePending:
-		// Pending 可直接进入 Running（无依赖），也可被取消
-		return to == PhaseRunning || to == PhaseCancelled
+		// Pending 可直接进入 Running（无依赖），也可直接失败/超时（Job 快速失败，对账未观测到 Running）
+		return to == PhaseRunning || to == PhaseCancelled || to == PhaseFailed || to == PhaseTimedOut
 	case PhaseQueued:
-		// Queued 被调度器 AcquireSlot 成功后进入 Running
-		return to == PhaseRunning || to == PhaseCancelled
+		// Queued 被调度器 AcquireSlot 成功后进入 Running，也可取消/失败/超时
+		return to == PhaseRunning || to == PhaseCancelled || to == PhaseFailed || to == PhaseTimedOut
 	case PhaseBlocked:
 		// Blocked 依赖满足后进入 Queued（等名额）或直接 Running（无并发限制时）
 		return to == PhaseQueued || to == PhaseRunning || to == PhaseCancelled

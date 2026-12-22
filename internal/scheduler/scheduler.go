@@ -403,6 +403,14 @@ func retryBackoff(ctx context.Context, cfg *config.Config, st store.Store) {
 	}
 	now := time.Now()
 	for _, t := range tasks {
+		// K8s 托管任务（有 job_name）由派发 worker 统一做退避重试（需清理旧 CRD/Job）
+		if t.JobName != "" {
+			continue
+		}
+		// 达到 BackoffLimit 后不再重试
+		if int(t.Attempt) > int(t.BackoffLimit) {
+			continue
+		}
 		// 指数退避：2^attempt 秒（1<<uint(attempt) 即 2 的 attempt 次方）
 		backoff := time.Duration(1<<uint(t.Attempt)) * time.Second
 		if now.Sub(t.UpdatedAt) < backoff {

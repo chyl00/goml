@@ -6,6 +6,7 @@ package config
 import (
 	"fmt"     // 校验失败 + DSN 拼接
 	"net"     // splitHostPort：把 ":8080" 拆成 Host + Port
+	"os"      // Getenv：读取 CONFIG_PATH / CONCURRENCY_LIMITS
 	"strconv" // Atoi：解析并发上限
 	"strings" // Split：解析 CONCURRENCY_LIMITS
 
@@ -151,7 +152,7 @@ func Load() (*Config, error) {
 	viper.BindEnv("scheduler.simulate", "SIMULATE")
 	viper.BindEnv("scheduler.tickInterval", "TICK_INTERVAL")
 
-	if path := viper.GetString("CONFIG_PATH"); path != "" {
+	if path := os.Getenv("CONFIG_PATH"); path != "" {
 		viper.SetConfigFile(path)
 	}
 	if err := viper.ReadInConfig(); err != nil {
@@ -166,7 +167,8 @@ func Load() (*Config, error) {
 	}
 
 	// ---- 解析 CONCURRENCY_LIMITS 环境变量（"gpu:2,cpu:10" 格式）----
-	if raw := viper.GetString("CONCURRENCY_LIMITS"); raw != "" {
+	// 注意：viper.GetString("CONCURRENCY_LIMITS") 未 BindEnv 读不到环境变量，必须用 os.Getenv
+	if raw := os.Getenv("CONCURRENCY_LIMITS"); raw != "" {
 		c.Scheduler.ConcurrencyLimits = parseConcurrencyLimits(raw)
 	}
 

@@ -18,6 +18,8 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/zeromicro/go-zero/rest/pathvar"
+
 	"base/internal/config"
 	"base/internal/handler"
 	"base/internal/store"
@@ -90,11 +92,17 @@ func setupServer(t *testing.T) (*httptest.Server, *sql.DB) {
 	svcCtx := svc.NewServiceContext(config.Config{}, st, nil, nil, nil, nil, nil) // nil userStore/k8s/queue/cache/events
 
 	mux := http.NewServeMux()
-	// Go 1.22+ 语法：{id} 通配段，httpx.Parse 用 r.PathValue 取值
+	// Go 1.22+ 语法：{id} 通配段。go-zero 的 httpx.Parse 从 pathvar.Vars 取路径参数，
+	// stdlib ServeMux 不会注入，这里手动桥接 r.PathValue → pathvar.WithVars。
+	withID := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			next(w, pathvar.WithVars(r, map[string]string{"id": r.PathValue("id")}))
+		}
+	}
 	mux.HandleFunc("POST /api/v1/tasks", handler.TaskSubmitHandler(svcCtx))
 	mux.HandleFunc("GET /api/v1/tasks", handler.TaskListHandler(svcCtx))
-	mux.HandleFunc("GET /api/v1/tasks/{id}", handler.TaskGetHandler(svcCtx))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", handler.TaskCancelHandler(svcCtx))
+	mux.HandleFunc("GET /api/v1/tasks/{id}", withID(handler.TaskGetHandler(svcCtx)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", withID(handler.TaskCancelHandler(svcCtx)))
 
 	srv := httptest.NewServer(mux)
 	t.Cleanup(func() { srv.Close() })
@@ -164,11 +172,15 @@ func TestListTasks(t *testing.T) {
 		t.Errorf("list tasks: want 200, got %d", resp.StatusCode)
 	}
 
-	var result []map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	// 响应统一 Envelope：{"code":0,"data":[...]}
+	var env struct {
+		Code int              `json:"code"`
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
-	if result == nil {
+	if env.Data == nil {
 		t.Error("list tasks: want empty array, got null")
 	}
 }

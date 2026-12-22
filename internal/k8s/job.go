@@ -25,6 +25,7 @@ type JobStatus struct {
 	Active    int32  // 正在运行的 Pod 数（Job.Status.Active）
 	Succeeded int32  // 成功完成的 Pod 数（Job.Status.Succeeded）
 	Failed    int32  // 失败的 Pod 数（Job.Status.Failed）
+	TimedOut  bool   // 是否因 ActiveDeadlineSeconds 超时终止（Condition Reason=DeadlineExceeded）
 }
 
 // SubmitTask 幂等下发 Job：Job 已存在则直接返回既有名（不下发重复任务）。
@@ -111,15 +112,40 @@ func (c *Client) ListJobs(ctx context.Context, namespace string) ([]JobStatus, e
 	out := make([]JobStatus, 0, len(jobs.Items))
 	for i := range jobs.Items {
 		j := &jobs.Items[i]
+		timedOut := false
+		for _, cond := range j.Status.Conditions {
+			// K8s 1.31+ 超时条件类型为 FailureTarget，旧版本为 Failed；统一按 Reason 判定
+			if cond.Reason == "DeadlineExceeded" && cond.Status == corev1.ConditionTrue {
+				timedOut = true
+				break
+			}
+		}
 		out = append(out, JobStatus{
 			TaskID:    j.Labels[labelTaskID], // 从 label 反查 task.id
 			JobName:   j.Name,
 			Active:    j.Status.Active,    // 运行中 Pod 数
 			Succeeded: j.Status.Succeeded, // 成功 Pod 数
 			Failed:    j.Status.Failed,    // 失败 Pod 数
+			TimedOut:  timedOut,           // 超时终止标记
 		})
 	}
 	return out, nil
+}
+
+// DeleteTask 删除任务对应的 Task CRD 与底层 Job（取消/重试清理用）。
+// 幂等：资源不存在（NotFound）视为成功，便于重复调用。
+func (c *Client) DeleteTask(ctx context.Context, namespace string, taskID string) error {
+	crdName := crdNameFor(taskID)
+	background := metav1.DeletePropagationBackground
+	if err := c.dynamic.Resource(TaskCRDResource).Namespace(namespace).Delete(ctx, crdName, metav1.DeleteOptions{PropagationPolicy: &background}); err != nil && !strings.Contains(err.Error(), "not found") {
+		return fmt.Errorf("delete crd %s: %w", crdName, err)
+	}
+	jobName := jobNameFor(taskID)
+	// Background 级联删除 Pod（默认策略会保留 Pod，导致取消后容器仍在跑）
+	if err := c.clientset.BatchV1().Jobs(namespace).Delete(ctx, jobName, metav1.DeleteOptions{PropagationPolicy: &background}); err != nil && !strings.Contains(err.Error(), "not found") {
+		return fmt.Errorf("delete job %s: %w", jobName, err)
+	}
+	return nil
 }
 
 // StreamLogs 流式获取 Job 的所有 Pod 日志，写入 w（第一梯队-5）。

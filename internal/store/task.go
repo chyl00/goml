@@ -43,6 +43,8 @@ type Store interface {
 	Transition(ctx context.Context, id string, from, to model.Phase, msg string) error
 	// RequestCancel 幂等置取消标记：终态任务重复取消无副作用
 	RequestCancel(ctx context.Context, id string) error
+	// ListCancelRequested 列出已置取消标记但未进入终态的任务（对账循环据此收尾）
+	ListCancelRequested(ctx context.Context, limit int) ([]*model.Task, error)
 	// SetJobName 回写 K8s Job 名（worker 下发成功后调用，审计 + 对账定位）
 	SetJobName(ctx context.Context, id string, jobName string) error
 	// CountByPhase 按阶段聚合任务数（监控层采样 tasks_by_phase 指标）
@@ -69,7 +71,8 @@ type Store interface {
 	CleanupTerminal(ctx context.Context, ttlHours int) (int, error)
 	// ListFailed 列出 Failed 任务（重试退避用，按 updated_at 升序）
 	ListFailed(ctx context.Context, limit int) ([]*model.Task, error)
-	// RetryFailed 将 Failed 任务重置为 Pending（退避到期后重试，重置 attempt=0）
+	// RetryFailed 将 Failed 任务重置为 Pending 并清空 job_name（退避到期后重新派发）
+	// attempt 保留累计，供调用方判断是否已达 BackoffLimit
 	RetryFailed(ctx context.Context, id string) error
 	// SetPublisher 注入事件发布器（main 组装时调用，对标 EventBridge）
 	SetPublisher(p *eventbus.Publisher)
@@ -316,22 +319,36 @@ func (s *pgStore) RequestCancel(ctx context.Context, id string) error {
 	defer tx.Rollback() //nolint:errcheck // 同上
 
 	// 终态守卫：已进入终态的任务不再更新（幂等：重复取消无副作用）
-	res, err := tx.ExecContext(ctx, `
+	// 真正的状态转移由对账循环 ListCancelRequested 收尾（并清理 K8s 资源、释放名额）
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE task SET cancel_requested = TRUE, updated_at = now()
 		WHERE id = $1 AND phase NOT IN ('Succeeded','Failed','Cancelled','TimedOut')`,
-		id)
-	if err != nil {
+		id); err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n > 0 { // 确实改到了才记事件
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO task_event (task_id, from_phase, to_phase, reason)
-			SELECT id, phase, 'Cancelled', 'cancel requested'
-			FROM task WHERE id = $1`, id); err != nil {
-			return err
-		}
-	}
 	return tx.Commit()
+}
+
+// ListCancelRequested 列出已请求取消但尚未进入终态的任务（对账/派发循环收尾用）。
+func (s *pgStore) ListCancelRequested(ctx context.Context, limit int) ([]*model.Task, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT `+taskColumns+` FROM task
+		WHERE cancel_requested = TRUE
+		  AND phase NOT IN ('Succeeded','Failed','Cancelled','TimedOut')
+		ORDER BY updated_at ASC LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list cancel requested: %w", err)
+	}
+	defer rows.Close()
+	var out []*model.Task
+	for rows.Next() {
+		t, err := s.rowToTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
 // SetInitialPhase 提交后立即置初始态：
@@ -659,7 +676,7 @@ func (s *pgStore) ListFailed(ctx context.Context, limit int) ([]*model.Task, err
 }
 
 // RetryFailed 将 Failed 任务重置为 Pending（退避到期后重试）。
-// 重置 attempt 为 0，清除 terminal_at，允许重新调度。
+// 保留 attempt 累计（是否超过 BackoffLimit 由调用方判断），清空 job_name 以便重新派发。
 func (s *pgStore) RetryFailed(ctx context.Context, id string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -668,7 +685,7 @@ func (s *pgStore) RetryFailed(ctx context.Context, id string) error {
 	defer tx.Rollback() //nolint:errcheck
 
 	res, err := tx.ExecContext(ctx, `
-		UPDATE task SET phase = 'Pending', attempt = 0, terminal_at = NULL,
+		UPDATE task SET phase = 'Pending', job_name = NULL, terminal_at = NULL,
 		               message = '', updated_at = now()
 		WHERE id = $1 AND phase = 'Failed'`, id)
 	if err != nil {

@@ -31,23 +31,23 @@ type LoginResp struct {
 // SubmitReq POST /api/v1/tasks —— 幂等提交任务（请求体）
 // 字段直接复用 model.SubmitRequest 的 json tag，go-zero 用 json 做 body 绑定
 type SubmitReq struct {
-	ID               string            `json:"id"`                         // 必填：幂等键（客户端生成）
-	Image            string            `json:"image"`                      // 必填：容器镜像
-	Command          []string          `json:"command,omitempty"`          // 可选：启动命令
-	TimeoutSeconds   int32             `json:"timeoutSeconds,omitempty"`   // 可选：0 时 logic 补默认 600
-	BackoffLimit     int32             `json:"backoffLimit,omitempty"`     // 可选：0 时 logic 补默认 2
-	ConcurrencyGroup string            `json:"concurrencyGroup,omitempty"` // 可选：并发分组
-	QueueID          string            `json:"queueId,omitempty"`          // 可选：绑定队列（第二梯队-8）
-	Priority         int               `json:"priority,omitempty"`         // 可选：优先级，默认 0
-	DependsOn        []string          `json:"dependsOn,omitempty"`        // 可选：依赖的上游任务 id 数组
-	Submitter        string            `json:"submitter,omitempty"`        // 可选：缺省时从 JWT 取
-	ArraySize        int               `json:"arraySize,omitempty"`        // 可选：数组作业规模（对标 AWS Batch array jobs）
-	Spot             bool              `json:"spot,omitempty"`             // 可选：Spot 抢占式实例
-	Template         string            `json:"template,omitempty"`         // 可选：引用任务模板名（第一梯队-2）
-	CallbackURL      string            `json:"callbackUrl,omitempty"`      // 可选：终态 Webhook 回调 URL（第一梯队-3）
-	Labels           map[string]string `json:"labels,omitempty"`           // 可选：任务标签（第一梯队-4）
-	GangSize         int               `json:"gangSize,omitempty"`         // 可选：Gang Scheduling 大小（第二梯队-6）
-	Resources        map[string]string `json:"resources,omitempty"`        // 可选：GPU 资源声明（第三梯队-12）
+	ID               string            `json:"id"`                        // 必填：幂等键（客户端生成）
+	Image            string            `json:"image"`                     // 必填：容器镜像
+	Command          []string          `json:"command,optional"`          // 可选：启动命令
+	TimeoutSeconds   int32             `json:"timeoutSeconds,optional"`   // 可选：0 时 logic 补默认 600
+	BackoffLimit     int32             `json:"backoffLimit,optional"`     // 可选：0 时 logic 补默认 2
+	ConcurrencyGroup string            `json:"concurrencyGroup,optional"` // 可选：并发分组
+	QueueID          string            `json:"queueId,optional"`          // 可选：绑定队列（第二梯队-8）
+	Priority         int               `json:"priority,optional"`         // 可选：优先级，默认 0
+	DependsOn        []string          `json:"dependsOn,optional"`        // 可选：依赖的上游任务 id 数组
+	Submitter        string            `json:"submitter,optional"`        // 可选：缺省时从 JWT 取
+	ArraySize        int               `json:"arraySize,optional"`        // 可选：数组作业规模（对标 AWS Batch array jobs）
+	Spot             bool              `json:"spot,optional"`             // 可选：Spot 抢占式实例
+	Template         string            `json:"template,optional"`         // 可选：引用任务模板名（第一梯队-2）
+	CallbackURL      string            `json:"callbackUrl,optional"`      // 可选：终态 Webhook 回调 URL（第一梯队-3）
+	Labels           map[string]string `json:"labels,optional"`           // 可选：任务标签（第一梯队-4）
+	GangSize         int               `json:"gangSize,optional"`         // 可选：Gang Scheduling 大小（第二梯队-6）
+	Resources        map[string]string `json:"resources,optional"`        // 可选：GPU 资源声明（第三梯队-12）
 }
 
 // GetReq GET /api/v1/tasks/:id —— 查任务详情（路径参数）
@@ -108,22 +108,22 @@ type StatsResp struct {
 
 // CronJobReq POST /api/v1/cron —— 创建定时任务
 type CronJobReq struct {
-	ID         string   `json:"id"`         // 必填：定时任务 ID（幂等键）
-	Name       string   `json:"name"`       // 可选：人类可读名称
-	Expression string   `json:"expression"` // 必填：标准 5 字段 cron 表达式（分 时 日 月 周）
-	TaskSpec   TaskSpec `json:"taskSpec"`   // 必填：到点创建的任务 spec
+	ID         string   `json:"id"`            // 必填：定时任务 ID（幂等键）
+	Name       string   `json:"name,optional"` // 可选：人类可读名称
+	Expression string   `json:"expression"`    // 必填：标准 5 字段 cron 表达式（分 时 日 月 周）
+	TaskSpec   TaskSpec `json:"taskSpec"`      // 必填：到点创建的任务 spec
 }
 
 // TaskSpec 是到点创建的任务定义（与 SubmitReq 复用核心字段）
 type TaskSpec struct {
-	Image            string            `json:"image"`                      // 必填：容器镜像
-	Command          []string          `json:"command,omitempty"`          // 可选：启动命令
-	TimeoutSeconds   int32             `json:"timeoutSeconds,omitempty"`   // 可选：默认 600
-	BackoffLimit     int32             `json:"backoffLimit,omitempty"`     // 可选：默认 2
-	ConcurrencyGroup string            `json:"concurrencyGroup,omitempty"` // 可选：并发分组
-	Priority         int               `json:"priority,omitempty"`         // 可选：优先级
-	Spot             bool              `json:"spot,omitempty"`             // 可选：Spot 实例
-	Labels           map[string]string `json:"labels,omitempty"`           // 可选：标签
+	Image            string            `json:"image"`                     // 必填：容器镜像
+	Command          []string          `json:"command,optional"`          // 可选：启动命令
+	TimeoutSeconds   int32             `json:"timeoutSeconds,optional"`   // 可选：默认 600
+	BackoffLimit     int32             `json:"backoffLimit,optional"`     // 可选：默认 2
+	ConcurrencyGroup string            `json:"concurrencyGroup,optional"` // 可选：并发分组
+	Priority         int               `json:"priority,optional"`         // 可选：优先级
+	Spot             bool              `json:"spot,optional"`             // 可选：Spot 实例
+	Labels           map[string]string `json:"labels,optional"`           // 可选：标签
 }
 
 // CronJobResp 是定时任务详情/列表响应
@@ -142,14 +142,14 @@ type CronJobResp struct {
 
 // TemplateReq POST /api/v1/templates —— 创建任务模板
 type TemplateReq struct {
-	ID               string   `json:"id"`                         // 必填：模板 ID
-	Name             string   `json:"name"`                       // 必填：模板名称（唯一）
-	Image            string   `json:"image"`                      // 必填：容器镜像
-	Command          []string `json:"command,omitempty"`          // 可选：启动命令
-	TimeoutSeconds   int32    `json:"timeoutSeconds,omitempty"`   // 可选：默认 600
-	BackoffLimit     int32    `json:"backoffLimit,omitempty"`     // 可选：默认 2
-	ConcurrencyGroup string   `json:"concurrencyGroup,omitempty"` // 可选：并发分组
-	Submitter        string   `json:"submitter,omitempty"`        // 可选：默认提交人
+	ID               string   `json:"id"`                        // 必填：模板 ID
+	Name             string   `json:"name"`                      // 必填：模板名称（唯一）
+	Image            string   `json:"image"`                     // 必填：容器镜像
+	Command          []string `json:"command,optional"`          // 可选：启动命令
+	TimeoutSeconds   int32    `json:"timeoutSeconds,optional"`   // 可选：默认 600
+	BackoffLimit     int32    `json:"backoffLimit,optional"`     // 可选：默认 2
+	ConcurrencyGroup string   `json:"concurrencyGroup,optional"` // 可选：并发分组
+	Submitter        string   `json:"submitter,optional"`        // 可选：默认提交人
 }
 
 // TemplateResp 是任务模板详情/列表响应
@@ -195,11 +195,11 @@ type ClusterResp struct {
 
 // ClusterReq 是创建/更新集群请求
 type ClusterReq struct {
-	ID        string `json:"id"`        // 必填：集群 ID
-	Name      string `json:"name"`      // 必填：集群名称
-	Namespace string `json:"namespace"` // 必填：目标命名空间
-	Endpoint  string `json:"endpoint"`  // 可选：API Server 地址（空 = 用 kubeconfig）
-	Enabled   bool   `json:"enabled"`   // 可选：是否启用，默认 true
+	ID        string `json:"id"`                // 必填：集群 ID
+	Name      string `json:"name"`              // 必填：集群名称
+	Namespace string `json:"namespace"`         // 必填：目标命名空间
+	Endpoint  string `json:"endpoint,optional"` // 可选：API Server 地址（空 = 用 kubeconfig）
+	Enabled   bool   `json:"enabled,optional"`  // 可选：是否启用，默认 true
 }
 
 // ---- DAG 可视化（第三梯队-14，对标 Argo Workflows DAG）----

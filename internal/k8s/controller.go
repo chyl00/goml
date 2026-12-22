@@ -131,6 +131,8 @@ func syncStatus(ctx context.Context, c *Client, namespace string, task *Task) er
 	switch {
 	case found.Succeeded > 0: // Job 完成（至少一个 Pod 成功退出）
 		phase = "Succeeded"
+	case found.TimedOut: // Job 超时终止（ActiveDeadlineSeconds）
+		phase = "TimedOut"
 	case found.Failed > 0: // Job 失败（失败 Pod 数达 backoffLimit）
 		phase = "Failed"
 	case found.Active > 0: // Job 运行中（有 Pod 在跑）
