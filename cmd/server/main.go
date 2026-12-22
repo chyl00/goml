@@ -13,8 +13,10 @@ package main
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"log"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -30,6 +32,7 @@ import (
 	"base/internal/k8s"
 	"base/internal/limiter"
 	"base/internal/metrics"
+	"base/internal/mlflow"
 	"base/internal/model"
 	"base/internal/queue"
 	"base/internal/ratelimit" // API 限流中间件（对标 AWS Batch TPS）
@@ -99,7 +102,13 @@ func main() {
 	// ---- 用户仓储（登录查凭据；dev 模式可为 nil）----
 	userStore := store.NewUserStore(db)
 
-	svcCtx := svc.NewServiceContext(*cfg, st, userStore, k8sClient, taskQueue, doneCache, evPublisher)
+	// ---- 阶段 B：MLflow 客户端（Tracking URI 为空则 nil，实验/模型 API 返回 503 降级）----
+	mlflowClient := mlflow.New(cfg.MLflow.TrackingURI)
+	if mlflowClient != nil {
+		log.Printf("mlflow tracking: %s", mlflowClient.BaseURL())
+	}
+
+	svcCtx := svc.NewServiceContext(*cfg, st, userStore, k8sClient, taskQueue, doneCache, evPublisher, mlflowClient)
 
 	// ---- go-zero REST Server（Config 内嵌 RestConf，直接用）----
 	server := rest.MustNewServer(cfg.RestConf)
@@ -114,6 +123,11 @@ func main() {
 	// ---- CRD Controller：调和 Task CRD → 底层 Job → 回写 CRD status ----
 	if k8sClient != nil {
 		go k8s.RunController(ctx, k8sClient, cfg.K8s.Namespace)
+		// ---- 阶段 B：Training Controller（单卡/DDP Gang worker Jobs）+ 训练调度/对账循环 ----
+		trainNS := trainingNamespace(cfg)
+		go k8s.RunTrainingController(ctx, k8sClient, trainNS)
+		go runTrainingDispatchLoop(ctx, st, k8sClient, cfg, trainNS)
+		go runTrainingReconcileLoop(ctx, st, k8sClient, mlflowClient, trainNS)
 	}
 
 	// ---- 三个后台循环（与旧 main.go 完全一致，HTTP 框架切换不影响业务循环）----
@@ -155,6 +169,12 @@ func runMetricsLoop(ctx context.Context, st store.Store, q *queue.Queue, lim *li
 			if q != nil {
 				if n, err := q.Len(ctx); err == nil {
 					metrics.SetQueueDepth(int(n))
+				}
+			}
+			// 阶段 B：训练任务按 phase 计数
+			if rows, err := st.CountTrainingJobsByPhase(ctx); err == nil {
+				for _, phase := range []string{"Pending", "Running", "Succeeded", "Failed", "Cancelled", "TimedOut"} {
+					metrics.SetTrainingJobsByPhase(phase, rows[phase])
 				}
 			}
 		}
@@ -216,6 +236,179 @@ func retryFailedTasks(ctx context.Context, q *queue.Queue, st store.Store, kc *k
 			log.Printf("retry %s: requeue: %v", t.ID, err)
 		}
 		log.Printf("retry %s: attempt=%d/%d, requeued", t.ID, t.Attempt, t.BackoffLimit)
+	}
+}
+
+// ---- 阶段 B：训练任务后台循环 ----
+
+// trainingNamespace 训练 CRD 目标命名空间：training.namespace 优先，空则复用 k8s.namespace
+func trainingNamespace(cfg *config.Config) string {
+	if cfg.Training.Namespace != "" {
+		return cfg.Training.Namespace
+	}
+	if cfg.K8s.Namespace != "" {
+		return cfg.K8s.Namespace
+	}
+	return "default"
+}
+
+// trainingPodEnv 构造注入训练 Pod 的平台环境变量（MLflow / MinIO / 续训 / 模型注册）
+func trainingPodEnv(cfg *config.Config, t *model.TrainingJob) map[string]string {
+	return map[string]string{
+		"MLFLOW_TRACKING_URI":    cfg.MLflow.PodTrackingURI,
+		"MLFLOW_EXPERIMENT_NAME": t.ExperimentName,
+		"MLFLOW_EXPERIMENT_ID":   t.MLflowExperimentID,
+		"MLFLOW_RUN_ID":          t.MLflowRunID,
+		"MINIO_ENDPOINT":         cfg.Minio.PodEndpoint,
+		"MINIO_ACCESS_KEY":       cfg.Minio.AccessKey,
+		"MINIO_SECRET_KEY":       cfg.Minio.SecretKey,
+		"RESUME":                 strconv.FormatBool(t.Resume),
+		"CHECKPOINT_S3_URI":      t.CheckpointS3URI,
+		"MODEL_NAME":             t.ModelName,
+		"REGISTER_MODEL":         strconv.FormatBool(t.ModelName != ""),
+	}
+}
+
+// runTrainingDispatchLoop 扫描 Pending 训练任务 → 下发 TrainingJob CRD（2s 轮询）
+func runTrainingDispatchLoop(ctx context.Context, st store.Store, kc *k8s.Client, cfg *config.Config, namespace string) {
+	log.Println("training dispatch loop started")
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("training dispatch loop stopped")
+			return
+		case <-ticker.C:
+			jobs, err := st.ListPendingTrainingJobs(ctx, 20)
+			if err != nil {
+				log.Printf("training dispatch: list pending: %v", err)
+				continue
+			}
+			for _, t := range jobs {
+				spec := &k8s.TrainingJobSpec{
+					Image:              t.Image,
+					Command:            t.Command,
+					Config:             t.Config,
+					Workers:            t.Workers,
+					GPUPerWorker:       t.GPUPerWorker,
+					Resources:          t.Resources,
+					TimeoutSeconds:     t.TimeoutSeconds,
+					BackoffLimit:       t.BackoffLimit,
+					Resume:             t.Resume,
+					CheckpointS3URI:    t.CheckpointS3URI,
+					ExperimentName:     t.ExperimentName,
+					MLflowRunID:        t.MLflowRunID,
+					MLflowExperimentID: t.MLflowExperimentID,
+					ModelName:          t.ModelName,
+					Env:                trainingPodEnv(cfg, t),
+				}
+				crdName, err := kc.SubmitTrainingJobCRD(ctx, namespace, t.ID, spec)
+				if err != nil {
+					log.Printf("training dispatch %s: submit crd: %v", t.ID, err)
+					continue
+				}
+				if err := st.SetTrainingJobCRD(ctx, t.ID, crdName); err != nil {
+					log.Printf("training dispatch %s: set crd name: %v", t.ID, err)
+				}
+			}
+		}
+	}
+}
+
+// runTrainingReconcileLoop 对账循环：TrainingJob CRD status → PG 状态机，
+// 成功时从 MLflow 回填 checkpoint / 模型版本，失败时按 2^attempt 退避自动重试。
+func runTrainingReconcileLoop(ctx context.Context, st store.Store, kc *k8s.Client, ml *mlflow.Client, namespace string) {
+	log.Println("training reconcile loop started")
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("training reconcile loop stopped")
+			return
+		case <-ticker.C:
+			crds, err := kc.ListTrainingJobCRDs(ctx, namespace)
+			if err != nil {
+				log.Printf("training reconcile: list crds: %v", err)
+				continue
+			}
+			for i := range crds {
+				tj := &crds[i]
+				id := k8s.TrainingIDOf(tj)
+				if id == "" {
+					continue
+				}
+				t, err := st.GetTrainingJob(ctx, id)
+				if err != nil {
+					continue
+				}
+				// PG 已终态：Failed 且仍有重试预算时按退避自动重试（清理旧资源 → 重置 Pending）
+				if t.Phase.IsTerminal() {
+					if t.Phase == model.PhaseFailed && t.Attempt <= t.BackoffLimit {
+						backoff := time.Duration(1<<uint(t.Attempt)) * time.Second
+						if time.Since(t.UpdatedAt) >= backoff {
+							if err := kc.DeleteTrainingJobResources(ctx, namespace, id); err != nil {
+								log.Printf("training auto-retry %s: cleanup: %v", id, err)
+								continue
+							}
+							if err := st.ResetTrainingJobForAutoRetry(ctx, id); err != nil {
+								log.Printf("training auto-retry %s: reset: %v", id, err)
+							} else {
+								log.Printf("training auto-retry %s: attempt=%d/%d, requeued", id, t.Attempt, t.BackoffLimit)
+							}
+						}
+					}
+					continue
+				}
+				crdPhase := model.Phase(tj.Status.Phase)
+				switch crdPhase {
+				case model.PhaseRunning:
+					if _, err := st.UpdateTrainingJobStatus(ctx, id, model.PhaseRunning, tj.Status.Message); err != nil {
+						log.Printf("training reconcile %s: update running: %v", id, err)
+					}
+				case model.PhaseSucceeded:
+					changed, err := st.UpdateTrainingJobStatus(ctx, id, model.PhaseSucceeded, tj.Status.Message)
+					if err != nil {
+						log.Printf("training reconcile %s: update succeeded: %v", id, err)
+						continue
+					}
+					if changed {
+						fillTrainingArtifacts(ctx, st, ml, t)
+					}
+				case model.PhaseFailed, model.PhaseTimedOut:
+					if _, err := st.UpdateTrainingJobStatus(ctx, id, crdPhase, tj.Status.Message); err != nil {
+						log.Printf("training reconcile %s: update %s: %v", id, crdPhase, err)
+					}
+				}
+			}
+		}
+	}
+}
+
+// fillTrainingArtifacts 训练成功后从 MLflow 回填 checkpoint URI 与注册模型版本
+func fillTrainingArtifacts(ctx context.Context, st store.Store, ml *mlflow.Client, t *model.TrainingJob) {
+	if ml == nil || t.MLflowRunID == "" {
+		return
+	}
+	checkpointURI := ""
+	if run, err := ml.GetRun(ctx, t.MLflowRunID); err == nil {
+		checkpointURI = run.Params["checkpoint_uri"]
+	} else {
+		log.Printf("training artifacts %s: get mlflow run: %v", t.ID, err)
+	}
+	modelName, modelVersion := t.ModelName, ""
+	versions, err := ml.SearchModelVersions(ctx, fmt.Sprintf("run_id='%s'", t.MLflowRunID), 10)
+	if err == nil && len(versions) > 0 {
+		modelName = versions[0].Name
+		modelVersion = versions[0].Version
+	} else if err != nil {
+		log.Printf("training artifacts %s: search model versions: %v", t.ID, err)
+	}
+	if checkpointURI != "" || modelVersion != "" {
+		if err := st.UpdateTrainingJobArtifacts(ctx, t.ID, checkpointURI, modelName, modelVersion); err != nil {
+			log.Printf("training artifacts %s: update pg: %v", t.ID, err)
+		}
 	}
 }
 

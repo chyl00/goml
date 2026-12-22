@@ -106,6 +106,18 @@ type Store interface {
 	CreateCluster(ctx context.Context, id, name, namespace, endpoint string, enabled bool) error
 	ListClusters(ctx context.Context) ([]any, error)
 	DeleteCluster(ctx context.Context, id string) error
+	// ---- 阶段 B：训练任务（TrainingJob 状态机）----
+	CreateTrainingJob(ctx context.Context, t *model.TrainingJob) error
+	GetTrainingJob(ctx context.Context, id string) (*model.TrainingJob, error)
+	ListTrainingJobs(ctx context.Context, phase string, limit, offset int) ([]*model.TrainingJob, error)
+	ListPendingTrainingJobs(ctx context.Context, limit int) ([]*model.TrainingJob, error)
+	SetTrainingJobCRD(ctx context.Context, id, crdName string) error
+	UpdateTrainingJobStatus(ctx context.Context, id string, to model.Phase, msg string) (bool, error)
+	RequestCancelTrainingJob(ctx context.Context, id string) error
+	RetryTrainingJob(ctx context.Context, id string) error
+	ResetTrainingJobForAutoRetry(ctx context.Context, id string) error
+	UpdateTrainingJobArtifacts(ctx context.Context, id, checkpointURI, modelName, modelVersion string) error
+	CountTrainingJobsByPhase(ctx context.Context) (map[string]int, error)
 }
 
 // pgStore 是 Store 的 PG 实现

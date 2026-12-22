@@ -8,6 +8,7 @@ import (
 	"base/internal/config"   // 配置（go-zero 约定：svc 持有 Config）
 	"base/internal/eventbus" // 事件发布器（对标 EventBridge）
 	"base/internal/k8s"      // K8s client-go
+	"base/internal/mlflow"   // MLflow REST 客户端（阶段 B）
 	"base/internal/queue"    // 任务队列
 	"base/internal/store"    // PG 状态机仓储（含 UserStore）
 )
@@ -24,10 +25,11 @@ type ServiceContext struct {
 	Events *eventbus.Publisher // 事件发布器（nil = Redis 不可用时不发布）
 
 	UserStore store.UserStore // 用户仓储（登录查凭据，nil = dev 模式）
+	MLflow    *mlflow.Client  // MLflow 客户端（nil = 未配置 Tracking URI，实验/模型 API 降级报 503）
 }
 
 // NewServiceContext 由 main 组装所有依赖后调用。
-func NewServiceContext(cfg config.Config, st store.Store, us store.UserStore, kc *k8s.Client, q *queue.Queue, ca *cache.Cache, ev *eventbus.Publisher) *ServiceContext {
+func NewServiceContext(cfg config.Config, st store.Store, us store.UserStore, kc *k8s.Client, q *queue.Queue, ca *cache.Cache, ev *eventbus.Publisher, ml *mlflow.Client) *ServiceContext {
 	return &ServiceContext{
 		Config:    cfg,
 		Store:     st,
@@ -36,5 +38,6 @@ func NewServiceContext(cfg config.Config, st store.Store, us store.UserStore, kc
 		Queue:     q,
 		Cache:     ca,
 		Events:    ev,
+		MLflow:    ml,
 	}
 }

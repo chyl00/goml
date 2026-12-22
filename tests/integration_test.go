@@ -64,6 +64,26 @@ func TestMain(m *testing.M) {
 		CREATE TABLE IF NOT EXISTS concurrency_counter (
 			concurrency_group TEXT PRIMARY KEY, running INT NOT NULL DEFAULT 0
 		);
+		CREATE TABLE IF NOT EXISTS training_job (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL DEFAULT '', image TEXT NOT NULL,
+			command JSONB NOT NULL DEFAULT '[]', config TEXT NOT NULL DEFAULT '',
+			workers INT NOT NULL DEFAULT 1, gpu_per_worker INT NOT NULL DEFAULT 0,
+			resources JSONB DEFAULT NULL, timeout_seconds INT NOT NULL DEFAULT 0,
+			backoff_limit INT NOT NULL DEFAULT 2, resume BOOLEAN NOT NULL DEFAULT FALSE,
+			checkpoint_s3_uri TEXT NOT NULL DEFAULT '', experiment_name TEXT NOT NULL DEFAULT '',
+			mlflow_experiment_id TEXT NOT NULL DEFAULT '', mlflow_run_id TEXT NOT NULL DEFAULT '',
+			model_name TEXT NOT NULL DEFAULT '', model_version TEXT NOT NULL DEFAULT '',
+			phase TEXT NOT NULL, attempt INT NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '',
+			job_name TEXT, cancel_requested BOOLEAN NOT NULL DEFAULT FALSE,
+			submitter TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), terminal_at TIMESTAMPTZ
+		);
+		CREATE TABLE IF NOT EXISTS training_job_event (
+			id BIGSERIAL PRIMARY KEY, job_id TEXT NOT NULL REFERENCES training_job(id),
+			from_phase TEXT NOT NULL, to_phase TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
 	`); err != nil {
 		fmt.Println("skip integration tests:", err)
 		os.Exit(0)
@@ -89,7 +109,7 @@ func setupServer(t *testing.T) (*httptest.Server, *sql.DB) {
 	t.Cleanup(func() { db.Close() })
 
 	st := store.New(db)
-	svcCtx := svc.NewServiceContext(config.Config{}, st, nil, nil, nil, nil, nil) // nil userStore/k8s/queue/cache/events
+	svcCtx := svc.NewServiceContext(config.Config{}, st, nil, nil, nil, nil, nil, nil) // nil userStore/k8s/queue/cache/events/mlflow
 
 	mux := http.NewServeMux()
 	// Go 1.22+ 语法：{id} 通配段。go-zero 的 httpx.Parse 从 pathvar.Vars 取路径参数，
@@ -103,6 +123,12 @@ func setupServer(t *testing.T) (*httptest.Server, *sql.DB) {
 	mux.HandleFunc("GET /api/v1/tasks", handler.TaskListHandler(svcCtx))
 	mux.HandleFunc("GET /api/v1/tasks/{id}", withID(handler.TaskGetHandler(svcCtx)))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", withID(handler.TaskCancelHandler(svcCtx)))
+	// 阶段 B：训练任务 + MLflow 代理
+	mux.HandleFunc("POST /api/v1/training-jobs", handler.TrainingSubmitHandler(svcCtx))
+	mux.HandleFunc("GET /api/v1/training-jobs", handler.TrainingListHandler(svcCtx))
+	mux.HandleFunc("GET /api/v1/training-jobs/{id}", withID(handler.TrainingGetHandler(svcCtx)))
+	mux.HandleFunc("POST /api/v1/training-jobs/{id}/cancel", withID(handler.TrainingCancelHandler(svcCtx)))
+	mux.HandleFunc("GET /api/v1/experiments", handler.ExperimentsListHandler(svcCtx))
 
 	srv := httptest.NewServer(mux)
 	t.Cleanup(func() { srv.Close() })

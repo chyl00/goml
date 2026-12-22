@@ -2,7 +2,11 @@
 // go-zero rest 包用 json/form tag 做绑定，这里的结构体就是 go-zero 的接口契约源。
 package types // types 层：纯结构体 + tag，不含任何业务逻辑
 
-import "time" // createdAt/updatedAt 字段类型
+import (
+	"time" // createdAt/updatedAt 字段类型
+
+	"base/internal/mlflow" // 阶段 B：实验/模型响应直接复用 MLflow 简化 DTO
+)
 
 // ---- 统一响应外壳 ----
 
@@ -220,4 +224,94 @@ type DAGNode struct {
 type DAGEdge struct {
 	From string `json:"from"` // 上游任务 ID
 	To   string `json:"to"`   // 下游任务 ID
+}
+
+// ---- 阶段 B：ML 工作负载平台 ----
+
+// SubmitTrainingReq POST /api/v1/training-jobs —— 提交单卡/分布式训练任务
+type SubmitTrainingReq struct {
+	ID              string            `json:"id"`                       // 必填：幂等键
+	Name            string            `json:"name,optional"`            // 可选：人类可读名称
+	Image           string            `json:"image,optional"`           // 可选：训练镜像（空用默认训练镜像）
+	Command         []string          `json:"command,optional"`         // 可选：覆盖镜像入口命令
+	Config          string            `json:"config,optional"`          // 可选：训练 YAML 配置文本
+	Workers         int               `json:"workers,optional"`         // 可选：worker 数（1=单卡，>1=DDP）
+	GPUPerWorker    int               `json:"gpuPerWorker,optional"`    // 可选：每 worker GPU 数
+	Resources       map[string]string `json:"resources,optional"`       // 可选：cpu/memory 等资源限制
+	TimeoutSeconds  int32             `json:"timeoutSeconds,optional"`  // 可选：超时秒数
+	BackoffLimit    int32             `json:"backoffLimit,optional"`    // 可选：失败重试次数
+	Resume          bool              `json:"resume,optional"`          // 可选：Checkpoint 续训
+	CheckpointS3URI string            `json:"checkpointS3Uri,optional"` // 可选：指定续训 checkpoint
+	ExperimentName  string            `json:"experimentName,optional"`  // 可选：MLflow 实验名
+	ModelName       string            `json:"modelName,optional"`       // 可选：非空时自动注册模型
+	Submitter       string            `json:"submitter,optional"`       // 可选：提交人
+}
+
+// TrainingJobResp 训练任务详情/列表响应
+type TrainingJobResp struct {
+	ID                 string            `json:"id"`
+	Name               string            `json:"name,omitempty"`
+	Image              string            `json:"image"`
+	Command            []string          `json:"command,omitempty"`
+	Config             string            `json:"config,omitempty"`
+	Workers            int               `json:"workers"`
+	GPUPerWorker       int               `json:"gpuPerWorker"`
+	Resources          map[string]string `json:"resources,omitempty"`
+	TimeoutSeconds     int32             `json:"timeoutSeconds"`
+	BackoffLimit       int32             `json:"backoffLimit"`
+	Resume             bool              `json:"resume"`
+	CheckpointS3URI    string            `json:"checkpointS3Uri,omitempty"`
+	ExperimentName     string            `json:"experimentName,omitempty"`
+	MLflowExperimentID string            `json:"mlflowExperimentId,omitempty"`
+	MLflowRunID        string            `json:"mlflowRunId,omitempty"`
+	ModelName          string            `json:"modelName,omitempty"`
+	ModelVersion       string            `json:"modelVersion,omitempty"`
+	Phase              string            `json:"phase"`
+	Attempt            int32             `json:"attempt"`
+	Message            string            `json:"message"`
+	JobName            string            `json:"jobName,omitempty"`
+	Submitter          string            `json:"submitter,omitempty"`
+	CreatedAt          time.Time         `json:"createdAt"`
+	UpdatedAt          time.Time         `json:"updatedAt"`
+}
+
+// RegisterModelReq POST /api/v1/models/register —— 从训练 Run 注册模型版本
+type RegisterModelReq struct {
+	Name        string `json:"name"`                 // 必填：模型名
+	RunID       string `json:"runId,optional"`       // 可选：来源 MLflow Run ID
+	Source      string `json:"source,optional"`      // 可选：artifact 来源（默认 runs:/<runId>/model）
+	Description string `json:"description,optional"` // 可选：版本说明
+}
+
+// TransitionStageBody POST /api/v1/models/:name/versions/:version/stage 请求体
+type TransitionStageBody struct {
+	Stage           string `json:"stage"`                    // 必填：Staging / Production / Archived / None
+	ArchiveExisting bool   `json:"archiveExisting,optional"` // 可选：归档同阶段旧版本
+}
+
+// ModelNamePath GET /api/v1/models/:name/versions 路径参数
+type ModelNamePath struct {
+	Name string `path:"name"`
+}
+
+// ModelVersionStagePath POST /api/v1/models/:name/versions/:version/stage 路径参数
+type ModelVersionStagePath struct {
+	Name    string `path:"name"`
+	Version string `path:"version"`
+}
+
+// ExperimentPath GET /api/v1/experiments/:id/... 路径参数
+type ExperimentPath struct {
+	ID string `path:"id"`
+}
+
+// RunPath GET /api/v1/runs/:runId 路径参数
+type RunPath struct {
+	RunID string `path:"runId"`
+}
+
+// RunDetailResp GET /api/v1/runs/:runId 响应：Run 详情 + 指标历史曲线
+type RunDetailResp struct {
+	Run     mlflow.Run                      `json:"run"`
+	History map[string][]mlflow.MetricPoint `json:"history"`
 }

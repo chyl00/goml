@@ -1,0 +1,107 @@
+# TrainingJob CRD 定义（compute.io/v1alpha1）
+# 阶段 B：ML 训练工作负载声明式 API
+# Controller 负责把 TrainingJob 翻译为：ConfigMap(config) + N 个 headless Service + N 个 worker Job
+# workers > 1 时构成 DDP Gang：所有 worker 同时启动才能初始化 process group
+# 部署：kubectl apply -f deployments/trainingjob-crd.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: trainingjobs.compute.io
+spec:
+  group: compute.io
+  names:
+    kind: TrainingJob
+    listKind: TrainingJobList
+    plural: trainingjobs
+    shortNames:
+      - tj
+    singular: trainingjob
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: Workers
+          type: integer
+          jsonPath: .spec.workers
+        - name: RunID
+          type: string
+          jsonPath: .spec.mlflowRunId
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                image:
+                  type: string
+                command:
+                  type: array
+                  items:
+                    type: string
+                config:
+                  type: string
+                workers:
+                  type: integer
+                gpuPerWorker:
+                  type: integer
+                resources:
+                  type: object
+                  additionalProperties:
+                    type: string
+                timeoutSeconds:
+                  type: integer
+                  format: int32
+                backoffLimit:
+                  type: integer
+                  format: int32
+                resume:
+                  type: boolean
+                checkpointS3Uri:
+                  type: string
+                experimentName:
+                  type: string
+                mlflowRunId:
+                  type: string
+                mlflowExperimentId:
+                  type: string
+                modelName:
+                  type: string
+                env:
+                  type: object
+                  additionalProperties:
+                    type: string
+            status:
+              type: object
+              properties:
+                phase:
+                  type: string
+                jobName:
+                  type: string
+                succeededWorkers:
+                  type: integer
+                failedWorkers:
+                  type: integer
+                message:
+                  type: string
+                conditions:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      type:
+                        type: string
+                      status:
+                        type: string
+                      lastTransitionTime:
+                        type: string
+                        format: date-time
+                      reason:
+                        type: string
+                      message:
+                        type: string

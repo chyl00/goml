@@ -29,6 +29,30 @@ type K8sConfig struct {
 	Namespace string `yaml:"namespace" json:"namespace"`
 }
 
+// MLflowConfig MLflow Tracking Server 配置（阶段 B：实验追踪 + 模型注册）
+type MLflowConfig struct {
+	// TrackingURI 平台服务（Go API）访问 MLflow 的地址（如 http://localhost:5000）
+	TrackingURI string `yaml:"trackingUri" json:"trackingUri"`
+	// PodTrackingURI 训练 Pod 访问 MLflow 的地址（kind 场景一般是宿主机网桥 IP）
+	PodTrackingURI string `yaml:"podTrackingUri" json:"podTrackingUri"`
+}
+
+// MinioConfig MinIO 对象存储配置（阶段 B：数据集 / Checkpoint / 模型）
+type MinioConfig struct {
+	Endpoint    string `yaml:"endpoint" json:"endpoint"`       // 平台服务访问地址
+	PodEndpoint string `yaml:"podEndpoint" json:"podEndpoint"` // 训练 Pod 访问地址
+	AccessKey   string `yaml:"accessKey" json:"accessKey"`
+	SecretKey   string `yaml:"secretKey" json:"secretKey"`
+}
+
+// TrainingConfig 训练工作负载默认配置（阶段 B）
+type TrainingConfig struct {
+	Image               string `yaml:"image" json:"image"`                             // 默认训练镜像
+	Namespace           string `yaml:"namespace" json:"namespace"`                     // TrainingJob CRD 命名空间（空 = 复用 k8s.namespace）
+	TimeoutSeconds      int32  `yaml:"timeoutSeconds" json:"timeoutSeconds"`           // 默认训练超时
+	DefaultBackoffLimit int32  `yaml:"defaultBackoffLimit" json:"defaultBackoffLimit"` // 默认失败重试次数
+}
+
 // RedisConfig Redis 连接参数（队列/限流/幂等缓存共享）
 type RedisConfig struct {
 	Addr     string `yaml:"addr" json:"addr"`
@@ -99,6 +123,9 @@ type Config struct {
 	Scheduler SchedulerConfig `yaml:"scheduler" json:"scheduler"`
 	Quota     QuotaConfig     `yaml:"quota" json:"quota"`
 	RateLimit RateLimitConfig `yaml:"rateLimit" json:"rateLimit"`
+	MLflow    MLflowConfig    `yaml:"mlflow" json:"mlflow"`
+	Minio     MinioConfig     `yaml:"minio" json:"minio"`
+	Training  TrainingConfig  `yaml:"training" json:"training"`
 }
 
 // DSN 拼接 pgx 可用的连接串
@@ -134,6 +161,17 @@ func Load() (*Config, error) {
 	viper.SetDefault("scheduler.terminalTTLHours", 24) // 终态任务保留 24h
 	viper.SetDefault("scheduler.cronEnabled", true)    // 启用 Cron 定时触发（第一梯队-1）
 	viper.SetDefault("rateLimit.rules", "")            // 默认不限流
+	// 阶段 B：MLflow / MinIO / 训练默认配置
+	viper.SetDefault("mlflow.trackingUri", "http://localhost:5000")
+	viper.SetDefault("mlflow.podTrackingUri", "http://172.19.0.101:5000") // compose 静态 IP（kind 节点已接入 compose 网络）
+	viper.SetDefault("minio.endpoint", "http://localhost:9000")
+	viper.SetDefault("minio.podEndpoint", "http://172.19.0.100:9000")
+	viper.SetDefault("minio.accessKey", "minioadmin")
+	viper.SetDefault("minio.secretKey", "minioadmin")
+	viper.SetDefault("training.image", "mini-ml-trainer:latest")
+	viper.SetDefault("training.namespace", "")
+	viper.SetDefault("training.timeoutSeconds", 3600)
+	viper.SetDefault("training.defaultBackoffLimit", 2)
 
 	// ---- 环境变量绑定 ----
 	viper.BindEnv("database.host", "DB_HOST")
@@ -151,6 +189,14 @@ func Load() (*Config, error) {
 	viper.BindEnv("auth.ttlHours", "AUTH_TTL_HOURS")
 	viper.BindEnv("scheduler.simulate", "SIMULATE")
 	viper.BindEnv("scheduler.tickInterval", "TICK_INTERVAL")
+	viper.BindEnv("mlflow.trackingUri", "MLFLOW_TRACKING_URI")
+	viper.BindEnv("mlflow.podTrackingUri", "MLFLOW_POD_TRACKING_URI")
+	viper.BindEnv("minio.endpoint", "MINIO_ENDPOINT")
+	viper.BindEnv("minio.podEndpoint", "MINIO_POD_ENDPOINT")
+	viper.BindEnv("minio.accessKey", "MINIO_ACCESS_KEY")
+	viper.BindEnv("minio.secretKey", "MINIO_SECRET_KEY")
+	viper.BindEnv("training.image", "TRAIN_IMAGE")
+	viper.BindEnv("training.namespace", "TRAIN_NAMESPACE")
 
 	if path := os.Getenv("CONFIG_PATH"); path != "" {
 		viper.SetConfigFile(path)

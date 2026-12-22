@@ -46,3 +46,23 @@ quota:
 # API 限流（对标 AWS Batch 50 TPS / 腾讯云 20/s）
 rateLimit:
   # rules: "POST /api/v1/tasks:50,GET /api/v1/stats:100" # 限流规则（空 = 不限流）
+
+# ---- 阶段 B：ML 工作负载平台 ----
+# MLflow Tracking Server（PostgreSQL backend + MinIO artifact store）
+mlflow:
+  trackingUri: "http://localhost:5000" # 平台服务访问地址
+  podTrackingUri: "http://172.19.0.101:5000" # 训练 Pod 访问地址（compose 网络静态 IP）
+
+# MinIO 对象存储（datasets / checkpoints / models / mlflow 四个 bucket）
+minio:
+  endpoint: "http://localhost:9000"
+  podEndpoint: "http://172.19.0.100:9000" # 训练 Pod 访问地址（compose 网络静态 IP）
+  accessKey: "minioadmin"
+  secretKey: "minioadmin"
+
+# 训练工作负载默认值
+training:
+  image: "mini-ml-trainer:latest" # 默认训练镜像（须先 kind load docker-image）
+  namespace: "" # 空 = 复用 k8s.namespace
+  timeoutSeconds: 3600
+  defaultBackoffLimit: 2

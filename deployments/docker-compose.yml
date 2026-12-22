@@ -43,6 +43,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      mlflow:
+        condition: service_started
     environment:
       DB_HOST: postgres
       DB_PORT: "5432"
@@ -52,8 +54,96 @@ services:
       DB_SSLMODE: disable
       REDIS_ADDR: redis:6379
       ADDR: ":8080"
+      # 阶段 B：compose 内访问 MLflow/MinIO 用服务名；训练 Pod 访问用 compose 静态 IP
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_POD_TRACKING_URI: http://172.19.0.101:5000
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_POD_ENDPOINT: http://172.19.0.100:9000
+      TRAIN_IMAGE: mini-ml-trainer:latest
     ports:
       - "8080:8080"
+    restart: unless-stopped
+
+  # ---- 阶段 B：ML 平台基础设施（MinIO 对象存储 + MLflow 实验追踪/模型注册）----
+  # MinIO：数据集（datasets）/ Checkpoint（checkpoints）/ 模型（models）/ MLflow artifacts（mlflow）
+  minio:
+    image: pgsty/minio:latest
+    container_name: mlflow-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000" # S3 API
+      - "9001:9001" # Web Console
+    volumes:
+      - miniodata:/data
+    networks:
+      default:
+        ipv4_address: 172.19.0.100 # 固定 IP：kind 节点接入 compose 网络后，训练 Pod 用此地址访问
+    restart: unless-stopped
+
+  # 一次性初始化：等待 MinIO 就绪后创建 4 个 bucket（幂等）
+  minio-init:
+    image: pgsty/mc:latest
+    container_name: mlflow-minio-init
+    depends_on:
+      - minio
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until mc alias set local http://minio:9000 minioadmin minioadmin; do sleep 2; done
+        mc mb --ignore-existing local/datasets local/checkpoints local/models local/mlflow
+        exit 0
+    restart: "no"
+
+  # 一次性初始化：为 MLflow 创建独立数据库 mlflow（幂等）
+  mlflow-db-init:
+    image: postgres:17
+    container_name: mlflow-db-init
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: postgres
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        psql -h postgres -U postgres -d postgres -tc "SELECT 1 FROM pg_database WHERE datname='mlflow'" | grep -q 1 || \
+        psql -h postgres -U postgres -d postgres -c "CREATE DATABASE mlflow"
+        exit 0
+    restart: "no"
+
+  # MLflow Tracking Server：PostgreSQL backend + MinIO artifact store（serve-artifacts 代理上传）
+  mlflow:
+    build:
+      context: ./mlflow
+    image: mini-mlflow:latest
+    container_name: mlflow-server
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      mlflow-db-init:
+        condition: service_completed_successfully
+    environment:
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+    command:
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --backend-store-uri=postgresql://postgres:postgres@postgres:5432/mlflow
+      - --artifacts-destination=s3://mlflow
+      - --serve-artifacts
+      - --default-artifact-root=mlflow-artifacts:/
+    ports:
+      - "5000:5000"
+    networks:
+      default:
+        ipv4_address: 172.19.0.101 # 固定 IP：训练 Pod 通过此地址上报 MLflow
     restart: unless-stopped
 
   # ---- 监控层：Prometheus 抓取 + Grafana 可视化 ----
@@ -88,6 +178,13 @@ services:
       - "3000:3000"
     restart: unless-stopped
 
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.19.0.0/16 # 固定网段，配合 MinIO/MLflow 静态 IP（kind Pod 访问）
+          gateway: 172.19.0.1
+
 volumes:
   # external: 复用手动创建的 pgdata 卷（阶段 1 遗留），数据不迁移不丢失
   pgdata:
@@ -97,3 +194,5 @@ volumes:
   # Prometheus/ Grafana 数据卷（监控层：指标历史 + 面板配置）
   promdata:
   grafana-data:
+  # MinIO 对象存储数据卷（阶段 B：数据集/Checkpoint/模型/MLflow artifacts）
+  miniodata:

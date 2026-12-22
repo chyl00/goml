@@ -1,0 +1,30 @@
+# Mini ML Platform 训练配置示例（平台提交时作为 config 字段传入，挂载为 ConfigMap）
+seed: 42
+epochs: 3
+batch_size: 64
+lr: 0.001
+hidden: 128
+device: auto # auto / cpu / cuda
+
+dataset:
+  name: synthetic-digits
+  source: auto # auto（优先 MinIO）/ minio / synthetic
+  bucket: datasets
+  key: synthetic-digits.npz
+  local_path: /tmp/synthetic-digits.npz
+  samples: 2048
+  features: 64
+  classes: 10
+
+checkpoint:
+  bucket: checkpoints
+  interval: 1 # 每 N 个 epoch 保存一次（并上传 MinIO）
+  resume: false # 平台提交 resume=true 时自动注入 RESUME 环境变量
+
+mlflow:
+  experiment: ml-platform
+  log_checkpoints: true
+
+model:
+  name: "" # 非空且 register=true 时自动注册到 MLflow Model Registry
+  register: false

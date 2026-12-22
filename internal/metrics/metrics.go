@@ -94,6 +94,15 @@ var concurrencyInUse = prometheus.NewGaugeVec(
 	[]string{"group"},
 )
 
+// trainingJobsByPhase 阶段 B：各状态机阶段训练任务数
+var trainingJobsByPhase = prometheus.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Name: "training_jobs_by_phase",
+		Help: "Current number of training jobs in each state machine phase.",
+	},
+	[]string{"phase"},
+)
+
 // register 一次性注册全部指标（包 init 时调用，重复注册会 panic，幂等靠 init 保证）
 func init() {
 	prometheus.MustRegister(
@@ -106,6 +115,7 @@ func init() {
 		reconcileTotal,
 		reconcileErrorsTotal,
 		concurrencyInUse,
+		trainingJobsByPhase,
 	)
 }
 
@@ -128,6 +138,11 @@ func IncTaskSubmit() { tasksSubmittedTotal.Inc() }
 // SetTasksByPhase 刷新各阶段任务数（main 定时采样 PG 调用）
 func SetTasksByPhase(phase string, n int) {
 	tasksByPhase.WithLabelValues(phase).Set(float64(n))
+}
+
+// SetTrainingJobsByPhase 刷新各阶段训练任务数（阶段 B 指标采样）
+func SetTrainingJobsByPhase(phase string, n int) {
+	trainingJobsByPhase.WithLabelValues(phase).Set(float64(n))
 }
 
 // SetQueueDepth 刷新队列深度（worker 周期采样 Redis 调用）

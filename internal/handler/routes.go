@@ -48,6 +48,22 @@ var RoleTable = auth.RoleTable{
 	"POST   /api/v1/clusters":     {"admin"},
 	"GET    /api/v1/clusters":     {"viewer"},
 	"DELETE /api/v1/clusters/:id": {"admin"},
+	// ---- 阶段 B：训练任务 ----
+	"POST   /api/v1/training-jobs":            {"submit"},
+	"GET    /api/v1/training-jobs":            {"viewer"},
+	"GET    /api/v1/training-jobs/:id":        {"viewer"},
+	"POST   /api/v1/training-jobs/:id/cancel": {"submit"},
+	"POST   /api/v1/training-jobs/:id/retry":  {"submit"},
+	"GET    /api/v1/training-jobs/:id/logs":   {"viewer"},
+	// ---- 阶段 B：MLflow 实验追踪 + 模型注册 ----
+	"GET    /api/v1/experiments":                          {"viewer"},
+	"GET    /api/v1/experiments/:id/runs":                 {"viewer"},
+	"GET    /api/v1/experiments/:id/compare":              {"viewer"},
+	"GET    /api/v1/runs/:runId":                          {"viewer"},
+	"POST   /api/v1/models/register":                      {"submit"},
+	"GET    /api/v1/models":                               {"viewer"},
+	"GET    /api/v1/models/:name/versions":                {"viewer"},
+	"POST   /api/v1/models/:name/versions/:version/stage": {"admin"},
 }
 
 // RegisterRoutes 注册全部路由到 go-zero rest.Server。
@@ -119,6 +135,22 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		// 列出已注册集群
 		{Method: http.MethodDelete, Path: constants.APIPrefix + "/clusters/:id", Handler: ClusterDeleteHandler(svcCtx)},
 		// 注销集群（admin 专属）
+		// ---- 阶段 B：训练任务（TrainingJob CRD + Training Controller）----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/training-jobs", Handler: TrainingSubmitHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/training-jobs", Handler: TrainingListHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/training-jobs/:id", Handler: TrainingGetHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/training-jobs/:id/cancel", Handler: TrainingCancelHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/training-jobs/:id/retry", Handler: TrainingRetryHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/training-jobs/:id/logs", Handler: TrainingLogsHandler(svcCtx)},
+		// ---- 阶段 B：MLflow 实验对比 + 模型注册/版本 ----
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/experiments", Handler: ExperimentsListHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/experiments/:id/runs", Handler: ExperimentRunsHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/experiments/:id/compare", Handler: ExperimentCompareHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/runs/:runId", Handler: RunGetHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/models/register", Handler: ModelRegisterHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/models", Handler: ModelListHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/models/:name/versions", Handler: ModelVersionsHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/models/:name/versions/:version/stage", Handler: ModelTransitionStageHandler(svcCtx)},
 	}
 
 	// ratelimit 中间件：按路由配置 TPS 上限（对标 AWS Batch 50 TPS）
