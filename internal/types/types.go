@@ -3,6 +3,7 @@
 package types // types 层：纯结构体 + tag，不含任何业务逻辑
 
 import (
+	"encoding/json"
 	"time" // createdAt/updatedAt 字段类型
 
 	"base/internal/mlflow" // 阶段 B：实验/模型响应直接复用 MLflow 简化 DTO
@@ -47,7 +48,6 @@ type SubmitReq struct {
 	Submitter        string            `json:"submitter,optional"`        // 可选：缺省时从 JWT 取
 	ArraySize        int               `json:"arraySize,optional"`        // 可选：数组作业规模（对标 AWS Batch array jobs）
 	Spot             bool              `json:"spot,optional"`             // 可选：Spot 抢占式实例
-	Template         string            `json:"template,optional"`         // 可选：引用任务模板名（第一梯队-2）
 	CallbackURL      string            `json:"callbackUrl,optional"`      // 可选：终态 Webhook 回调 URL（第一梯队-3）
 	Labels           map[string]string `json:"labels,optional"`           // 可选：任务标签（第一梯队-4）
 	GangSize         int               `json:"gangSize,optional"`         // 可选：Gang Scheduling 大小（第二梯队-6）
@@ -58,15 +58,6 @@ type SubmitReq struct {
 // go-zero 路由用 :id 语法，id 自动注入到 PathParams
 type GetReq struct {
 	ID string `path:"id"` // path tag：从 URL 路径提取
-}
-
-// ListReq GET /api/v1/tasks —— 列表（查询参数）
-// go-zero 用 form tag 绑定 query string
-type ListReq struct {
-	Phase  string `form:"phase,optional"`  // 可选：按阶段过滤
-	Limit  int    `form:"limit,optional"`  // 可选：默认 20，最大 100
-	Offset int    `form:"offset,optional"` // 可选：默认 0
-	Labels string `form:"labels,optional"` // 可选：按标签过滤（逗号分隔 key=value 对，如 "team=ml,env=prod"）
 }
 
 // CancelReq POST /api/v1/tasks/:id/cancel —— 幂等取消（路径参数）
@@ -96,6 +87,7 @@ type TaskResp struct {
 	CallbackURL      string            `json:"callbackUrl,omitempty"`
 	Labels           map[string]string `json:"labels,omitempty"`
 	GangSize         int               `json:"gangSize,omitempty"`
+	Resources        map[string]string `json:"resources,omitempty"`
 	CancelRequested  bool              `json:"cancelRequested"`
 	Submitter        string            `json:"submitter"`
 	CreatedAt        time.Time         `json:"createdAt"`
@@ -270,6 +262,7 @@ type TrainingJobResp struct {
 	Attempt            int32             `json:"attempt"`
 	Message            string            `json:"message"`
 	JobName            string            `json:"jobName,omitempty"`
+	CancelRequested    bool              `json:"cancelRequested"`
 	Submitter          string            `json:"submitter,omitempty"`
 	CreatedAt          time.Time         `json:"createdAt"`
 	UpdatedAt          time.Time         `json:"updatedAt"`
@@ -404,31 +397,36 @@ type SubmitInferenceServiceReq struct {
 	MaxConcurrency int                      `json:"maxConcurrency,optional"` // 网关单模型并发上限
 	Autoscaling    *InferenceAutoscalingReq `json:"autoscaling,optional"`
 	Submitter      string                   `json:"submitter,optional"`
+	// 阶段 C 优化：模型资产闭环引用（MLflow Registered Model 版本 + 训练 Run）
+	ModelVersionRef string `json:"modelVersionRef,optional"`
+	SourceRunID     string `json:"sourceRunId,optional"`
 }
 
 // UpdateInferenceServiceReq PUT /api/v1/inference-services/:id（非空字段覆盖，支持滚动更新 / 改版本 / 调副本）
 type UpdateInferenceServiceReq struct {
-	Name           string                   `json:"name,optional"`
-	ModelName      string                   `json:"modelName,optional"`
-	ModelVersion   string                   `json:"modelVersion,optional"`
-	Engine         string                   `json:"engine,optional"`
-	Backend        string                   `json:"backend,optional"`
-	Image          string                   `json:"image,optional"`
-	Command        []string                 `json:"command,optional"`
-	Args           []string                 `json:"args,optional"`
-	Port           int32                    `json:"port,optional"`
-	Replicas       int32                    `json:"replicas,optional"`
-	MinReplicas    int32                    `json:"minReplicas,optional"`
-	MaxReplicas    int32                    `json:"maxReplicas,optional"`
-	GPUPerReplica  int32                    `json:"gpuPerReplica,optional"`
-	Resources      map[string]string        `json:"resources,optional"`
-	Env            map[string]string        `json:"env,optional"`
-	Endpoint       string                   `json:"endpoint,optional"`
-	ServiceType    string                   `json:"serviceType,optional"`
-	NodePort       int32                    `json:"nodePort,optional"`
-	HealthPath     string                   `json:"healthPath,optional"`
-	MaxConcurrency int                      `json:"maxConcurrency,optional"`
-	Autoscaling    *InferenceAutoscalingReq `json:"autoscaling,optional"`
+	Name            string                   `json:"name,optional"`
+	ModelName       string                   `json:"modelName,optional"`
+	ModelVersion    string                   `json:"modelVersion,optional"`
+	Engine          string                   `json:"engine,optional"`
+	Backend         string                   `json:"backend,optional"`
+	Image           string                   `json:"image,optional"`
+	Command         []string                 `json:"command,optional"`
+	Args            []string                 `json:"args,optional"`
+	Port            int32                    `json:"port,optional"`
+	Replicas        int32                    `json:"replicas,optional"`
+	MinReplicas     int32                    `json:"minReplicas,optional"`
+	MaxReplicas     int32                    `json:"maxReplicas,optional"`
+	GPUPerReplica   int32                    `json:"gpuPerReplica,optional"`
+	Resources       map[string]string        `json:"resources,optional"`
+	Env             map[string]string        `json:"env,optional"`
+	Endpoint        string                   `json:"endpoint,optional"`
+	ServiceType     string                   `json:"serviceType,optional"`
+	NodePort        int32                    `json:"nodePort,optional"`
+	HealthPath      string                   `json:"healthPath,optional"`
+	MaxConcurrency  int                      `json:"maxConcurrency,optional"`
+	Autoscaling     *InferenceAutoscalingReq `json:"autoscaling,optional"`
+	ModelVersionRef string                   `json:"modelVersionRef,optional"`
+	SourceRunID     string                   `json:"sourceRunId,optional"`
 }
 
 // ScaleInferenceServiceReq POST /api/v1/inference-services/:id/scale
@@ -438,41 +436,76 @@ type ScaleInferenceServiceReq struct {
 
 // InferenceServiceResp 推理服务响应
 type InferenceServiceResp struct {
-	ID              string                   `json:"id"`
-	Name            string                   `json:"name,omitempty"`
-	ModelName       string                   `json:"modelName"`
-	ModelVersion    string                   `json:"modelVersion"`
-	Engine          string                   `json:"engine"`
-	Backend         string                   `json:"backend"`
-	Image           string                   `json:"image,omitempty"`
-	Command         []string                 `json:"command,omitempty"`
-	Args            []string                 `json:"args,omitempty"`
-	Port            int32                    `json:"port"`
-	Replicas        int32                    `json:"replicas"`
-	MinReplicas     int32                    `json:"minReplicas"`
-	MaxReplicas     int32                    `json:"maxReplicas"`
-	GPUPerReplica   int32                    `json:"gpuPerReplica,omitempty"`
-	Resources       map[string]string        `json:"resources,omitempty"`
-	Env             map[string]string        `json:"env,omitempty"`
-	Endpoint        string                   `json:"endpoint,omitempty"`
-	ServiceType     string                   `json:"serviceType,omitempty"`
-	NodePort        int32                    `json:"nodePort,omitempty"`
-	HealthPath      string                   `json:"healthPath,omitempty"`
-	MaxConcurrency  int                      `json:"maxConcurrency"`
-	Autoscaling     *InferenceAutoscalingReq `json:"autoscaling,omitempty"`
-	CRDName         string                   `json:"crdName,omitempty"`
-	Phase           string                   `json:"phase"`
-	ReadyReplicas   int32                    `json:"readyReplicas"`
-	CurrentReplicas int32                    `json:"currentReplicas"`
-	Message         string                   `json:"message,omitempty"`
-	Submitter       string                   `json:"submitter,omitempty"`
-	CreatedAt       time.Time                `json:"createdAt"`
-	UpdatedAt       time.Time                `json:"updatedAt"`
+	ID                      string                   `json:"id"`
+	Name                    string                   `json:"name,omitempty"`
+	ModelName               string                   `json:"modelName"`
+	ModelVersion            string                   `json:"modelVersion"`
+	Engine                  string                   `json:"engine"`
+	Backend                 string                   `json:"backend"`
+	Image                   string                   `json:"image,omitempty"`
+	Command                 []string                 `json:"command,omitempty"`
+	Args                    []string                 `json:"args,omitempty"`
+	Port                    int32                    `json:"port"`
+	Replicas                int32                    `json:"replicas"`
+	MinReplicas             int32                    `json:"minReplicas"`
+	MaxReplicas             int32                    `json:"maxReplicas"`
+	GPUPerReplica           int32                    `json:"gpuPerReplica,omitempty"`
+	Resources               map[string]string        `json:"resources,omitempty"`
+	Env                     map[string]string        `json:"env,omitempty"`
+	Endpoint                string                   `json:"endpoint,omitempty"`
+	ServiceType             string                   `json:"serviceType,omitempty"`
+	NodePort                int32                    `json:"nodePort,omitempty"`
+	HealthPath              string                   `json:"healthPath,omitempty"`
+	MaxConcurrency          int                      `json:"maxConcurrency"`
+	Autoscaling             *InferenceAutoscalingReq `json:"autoscaling,omitempty"`
+	CRDName                 string                   `json:"crdName,omitempty"`
+	Phase                   string                   `json:"phase"`
+	ReadyReplicas           int32                    `json:"readyReplicas"`
+	CurrentReplicas         int32                    `json:"currentReplicas"`
+	Message                 string                   `json:"message,omitempty"`
+	Submitter               string                   `json:"submitter,omitempty"`
+	ModelVersionRef         string                   `json:"modelVersionRef,omitempty"`
+	SourceRunID             string                   `json:"sourceRunId,omitempty"`
+	PreviousModelVersion    string                   `json:"previousModelVersion,omitempty"`
+	PreviousModelVersionRef string                   `json:"previousModelVersionRef,omitempty"`
+	PreviousSourceRunID     string                   `json:"previousSourceRunId,omitempty"`
+	PreviousImage           string                   `json:"previousImage,omitempty"`
+	CreatedAt               time.Time                `json:"createdAt"`
+	UpdatedAt               time.Time                `json:"updatedAt"`
 }
 
-// InferenceStatsResp 网关推理指标汇总（models 为 gateway.Snapshot 映射）
-type InferenceStatsResp struct {
-	Models map[string]any `json:"models"`
+// ReleaseInferenceServiceReq POST /api/v1/inference-services/:id/release（发布/更新版本并保存上一可用版本快照）
+type ReleaseInferenceServiceReq struct {
+	ModelVersion    string                   `json:"modelVersion,optional"`
+	ModelVersionRef string                   `json:"modelVersionRef,optional"`
+	SourceRunID     string                   `json:"sourceRunId,optional"`
+	Image           string                   `json:"image,optional"`
+	Args            []string                 `json:"args,optional"`
+	Env             map[string]string        `json:"env,optional"`
+	Replicas        int32                    `json:"replicas,optional"`
+	MaxConcurrency  int                      `json:"maxConcurrency,optional"`
+	Autoscaling     *InferenceAutoscalingReq `json:"autoscaling,optional"`
+}
+
+// DeployModelVersionReq POST /api/v1/models/:name/versions/:version/deploy
+// 从 MLflow Registered Model 版本一键创建/更新推理服务（自动写入 modelVersionRef 与 sourceRunId 血缘）
+type DeployModelVersionReq struct {
+	ID             string                   `json:"id,optional"`
+	Name           string                   `json:"name,optional"`
+	ModelName      string                   `json:"modelName,optional"`
+	Engine         string                   `json:"engine,optional"`
+	Backend        string                   `json:"backend,optional"`
+	Image          string                   `json:"image,optional"`
+	Args           []string                 `json:"args,optional"`
+	Env            map[string]string        `json:"env,optional"`
+	Endpoint       string                   `json:"endpoint,optional"`
+	Replicas       int32                    `json:"replicas,optional"`
+	MinReplicas    int32                    `json:"minReplicas,optional"`
+	MaxReplicas    int32                    `json:"maxReplicas,optional"`
+	GPUPerReplica  int32                    `json:"gpuPerReplica,optional"`
+	MaxConcurrency int                      `json:"maxConcurrency,optional"`
+	Autoscaling    *InferenceAutoscalingReq `json:"autoscaling,optional"`
+	Submitter      string                   `json:"submitter,optional"`
 }
 
 // InferenceRequestLogResp 推理请求日志
@@ -481,14 +514,127 @@ type InferenceRequestLogResp struct {
 	RequestID        string    `json:"requestId"`
 	Model            string    `json:"model"`
 	ServiceID        string    `json:"serviceId"`
+	Provider         string    `json:"provider,omitempty"`
+	ModelVersion     string    `json:"modelVersion,omitempty"`
+	APIKeyID         string    `json:"apiKeyId,omitempty"`
+	Project          string    `json:"project,omitempty"`
+	IsCanary         bool      `json:"isCanary,omitempty"`
 	Status           int       `json:"status"`
 	Stream           bool      `json:"stream"`
 	PromptTokens     int       `json:"promptTokens"`
 	CompletionTokens int       `json:"completionTokens"`
+	CachedTokens     int       `json:"cachedTokens,omitempty"`
 	TTFTMs           float64   `json:"ttftMs"`
 	TPOTMs           float64   `json:"tpotMs"`
 	LatencyMs        float64   `json:"latencyMs"`
+	TotalCost        float64   `json:"totalCost,omitempty"`
 	ClientIP         string    `json:"clientIp"`
 	Error            string    `json:"error,omitempty"`
 	CreatedAt        time.Time `json:"createdAt"`
+}
+
+// ---- 阶段 C 优化：网关治理（API Key / 成本台账 / 评测 / 模型血缘）----
+
+// CreateInferenceAPIKeyReq POST /api/v1/inference/api-keys
+type CreateInferenceAPIKeyReq struct {
+	Name          string     `json:"name"`
+	Project       string     `json:"project,optional"`
+	Scopes        []string   `json:"scopes,optional"`
+	AllowedModels []string   `json:"allowedModels,optional"`
+	RPMLimit      int        `json:"rpmLimit,optional"`
+	TPMLimit      int        `json:"tpmLimit,optional"`
+	TokenBudget   int64      `json:"tokenBudget,optional"`
+	ExpiresAt     *time.Time `json:"expiresAt,optional"`
+	CreatedBy     string     `json:"createdBy,optional"`
+}
+
+// InferenceAPIKeyResp API Key 元数据响应（明文 apiKey 仅在创建时返回一次）
+type InferenceAPIKeyResp struct {
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	KeyPrefix     string     `json:"keyPrefix"`
+	Project       string     `json:"project"`
+	Scopes        []string   `json:"scopes,omitempty"`
+	AllowedModels []string   `json:"allowedModels,omitempty"`
+	RPMLimit      int        `json:"rpmLimit,omitempty"`
+	TPMLimit      int        `json:"tpmLimit,omitempty"`
+	TokenBudget   int64      `json:"tokenBudget,omitempty"`
+	Enabled       bool       `json:"enabled"`
+	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
+	CreatedBy     string     `json:"createdBy,omitempty"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	APIKey        string     `json:"apiKey,omitempty"`
+}
+
+// InferenceUsageResp Token/成本台账行
+type InferenceUsageResp struct {
+	ID               int64     `json:"id"`
+	RequestID        string    `json:"requestId"`
+	Provider         string    `json:"provider"`
+	Model            string    `json:"model"`
+	ModelVersion     string    `json:"modelVersion,omitempty"`
+	ServiceID        string    `json:"serviceId,omitempty"`
+	APIKeyID         string    `json:"apiKeyId,omitempty"`
+	Project          string    `json:"project,omitempty"`
+	PromptTokens     int       `json:"promptTokens"`
+	CompletionTokens int       `json:"completionTokens"`
+	CachedTokens     int       `json:"cachedTokens,omitempty"`
+	InputCost        float64   `json:"inputCost"`
+	OutputCost       float64   `json:"outputCost"`
+	TotalCost        float64   `json:"totalCost"`
+	LatencyMs        float64   `json:"latencyMs"`
+	TTFTMs           float64   `json:"ttftMs"`
+	TPOTMs           float64   `json:"tpotMs"`
+	Status           int       `json:"status"`
+	Stream           bool      `json:"stream"`
+	IsCanary         bool      `json:"isCanary,omitempty"`
+	FallbackFrom     string    `json:"fallbackFrom,omitempty"`
+	Error            string    `json:"error,omitempty"`
+	CreatedAt        time.Time `json:"createdAt"`
+}
+
+// InferenceEvalSampleReq 评测样本
+type InferenceEvalSampleReq struct {
+	Input    string `json:"input"`
+	Expected string `json:"expected,optional"`
+}
+
+// CreateInferenceEvaluationReq POST /api/v1/inference/evaluations
+type CreateInferenceEvaluationReq struct {
+	Model           string                   `json:"model"`
+	Samples         []InferenceEvalSampleReq `json:"samples"`
+	MaxTokens       int                      `json:"maxTokens,optional"`
+	Temperature     float64                  `json:"temperature,optional"`
+	PassRateMin     float64                  `json:"passRateMin,optional"` // 质量门禁：通过率下限（如 0.8）
+	AvgLatencyMaxMs float64                  `json:"avgLatencyMaxMs,optional"`
+}
+
+// InferenceEvaluationResp 评测任务响应
+type InferenceEvaluationResp struct {
+	ID            string          `json:"id"`
+	Model         string          `json:"model"`
+	Status        string          `json:"status"`
+	TotalSamples  int             `json:"totalSamples"`
+	PassedSamples int             `json:"passedSamples"`
+	PassRate      float64         `json:"passRate"`
+	AvgScore      float64         `json:"avgScore"`
+	AvgLatencyMs  float64         `json:"avgLatencyMs"`
+	TotalCost     float64         `json:"totalCost"`
+	GatePassed    *bool           `json:"gatePassed,omitempty"`
+	Result        json.RawMessage `json:"result,omitempty"`
+	Error         string          `json:"error,omitempty"`
+	CreatedAt     time.Time       `json:"createdAt"`
+	UpdatedAt     time.Time       `json:"updatedAt"`
+}
+
+// InferenceLineageResp 推理服务 ↔ 模型资产血缘
+type InferenceLineageResp struct {
+	ServiceID           string `json:"serviceId"`
+	ModelName           string `json:"modelName"`
+	ModelVersion        string `json:"modelVersion"`
+	ModelVersionRef     string `json:"modelVersionRef,omitempty"`
+	SourceRunID         string `json:"sourceRunId,omitempty"`
+	MLflowRun           any    `json:"mlflowRun,omitempty"`
+	MLflowModelVersions any    `json:"mlflowModelVersions,omitempty"`
+	Warning             string `json:"warning,omitempty"`
 }

@@ -56,6 +56,12 @@ func (s *pgStore) GetPipeline(ctx context.Context, id string) (*model.Pipeline, 
 
 // ListPipelines 分页列表（按创建时间倒序）
 func (s *pgStore) ListPipelines(ctx context.Context, limit, offset int) ([]*model.Pipeline, error) {
+	if limit <= 0 || limit > MaxListLimit {
+		limit = DefaultListLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+pipelineColumns+` FROM training_pipeline
 		ORDER BY created_at DESC LIMIT $1 OFFSET $2`, limit, offset)
 	if err != nil {
@@ -152,6 +158,34 @@ func (s *pgStore) AddPipelineStep(ctx context.Context, pipelineID, step, phase, 
 		return fmt.Errorf("insert pipeline step: %w", err)
 	}
 	return nil
+}
+
+// AdvancePipelineStep 原子推进流水线：步骤事件 + 流水线状态回写同事务
+func (s *pgStore) AdvancePipelineStep(ctx context.Context, p *model.Pipeline, step, phase, message string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO pipeline_step (pipeline_id, step, phase, message)
+		VALUES ($1, $2, $3, $4)`, p.ID, step, phase, message); err != nil {
+		return fmt.Errorf("insert pipeline step: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE training_pipeline
+		SET phase = $2, current_step = $3, message = $4,
+		    data_task_id = $5, train_job_id = $6, mlflow_run_id = $7,
+		    model_version = $8, eval_score = $9, updated_at = now(),
+		    terminal_at = CASE WHEN $2 IN ('Succeeded','Failed','Cancelled','TimedOut')
+		                      THEN now() ELSE terminal_at END
+		WHERE id = $1`,
+		p.ID, string(p.Phase), p.CurrentStep, p.Message,
+		p.DataTaskID, p.TrainJobID, p.MLflowRunID, p.ModelVersion, p.EvalScore); err != nil {
+		return fmt.Errorf("update pipeline %s: %w", p.ID, err)
+	}
+	return tx.Commit()
 }
 
 // ListPipelineSteps 查询流水线步骤事件（按时间正序）

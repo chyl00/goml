@@ -48,14 +48,15 @@ type MinioConfig struct {
 // TrainingConfig 训练工作负载默认配置（阶段 B）
 type TrainingConfig struct {
 	Image               string `yaml:"image" json:"image"`                             // 默认训练镜像
+	ExperimentName      string `yaml:"experimentName" json:"experimentName"`           // 默认 MLflow 实验名
 	Namespace           string `yaml:"namespace" json:"namespace"`                     // TrainingJob CRD 命名空间（空 = 复用 k8s.namespace）
 	TimeoutSeconds      int32  `yaml:"timeoutSeconds" json:"timeoutSeconds"`           // 默认训练超时
 	DefaultBackoffLimit int32  `yaml:"defaultBackoffLimit" json:"defaultBackoffLimit"` // 默认失败重试次数
 }
 
-// GatewayConfig 推理网关配置（阶段 C：统一鉴权 / 并发限制 / 超时）
+// GatewayConfig 推理网关配置（阶段 C：统一鉴权 / 并发限制 / 超时 / 多厂商路由）
 type GatewayConfig struct {
-	// APIKeys 推理网关 API Key（逗号分隔，支持 Authorization: Bearer 或 X-API-Key；空 = dev 模式不鉴权）
+	// APIKeys 推理网关静态 API Key（逗号分隔，dev/兼容引导用；推荐使用 API Key 表管理）
 	APIKeys string `yaml:"apiKeys" json:"apiKeys"`
 	// TimeoutSeconds 单次推理请求超时（含流式总时长）
 	TimeoutSeconds int `yaml:"timeoutSeconds" json:"timeoutSeconds"`
@@ -63,6 +64,61 @@ type GatewayConfig struct {
 	QueueTimeoutMs int `yaml:"queueTimeoutMs" json:"queueTimeoutMs"`
 	// DefaultMaxConcurrency 默认单模型并发上限（服务 spec.maxConcurrency 覆盖）
 	DefaultMaxConcurrency int `yaml:"defaultMaxConcurrency" json:"defaultMaxConcurrency"`
+	// Providers 多厂商 Provider 目录（百炼/火山方舟/OpenAI 兼容/本地 vLLM/Mock）
+	Providers []ProviderConfig `yaml:"providers" json:"providers"`
+	// Models 对外模型别名 → Provider/模型绑定与价格目录（顺序即 fallback 顺序，权重即灰度比例）
+	Models []ModelConfig `yaml:"models" json:"models"`
+	// CircuitBreakerFailureThreshold 熔断失败阈值（默认 3）
+	CircuitBreakerFailureThreshold int `yaml:"circuitBreakerFailureThreshold" json:"circuitBreakerFailureThreshold"`
+	// CircuitBreakerOpenSeconds 熔断打开持续时间（秒，默认 15）
+	CircuitBreakerOpenSeconds int `yaml:"circuitBreakerOpenSeconds" json:"circuitBreakerOpenSeconds"`
+	// MaxRetries 同一上游失败时的额外重试次数（仅首字节前，默认 0）
+	MaxRetries int `yaml:"maxRetries" json:"maxRetries"`
+	// RetryBackoffMs 重试退避（毫秒，默认 50）
+	RetryBackoffMs int `yaml:"retryBackoffMs" json:"retryBackoffMs"`
+	// RouteCacheTTLMs 路由缓存 TTL（毫秒，默认 1000）
+	RouteCacheTTLMs int `yaml:"routeCacheTtlMs" json:"routeCacheTtlMs"`
+	// CanaryAutoRollback 灰度窗口内错误率/延迟超阈值时自动把 Canary 权重降为 0（默认关闭，演示/生产可开启）
+	CanaryAutoRollback bool `yaml:"canaryAutoRollback" json:"canaryAutoRollback"`
+	// CanaryMinRequests 自动回滚判定所需最小 Canary 样本数（默认 5）
+	CanaryMinRequests int `yaml:"canaryMinRequests" json:"canaryMinRequests"`
+	// CanaryMaxErrorRate Canary 错误率阈值（0-1，默认 0.5）
+	CanaryMaxErrorRate float64 `yaml:"canaryMaxErrorRate" json:"canaryMaxErrorRate"`
+	// CanaryMaxAvgLatencyMs Canary 平均延迟阈值（毫秒，0=不启用延迟门禁）
+	CanaryMaxAvgLatencyMs float64 `yaml:"canaryMaxAvgLatencyMs" json:"canaryMaxAvgLatencyMs"`
+	// CanaryCooldownSeconds Canary 自动回滚后冷却时间（秒，期间不向该 Canary 分流）
+	CanaryCooldownSeconds int `yaml:"canaryCooldownSeconds" json:"canaryCooldownSeconds"`
+}
+
+// ProviderConfig 单个模型厂商/推理后端接入配置
+type ProviderConfig struct {
+	Name           string            `yaml:"name" json:"name"`
+	Type           string            `yaml:"type" json:"type"` // bailian | volcengine_ark | openai_compatible | local_vllm | mock
+	BaseURL        string            `yaml:"baseUrl" json:"baseUrl"`
+	APIKey         string            `yaml:"apiKey" json:"apiKey"`       // 不建议明文配置，优先使用 apiKeyEnv
+	APIKeyEnv      string            `yaml:"apiKeyEnv" json:"apiKeyEnv"` // 从环境变量读取密钥（如 DASHSCOPE_API_KEY / ARK_API_KEY）
+	TimeoutSeconds int               `yaml:"timeoutSeconds" json:"timeoutSeconds"`
+	Headers        map[string]string `yaml:"headers" json:"headers"`
+	Disabled       bool              `yaml:"disabled" json:"disabled"`
+}
+
+// ModelProviderBinding 模型别名到 Provider 的绑定（按顺序 fallback，Weight 用于灰度加权）
+type ModelProviderBinding struct {
+	Provider              string  `yaml:"provider" json:"provider"` // local = PG 中 InferenceService；其余为 ProviderConfig.Name
+	UpstreamModel         string  `yaml:"upstreamModel" json:"upstreamModel"`
+	Weight                int     `yaml:"weight" json:"weight"` // <=0 默认 100
+	Canary                bool    `yaml:"canary" json:"canary"`
+	InputPricePerMillion  float64 `yaml:"inputPricePerMillion" json:"inputPricePerMillion"`
+	OutputPricePerMillion float64 `yaml:"outputPricePerMillion" json:"outputPricePerMillion"`
+	CachedPricePerMillion float64 `yaml:"cachedPricePerMillion" json:"cachedPricePerMillion"`
+}
+
+// ModelConfig 对外模型目录：别名、能力标签、上下文与多 Provider 绑定
+type ModelConfig struct {
+	Alias         string                 `yaml:"alias" json:"alias"`
+	Capabilities  []string               `yaml:"capabilities" json:"capabilities"`
+	ContextWindow int                    `yaml:"contextWindow" json:"contextWindow"`
+	Bindings      []ModelProviderBinding `yaml:"bindings" json:"bindings"`
 }
 
 // RedisConfig Redis 连接参数（队列/限流/幂等缓存共享）
@@ -182,6 +238,7 @@ func Load() (*Config, error) {
 	viper.SetDefault("minio.accessKey", "minioadmin")
 	viper.SetDefault("minio.secretKey", "minioadmin")
 	viper.SetDefault("training.image", "mini-ml-trainer:latest")
+	viper.SetDefault("training.experimentName", "ml-platform")
 	viper.SetDefault("training.namespace", "")
 	viper.SetDefault("training.timeoutSeconds", 3600)
 	viper.SetDefault("training.defaultBackoffLimit", 2)
@@ -190,6 +247,16 @@ func Load() (*Config, error) {
 	viper.SetDefault("gateway.timeoutSeconds", 120)
 	viper.SetDefault("gateway.queueTimeoutMs", 2000)
 	viper.SetDefault("gateway.defaultMaxConcurrency", 8)
+	viper.SetDefault("gateway.circuitBreakerFailureThreshold", 3)
+	viper.SetDefault("gateway.circuitBreakerOpenSeconds", 15)
+	viper.SetDefault("gateway.maxRetries", 0)
+	viper.SetDefault("gateway.retryBackoffMs", 50)
+	viper.SetDefault("gateway.routeCacheTtlMs", 1000)
+	viper.SetDefault("gateway.canaryAutoRollback", false)
+	viper.SetDefault("gateway.canaryMinRequests", 5)
+	viper.SetDefault("gateway.canaryMaxErrorRate", 0.5)
+	viper.SetDefault("gateway.canaryMaxAvgLatencyMs", 0)
+	viper.SetDefault("gateway.canaryCooldownSeconds", 60)
 
 	// ---- 环境变量绑定 ----
 	viper.BindEnv("database.host", "DB_HOST")

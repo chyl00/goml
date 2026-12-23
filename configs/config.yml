@@ -73,3 +73,53 @@ gateway:
   timeoutSeconds: 120 # 单次推理超时（含流式总时长）
   queueTimeoutMs: 2000 # 并发满时排队等待毫秒数，超时返回 429
   defaultMaxConcurrency: 8 # 单模型默认并发上限（InferenceService.maxConcurrency 可覆盖）
+  # ---- 阶段 C 优化：多厂商 Provider Registry + 模型目录 + 熔断/重试/路由缓存 ----
+  circuitBreakerFailureThreshold: 3 # 连续失败多少次打开熔断
+  circuitBreakerOpenSeconds: 15 # 熔断打开持续时间（秒），到期进入 half-open 探测
+  maxRetries: 1 # 同一 Provider 首字节前失败重试次数（建议 0/1）
+  retryBackoffMs: 50 # 重试退避毫秒
+  routeCacheTtlMs: 1000 # PG 本地服务路由缓存 TTL（毫秒）
+  # 灰度自动门禁：Canary 窗口错误率/延迟超阈值自动回滚（权重归零 + 冷却期）
+  canaryAutoRollback: true
+  canaryMinRequests: 5 # 最少样本数
+  canaryMaxErrorRate: 0.5 # 错误率阈值（0-1）
+  canaryMaxAvgLatencyMs: 0 # 平均延迟阈值（0=关闭延迟门禁）
+  canaryCooldownSeconds: 60 # 自动回滚冷却时间（秒）
+  providers:
+    - name: bailian
+      type: bailian # 阿里云百炼 DashScope OpenAI 兼容模式
+      baseUrl: https://dashscope.aliyuncs.com/compatible-mode
+      apiKeyEnv: DASHSCOPE_API_KEY # 密钥只从环境变量读取，不落配置文件
+      timeoutSeconds: 120
+    - name: volcengine
+      type: volcengine_ark # 火山方舟 Ark OpenAI 兼容模式
+      baseUrl: https://ark.cn-beijing.volces.com/api/v3
+      apiKeyEnv: ARK_API_KEY
+      timeoutSeconds: 120
+  # 模型别名目录：bindings 顺序即 fallback 顺序；Weight 用于灰度/Canary 加权
+  models:
+    - alias: qwen2.5-0.5b-instruct
+      capabilities: [chat, completion]
+      contextWindow: 32768
+      bindings:
+        - provider: local # PG 中 Running 的 InferenceService（本地 vLLM）
+          weight: 90
+          inputPricePerMillion: 0
+          outputPricePerMillion: 0
+        - provider: bailian
+          upstreamModel: qwen-turbo
+          weight: 10
+          canary: true # 10% 灰度到百炼（支持 X-Canary: true 强制命中）
+          inputPricePerMillion: 0.3
+          outputPricePerMillion: 0.6
+          cachedPricePerMillion: 0.06
+    - alias: qwen-plus
+      capabilities: [chat, completion, reasoning]
+      contextWindow: 131072
+      bindings:
+        - provider: bailian
+          upstreamModel: qwen-plus
+          weight: 100
+          inputPricePerMillion: 0.8
+          outputPricePerMillion: 2.0
+          cachedPricePerMillion: 0.2

@@ -3,10 +3,12 @@ package logic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
 	"base/internal/model"
+	"base/internal/store"
 	"base/internal/svc"
 	"base/internal/types"
 )
@@ -34,7 +36,10 @@ func (l *PipelineLogic) Submit(req *types.SubmitPipelineReq) (*types.PipelineRes
 		}
 	}
 	if req.ExperimentName == "" {
-		req.ExperimentName = "ml-platform"
+		req.ExperimentName = l.svcCtx.Config.Training.ExperimentName
+		if req.ExperimentName == "" {
+			req.ExperimentName = "ml-platform"
+		}
 	}
 	if req.Config == "" {
 		req.Config = "{}"
@@ -54,6 +59,9 @@ func (l *PipelineLogic) Submit(req *types.SubmitPipelineReq) (*types.PipelineRes
 			req.TimeoutSeconds = 3600
 		}
 	}
+	if req.TimeoutSeconds < 0 || req.TimeoutSeconds > 86400 {
+		return nil, 422, fmt.Errorf("%w: timeoutSeconds must be in [0, 86400]", ErrInvalidArgument)
+	}
 	if req.BackoffLimit == 0 {
 		req.BackoffLimit = l.svcCtx.Config.Training.DefaultBackoffLimit
 		if req.BackoffLimit == 0 {
@@ -62,12 +70,16 @@ func (l *PipelineLogic) Submit(req *types.SubmitPipelineReq) (*types.PipelineRes
 	}
 
 	// 幂等：已存在返回 200
-	if existing, err := l.svcCtx.Store.GetPipeline(l.ctx, req.ID); err == nil {
+	existing, err := l.svcCtx.Store.GetPipeline(l.ctx, req.ID)
+	if err == nil && existing != nil {
 		resp, err := l.withSteps(existing)
 		if err != nil {
 			return nil, 500, err
 		}
 		return resp, 200, nil
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, 500, err
 	}
 
 	p := &model.Pipeline{
@@ -116,7 +128,11 @@ func (l *PipelineLogic) ListPipelines(limitStr, offsetStr string) ([]*types.Pipe
 	}
 	out := make([]*types.PipelineResp, 0, len(ps))
 	for _, p := range ps {
-		out = append(out, convertPipeline(p, nil))
+		resp, err := l.withSteps(p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, resp)
 	}
 	return out, nil
 }

@@ -331,6 +331,21 @@ func (c *Client) CreateRun(ctx context.Context, experimentID, runName string, ta
 	return resp.Run.Info.RunID, nil
 }
 
+// LogMetric 向指定 Run 写入指标（用于推理评测结果归档/跨厂商对比）
+func (c *Client) LogMetric(ctx context.Context, runID, key string, value float64, step int64, timestampMs int64) error {
+	if timestampMs <= 0 {
+		timestampMs = time.Now().UnixMilli()
+	}
+	body := map[string]any{
+		"run_id":    runID,
+		"key":       key,
+		"value":     value,
+		"timestamp": timestampMs,
+		"step":      step,
+	}
+	return c.do(ctx, http.MethodPost, "/api/2.0/mlflow/runs/log-metric", nil, body, nil)
+}
+
 // GetRun 查询 Run 详情（参数/指标/标签）
 func (c *Client) GetRun(ctx context.Context, runID string) (*Run, error) {
 	var resp struct {
