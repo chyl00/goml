@@ -74,13 +74,20 @@ func (s *pgStore) GetTrainingJob(ctx context.Context, id string) (*model.Trainin
 
 // ListTrainingJobs 分页查询训练任务（phase 为空不过滤，按创建时间倒序）
 func (s *pgStore) ListTrainingJobs(ctx context.Context, phase string, limit, offset int) ([]*model.TrainingJob, error) {
+	if limit <= 0 || limit > MaxListLimit {
+		limit = DefaultListLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
 	q := `SELECT ` + trainingColumns + ` FROM training_job`
 	args := []any{}
 	if phase != "" {
 		q += ` WHERE phase = $1`
 		args = append(args, phase)
 	}
-	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT %d OFFSET %d`, limit, offset)
+	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT $%d OFFSET $%d`, len(args)+1, len(args)+2)
+	args = append(args, limit, offset)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err

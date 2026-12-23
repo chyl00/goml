@@ -3,6 +3,7 @@ package logic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -59,6 +60,9 @@ func inferenceToResp(s *model.InferenceService) *types.InferenceServiceResp {
 		MaxConcurrency: s.MaxConcurrency, Autoscaling: autoscalingToResp(s.Autoscaling),
 		CRDName: s.CRDName, Phase: s.Phase, ReadyReplicas: s.ReadyReplicas,
 		CurrentReplicas: s.CurrentReplicas, Message: s.Message, Submitter: s.Submitter,
+		ModelVersionRef: s.ModelVersionRef, SourceRunID: s.SourceRunID,
+		PreviousModelVersion: s.PreviousModelVersion, PreviousModelVersionRef: s.PreviousModelVersionRef,
+		PreviousSourceRunID: s.PreviousSourceRunID, PreviousImage: s.PreviousImage,
 		CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt,
 	}
 }
@@ -87,8 +91,12 @@ func (l *InferenceLogic) Submit(req *types.SubmitInferenceServiceReq) (*types.In
 	if req.ID == "" || req.ModelName == "" {
 		return nil, 422, fmt.Errorf("%w: id and modelName are required", ErrInvalidArgument)
 	}
-	if existing, err := l.svcCtx.Store.GetInferenceService(l.ctx, req.ID); err == nil {
+	existing, err := l.svcCtx.Store.GetInferenceService(l.ctx, req.ID)
+	if err == nil && existing != nil {
 		return inferenceToResp(existing), 200, nil
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, 500, err
 	}
 	// modelName 唯一：网关按 model 字段路由
 	if owner, err := l.svcCtx.Store.GetInferenceServiceByModel(l.ctx, req.ModelName); err == nil && owner.ID != req.ID {
@@ -102,6 +110,7 @@ func (l *InferenceLogic) Submit(req *types.SubmitInferenceServiceReq) (*types.In
 		Endpoint: req.Endpoint, ServiceType: req.ServiceType, NodePort: req.NodePort,
 		HealthPath: req.HealthPath, MaxConcurrency: req.MaxConcurrency,
 		Autoscaling: autoscalingFromReq(req.Autoscaling), Submitter: req.Submitter,
+		ModelVersionRef: req.ModelVersionRef, SourceRunID: req.SourceRunID,
 	}
 	if svc.Name == "" {
 		svc.Name = svc.ID
@@ -207,6 +216,8 @@ func (l *InferenceLogic) Update(id string, req *types.UpdateInferenceServiceReq)
 	if err != nil {
 		return nil, err
 	}
+	// 记录上一可用版本快照：版本/镜像/模型资产引用变化时用于一键回滚
+	prevVersion, prevRef, prevRun, prevImage := svc.ModelVersion, svc.ModelVersionRef, svc.SourceRunID, svc.Image
 	if req.Name != "" {
 		svc.Name = req.Name
 	}
@@ -276,6 +287,19 @@ func (l *InferenceLogic) Update(id string, req *types.UpdateInferenceServiceReq)
 	if req.Autoscaling != nil {
 		svc.Autoscaling = autoscalingFromReq(req.Autoscaling)
 	}
+	if req.ModelVersionRef != "" {
+		svc.ModelVersionRef = req.ModelVersionRef
+	}
+	if req.SourceRunID != "" {
+		svc.SourceRunID = req.SourceRunID
+	}
+	if svc.ModelVersion != prevVersion || svc.Image != prevImage ||
+		svc.ModelVersionRef != prevRef || svc.SourceRunID != prevRun {
+		svc.PreviousModelVersion = prevVersion
+		svc.PreviousModelVersionRef = prevRef
+		svc.PreviousSourceRunID = prevRun
+		svc.PreviousImage = prevImage
+	}
 	if svc.Backend == "external" {
 		if svc.Endpoint == "" {
 			return nil, fmt.Errorf("%w: endpoint is required for backend=external", ErrInvalidArgument)
@@ -304,13 +328,16 @@ func (l *InferenceLogic) Update(id string, req *types.UpdateInferenceServiceReq)
 			svc.Replicas = svc.MaxReplicas
 		}
 	}
-	if err := l.svcCtx.Store.UpdateInferenceServiceSpec(l.ctx, svc); err != nil {
-		return nil, err
-	}
 	if l.svcCtx.K8s != nil && svc.CRDName != "" {
 		if err := l.svcCtx.K8s.UpdateInferenceServiceCRDSpec(l.ctx, l.svcCtx.Config.K8s.Namespace, svc.CRDName, l.crdSpec(svc)); err != nil {
 			return nil, fmt.Errorf("update inference crd: %w", err)
 		}
+	}
+	if err := l.svcCtx.Store.UpdateInferenceServiceSpec(l.ctx, svc); err != nil {
+		return nil, err
+	}
+	if l.svcCtx.Gateway != nil {
+		l.svcCtx.Gateway.InvalidateServiceCache(svc.ModelName)
 	}
 	updated, err := l.svcCtx.Store.GetInferenceService(l.ctx, id)
 	if err != nil {
@@ -339,13 +366,16 @@ func (l *InferenceLogic) Scale(id string, replicas int32) (*types.InferenceServi
 		svc.MinReplicas = replicas
 	}
 	// 手动扩容时若低于当前自动伸缩 min，调整 min 保证生效
+	if l.svcCtx.K8s != nil && svc.CRDName != "" {
+		if err := l.svcCtx.K8s.UpdateInferenceServiceCRDSpec(l.ctx, l.svcCtx.Config.K8s.Namespace, svc.CRDName, l.crdSpec(svc)); err != nil {
+			return nil, fmt.Errorf("scale inference crd: %w", err)
+		}
+	}
 	if err := l.svcCtx.Store.UpdateInferenceServiceSpec(l.ctx, svc); err != nil {
 		return nil, err
 	}
-	if l.svcCtx.K8s != nil && svc.CRDName != "" {
-		if err := l.svcCtx.K8s.UpdateInferenceServiceCRDSpec(l.ctx, l.svcCtx.Config.K8s.Namespace, svc.CRDName, l.crdSpec(svc)); err != nil {
-			return nil, fmt.Errorf("update inference crd: %w", err)
-		}
+	if l.svcCtx.Gateway != nil {
+		l.svcCtx.Gateway.InvalidateServiceCache(svc.ModelName)
 	}
 	updated, err := l.svcCtx.Store.GetInferenceService(l.ctx, id)
 	if err != nil {
@@ -364,6 +394,9 @@ func (l *InferenceLogic) Delete(id string) error {
 		if err := l.svcCtx.K8s.DeleteInferenceServiceCRD(l.ctx, l.svcCtx.Config.K8s.Namespace, svc.CRDName); err != nil {
 			return err
 		}
+	}
+	if l.svcCtx.Gateway != nil {
+		l.svcCtx.Gateway.InvalidateServiceCache(svc.ModelName)
 	}
 	return l.svcCtx.Store.DeleteInferenceService(l.ctx, id)
 }
@@ -392,9 +425,12 @@ func (l *InferenceLogic) Requests(modelName, limitStr string) ([]*types.Inferenc
 	for _, item := range logs {
 		out = append(out, &types.InferenceRequestLogResp{
 			ID: item.ID, RequestID: item.RequestID, Model: item.Model, ServiceID: item.ServiceID,
-			Status: item.Status, Stream: item.Stream, PromptTokens: item.PromptTokens,
-			CompletionTokens: item.CompletionTokens, TTFTMs: item.TTFTMs, TPOTMs: item.TPOTMs,
-			LatencyMs: item.LatencyMs, ClientIP: item.ClientIP, Error: item.Error, CreatedAt: item.CreatedAt,
+			Provider: item.Provider, ModelVersion: item.ModelVersion, APIKeyID: item.APIKeyID,
+			Project: item.Project, IsCanary: item.IsCanary, Status: item.Status, Stream: item.Stream,
+			PromptTokens: item.PromptTokens, CompletionTokens: item.CompletionTokens,
+			CachedTokens: item.CachedTokens, TTFTMs: item.TTFTMs, TPOTMs: item.TPOTMs,
+			LatencyMs: item.LatencyMs, TotalCost: item.TotalCost, ClientIP: item.ClientIP,
+			Error: item.Error, CreatedAt: item.CreatedAt,
 		})
 	}
 	return out, nil

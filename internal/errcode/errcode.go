@@ -37,7 +37,7 @@ const (
 func (e ErrCode) httpStatus() int {
 	switch e {
 	case ErrInvalidRequest:
-		return http.StatusBadRequest
+		return http.StatusUnprocessableEntity
 	case ErrUnauthorized:
 		return http.StatusUnauthorized
 	case ErrForbidden:

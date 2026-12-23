@@ -1,7 +1,10 @@
 // 阶段 C：推理服务领域模型（对应 InferenceService CRD 与 PG inference_service 表）
 package model
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 const (
 	InferencePhasePending  = "Pending"
@@ -50,8 +53,16 @@ type InferenceService struct {
 	CurrentReplicas int32                `json:"currentReplicas"`
 	Message         string               `json:"message,omitempty"`
 	Submitter       string               `json:"submitter,omitempty"`
-	CreatedAt       time.Time            `json:"createdAt"`
-	UpdatedAt       time.Time            `json:"updatedAt"`
+	// 阶段 C 优化：模型资产闭环（MLflow Registered Model 名称/版本 + 训练 Run ID）
+	ModelVersionRef string `json:"modelVersionRef,omitempty"`
+	SourceRunID     string `json:"sourceRunId,omitempty"`
+	// 上一可用版本快照（版本/镜像/资产引用变化时保存，支持一键回滚）
+	PreviousModelVersion    string    `json:"previousModelVersion,omitempty"`
+	PreviousModelVersionRef string    `json:"previousModelVersionRef,omitempty"`
+	PreviousSourceRunID     string    `json:"previousSourceRunId,omitempty"`
+	PreviousImage           string    `json:"previousImage,omitempty"`
+	CreatedAt               time.Time `json:"createdAt"`
+	UpdatedAt               time.Time `json:"updatedAt"`
 }
 
 // InferenceRequestLog 推理网关请求日志
@@ -60,14 +71,83 @@ type InferenceRequestLog struct {
 	RequestID        string    `json:"requestId"`
 	Model            string    `json:"model"`
 	ServiceID        string    `json:"serviceId"`
+	Provider         string    `json:"provider,omitempty"`
+	ModelVersion     string    `json:"modelVersion,omitempty"`
+	APIKeyID         string    `json:"apiKeyId,omitempty"`
+	Project          string    `json:"project,omitempty"`
+	IsCanary         bool      `json:"isCanary,omitempty"`
 	Status           int       `json:"status"`
 	Stream           bool      `json:"stream"`
 	PromptTokens     int       `json:"promptTokens"`
 	CompletionTokens int       `json:"completionTokens"`
+	CachedTokens     int       `json:"cachedTokens,omitempty"`
 	TTFTMs           float64   `json:"ttftMs"`
 	TPOTMs           float64   `json:"tpotMs"`
 	LatencyMs        float64   `json:"latencyMs"`
+	TotalCost        float64   `json:"totalCost,omitempty"`
 	ClientIP         string    `json:"clientIp"`
 	Error            string    `json:"error,omitempty"`
 	CreatedAt        time.Time `json:"createdAt"`
+}
+
+// InferenceAPIKey 推理网关 API Key（仅存哈希，支持项目/模型白名单/配额/预算）
+type InferenceAPIKey struct {
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	KeyPrefix     string     `json:"keyPrefix"`
+	KeyHash       string     `json:"-"`
+	Project       string     `json:"project"`
+	Scopes        []string   `json:"scopes,omitempty"`
+	AllowedModels []string   `json:"allowedModels,omitempty"`
+	RPMLimit      int        `json:"rpmLimit,omitempty"`
+	TPMLimit      int        `json:"tpmLimit,omitempty"`
+	TokenBudget   int64      `json:"tokenBudget,omitempty"`
+	Enabled       bool       `json:"enabled"`
+	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
+	CreatedBy     string     `json:"createdBy,omitempty"`
+	CreatedAt     time.Time  `json:"createdAt"`
+}
+
+// InferenceUsage Token/成本台账（按请求记录 provider/模型版本/项目/API Key）
+type InferenceUsage struct {
+	ID               int64     `json:"id"`
+	RequestID        string    `json:"requestId"`
+	Provider         string    `json:"provider"`
+	Model            string    `json:"model"`
+	ModelVersion     string    `json:"modelVersion,omitempty"`
+	ServiceID        string    `json:"serviceId,omitempty"`
+	APIKeyID         string    `json:"apiKeyId,omitempty"`
+	Project          string    `json:"project,omitempty"`
+	PromptTokens     int       `json:"promptTokens"`
+	CompletionTokens int       `json:"completionTokens"`
+	CachedTokens     int       `json:"cachedTokens,omitempty"`
+	InputCost        float64   `json:"inputCost"`
+	OutputCost       float64   `json:"outputCost"`
+	TotalCost        float64   `json:"totalCost"`
+	LatencyMs        float64   `json:"latencyMs"`
+	TTFTMs           float64   `json:"ttftMs"`
+	TPOTMs           float64   `json:"tpotMs"`
+	Status           int       `json:"status"`
+	Stream           bool      `json:"stream"`
+	IsCanary         bool      `json:"isCanary,omitempty"`
+	FallbackFrom     string    `json:"fallbackFrom,omitempty"`
+	Error            string    `json:"error,omitempty"`
+	CreatedAt        time.Time `json:"createdAt"`
+}
+
+// InferenceEvaluation 推理评测任务（质量 + 延迟 + 成本；结果 JSON 存明细）
+type InferenceEvaluation struct {
+	ID            string          `json:"id"`
+	Model         string          `json:"model"`
+	Status        string          `json:"status"` // Pending | Running | Succeeded | Failed
+	TotalSamples  int             `json:"totalSamples"`
+	PassedSamples int             `json:"passedSamples"`
+	PassRate      float64         `json:"passRate"`
+	AvgScore      float64         `json:"avgScore"`
+	AvgLatencyMs  float64         `json:"avgLatencyMs"`
+	TotalCost     float64         `json:"totalCost"`
+	Result        json.RawMessage `json:"result,omitempty"`
+	Error         string          `json:"error,omitempty"`
+	CreatedAt     time.Time       `json:"createdAt"`
+	UpdatedAt     time.Time       `json:"updatedAt"`
 }

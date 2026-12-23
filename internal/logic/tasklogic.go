@@ -47,8 +47,14 @@ func (l *TaskLogic) Submit(req *types.SubmitReq) (*types.TaskResp, int, error) {
 	if req.TimeoutSeconds == 0 {
 		req.TimeoutSeconds = 600
 	}
+	if req.TimeoutSeconds < 0 || req.TimeoutSeconds > 86400 {
+		return nil, 422, errors.New("timeoutSeconds must be in [0, 86400]")
+	}
 	if req.BackoffLimit == 0 {
 		req.BackoffLimit = 2
+	}
+	if req.Priority < 0 {
+		return nil, 422, errors.New("priority must be >= 0")
 	}
 
 	// 租户配额检查（对标阿里云 RAM / AWS IAM 配额管理）
@@ -97,8 +103,8 @@ func (l *TaskLogic) Submit(req *types.SubmitReq) (*types.TaskResp, int, error) {
 		ConcurrencyGroup: req.ConcurrencyGroup, Submitter: req.Submitter,
 		Priority: req.Priority, DependsOn: req.DependsOn, Spot: req.Spot,
 		CallbackURL: req.CallbackURL, Labels: req.Labels, GangSize: req.GangSize,
-		QueueID: req.QueueID,
-		Phase:   model.PhasePending,
+		QueueID: req.QueueID, Resources: req.Resources,
+		Phase: model.PhasePending,
 	}
 	if err := l.svcCtx.Store.Submit(l.ctx, t); err != nil {
 		return nil, 500, err
@@ -230,8 +236,23 @@ func (l *TaskLogic) Stats() (*types.StatsResp, error) {
 // ---- Cron 定时任务（第一梯队-1，对标 Argo Workflows CronWorkflows）----
 
 // CreateCron 创建定时任务
-func (l *TaskLogic) CreateCron(req *types.CronJobReq) error {
-	return l.svcCtx.Store.CreateCronJob(l.ctx, req.ID, req.Name, req.Expression, req.TaskSpec)
+// CreateCron 创建定时任务
+func (l *TaskLogic) CreateCron(req *types.CronJobReq) (*types.CronJobResp, error) {
+	if req.ID == "" || req.Expression == "" || req.TaskSpec.Image == "" {
+		return nil, fmt.Errorf("%w: id, expression and taskSpec.image are required", ErrInvalidArgument)
+	}
+	if err := l.svcCtx.Store.CreateCronJob(l.ctx, req.ID, req.Name, req.Expression, req.TaskSpec); err != nil {
+		return nil, err
+	}
+	j, err := l.svcCtx.Store.GetCronJob(l.ctx, req.ID)
+	if err != nil {
+		return nil, err
+	}
+	cj, ok := j.(store.CronJobRow)
+	if !ok {
+		return nil, fmt.Errorf("unexpected cron job type %T", j)
+	}
+	return convertCronJob(cj)
 }
 
 // ListCron 列出所有定时任务
@@ -242,7 +263,15 @@ func (l *TaskLogic) ListCron() ([]*types.CronJobResp, error) {
 	}
 	out := make([]*types.CronJobResp, 0, len(jobs))
 	for _, j := range jobs {
-		out = append(out, convertCronJob(j))
+		cj, ok := j.(store.CronJobRow)
+		if !ok {
+			continue
+		}
+		resp, err := convertCronJob(cj)
+		if err != nil {
+			continue
+		}
+		out = append(out, resp)
 	}
 	return out, nil
 }
@@ -253,7 +282,11 @@ func (l *TaskLogic) GetCron(id string) (*types.CronJobResp, error) {
 	if err != nil {
 		return nil, err
 	}
-	return convertCronJob(j), nil
+	cj, ok := j.(store.CronJobRow)
+	if !ok {
+		return nil, fmt.Errorf("unexpected cron job type %T", j)
+	}
+	return convertCronJob(cj)
 }
 
 // DeleteCron 删除定时任务
@@ -264,8 +297,22 @@ func (l *TaskLogic) DeleteCron(id string) error {
 // ---- 任务模板（第一梯队-2，对标 Argo Workflows WorkflowTemplate）----
 
 // CreateTemplate 创建任务模板
-func (l *TaskLogic) CreateTemplate(req *types.TemplateReq) error {
-	return l.svcCtx.Store.CreateTemplate(l.ctx, req)
+func (l *TaskLogic) CreateTemplate(req *types.TemplateReq) (*types.TemplateResp, error) {
+	if req.ID == "" || req.Name == "" || req.Image == "" {
+		return nil, fmt.Errorf("%w: id, name and image are required", ErrInvalidArgument)
+	}
+	if err := l.svcCtx.Store.CreateTemplate(l.ctx, req); err != nil {
+		return nil, err
+	}
+	t, err := l.svcCtx.Store.GetTemplate(l.ctx, req.ID)
+	if err != nil {
+		return nil, err
+	}
+	tr, ok := t.(store.TemplateRow)
+	if !ok {
+		return nil, fmt.Errorf("unexpected template type %T", t)
+	}
+	return convertTemplate(tr)
 }
 
 // ListTemplate 列出所有模板
@@ -276,7 +323,15 @@ func (l *TaskLogic) ListTemplate() ([]*types.TemplateResp, error) {
 	}
 	out := make([]*types.TemplateResp, 0, len(templates))
 	for _, t := range templates {
-		out = append(out, convertTemplate(t))
+		tr, ok := t.(store.TemplateRow)
+		if !ok {
+			continue
+		}
+		resp, err := convertTemplate(tr)
+		if err != nil {
+			continue
+		}
+		out = append(out, resp)
 	}
 	return out, nil
 }
@@ -287,7 +342,11 @@ func (l *TaskLogic) GetTemplate(id string) (*types.TemplateResp, error) {
 	if err != nil {
 		return nil, err
 	}
-	return convertTemplate(t), nil
+	tr, ok := t.(store.TemplateRow)
+	if !ok {
+		return nil, fmt.Errorf("unexpected template type %T", t)
+	}
+	return convertTemplate(tr)
 }
 
 // DeleteTemplate 删除模板
@@ -306,42 +365,34 @@ func (l *TaskLogic) FireWebhook(t *model.Task, toPhase string, msg string) {
 }
 
 // convertCronJob 把 store CronJobRow 转成响应 DTO
-func convertCronJob(j any) *types.CronJobResp {
-	r, ok := j.(store.CronJobRow)
-	if !ok {
-		return nil
-	}
+func convertCronJob(j store.CronJobRow) (*types.CronJobResp, error) {
 	resp := &types.CronJobResp{
-		ID:         r.ID,
-		Name:       r.Name,
-		Expression: r.Expression,
-		Enabled:    r.Enabled,
-		CreatedAt:  r.CreatedAt,
-		UpdatedAt:  r.UpdatedAt,
+		ID:         j.ID,
+		Name:       j.Name,
+		Expression: j.Expression,
+		Enabled:    j.Enabled,
+		CreatedAt:  j.CreatedAt,
+		UpdatedAt:  j.UpdatedAt,
 	}
-	if r.LastRunAt.Valid {
-		resp.LastRunAt = &r.LastRunAt.Time
+	if j.LastRunAt.Valid {
+		resp.LastRunAt = &j.LastRunAt.Time
 	}
-	return resp
+	return resp, nil
 }
 
 // convertTemplate 把 store templateRow 转成响应 DTO
-func convertTemplate(t any) *types.TemplateResp {
-	r, ok := t.(store.TemplateRow)
-	if !ok {
-		return nil
-	}
+func convertTemplate(t store.TemplateRow) (*types.TemplateResp, error) {
 	return &types.TemplateResp{
-		ID:               r.ID,
-		Name:             r.Name,
-		Image:            r.Image,
-		TimeoutSeconds:   r.TimeoutSeconds,
-		BackoffLimit:     r.BackoffLimit,
-		ConcurrencyGroup: r.ConcurrencyGroup,
-		Submitter:        r.Submitter,
-		CreatedAt:        r.CreatedAt,
-		UpdatedAt:        r.UpdatedAt,
-	}
+		ID:               t.ID,
+		Name:             t.Name,
+		Image:            t.Image,
+		TimeoutSeconds:   t.TimeoutSeconds,
+		BackoffLimit:     t.BackoffLimit,
+		ConcurrencyGroup: t.ConcurrencyGroup,
+		Submitter:        t.Submitter,
+		CreatedAt:        t.CreatedAt,
+		UpdatedAt:        t.UpdatedAt,
+	}, nil
 }
 
 // ---- 审计日志（第三梯队-15，对标 CloudTrail）----
@@ -421,8 +472,29 @@ func (l *TaskLogic) GetDAG(rootID string) (*types.DAGResp, error) {
 // ---- 多集群（第三梯队-11，对标 K8s Federation）----
 
 // CreateCluster 注册集群
-func (l *TaskLogic) CreateCluster(req *types.ClusterReq) error {
-	return l.svcCtx.Store.CreateCluster(l.ctx, req.ID, req.Name, req.Namespace, req.Endpoint, req.Enabled)
+func (l *TaskLogic) CreateCluster(req *types.ClusterReq) (*types.ClusterResp, error) {
+	if req.ID == "" || req.Name == "" || req.Namespace == "" {
+		return nil, fmt.Errorf("%w: id, name and namespace are required", ErrInvalidArgument)
+	}
+	if err := l.svcCtx.Store.CreateCluster(l.ctx, req.ID, req.Name, req.Namespace, req.Endpoint, req.Enabled); err != nil {
+		return nil, err
+	}
+	c, err := l.svcCtx.Store.GetCluster(l.ctx, req.ID)
+	if err != nil {
+		return nil, err
+	}
+	r, ok := c.(store.ClusterRow)
+	if !ok {
+		return nil, fmt.Errorf("unexpected cluster type %T", c)
+	}
+	resp := &types.ClusterResp{
+		ID: r.ID, Name: r.Name, Namespace: r.Namespace,
+		Enabled: r.Enabled, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+	}
+	if r.Endpoint.Valid {
+		resp.Endpoint = r.Endpoint.String
+	}
+	return resp, nil
 }
 
 // ListClusters 列出所有集群
@@ -466,6 +538,7 @@ func convertTask(t *model.Task) *types.TaskResp {
 		TimeoutSeconds: t.TimeoutSeconds, BackoffLimit: t.BackoffLimit,
 		ConcurrencyGroup: t.ConcurrencyGroup, Spot: t.Spot,
 		CallbackURL: t.CallbackURL, Labels: t.Labels, GangSize: t.GangSize,
+		Resources:       t.Resources,
 		CancelRequested: t.CancelRequested,
 		Submitter:       t.Submitter, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}

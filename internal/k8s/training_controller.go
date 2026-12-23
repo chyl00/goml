@@ -10,6 +10,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -102,9 +103,6 @@ func reconcileTrainingOne(ctx context.Context, c *Client, namespace string, tj *
 // ensureTrainingConfigMap 创建训练配置 ConfigMap（训练脚本挂载到 /config/training.yaml）
 func (c *Client) ensureTrainingConfigMap(ctx context.Context, namespace, id, config string) error {
 	name := trainingConfigMapName(id)
-	if _, err := c.clientset.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
-		return nil
-	}
 	if config == "" {
 		config = "{}"
 	}
@@ -119,10 +117,28 @@ func (c *Client) ensureTrainingConfigMap(ctx context.Context, namespace, id, con
 		},
 		Data: map[string]string{"training.yaml": config},
 	}
-	if _, err := c.clientset.CoreV1().ConfigMaps(namespace).Create(ctx, cm, metav1.CreateOptions{}); err != nil {
-		return fmt.Errorf("create training configmap: %w", err)
+	existing, err := c.clientset.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err == nil {
+		// 已存在：数据漂移时收敛更新（训练配置修改后 reconcile 必须生效，否则跑旧配置）
+		if existing.Data["training.yaml"] == config {
+			return nil
+		}
+		existing.Data = cm.Data
+		if _, err := c.clientset.CoreV1().ConfigMaps(namespace).Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("update training configmap: %w", err)
+		}
+		return nil
 	}
-	return nil
+	if apierrors.IsNotFound(err) {
+		if _, err := c.clientset.CoreV1().ConfigMaps(namespace).Create(ctx, cm, metav1.CreateOptions{}); err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				return nil // 幂等：上一次 reconcile 半途中断残留，视为已创建
+			}
+			return fmt.Errorf("create training configmap: %w", err)
+		}
+		return nil
+	}
+	return fmt.Errorf("get training configmap: %w", err)
 }
 
 // ensureTrainingWorkerService 为每个 worker 创建 headless Service：
@@ -149,6 +165,9 @@ func (c *Client) ensureTrainingWorkerService(ctx context.Context, namespace, id 
 		},
 	}
 	if _, err := c.clientset.CoreV1().Services(namespace).Create(ctx, svc, metav1.CreateOptions{}); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil // 幂等：上一次 reconcile 半途中断残留，视为已创建
+		}
 		return fmt.Errorf("create training service %s: %w", name, err)
 	}
 	return nil
@@ -186,6 +205,9 @@ func (c *Client) ensureTrainingWorkerJob(ctx context.Context, namespace, id stri
 		job.Spec.ActiveDeadlineSeconds = ptrTo64(int64(tj.Spec.TimeoutSeconds))
 	}
 	if _, err := c.clientset.BatchV1().Jobs(namespace).Create(ctx, job, metav1.CreateOptions{}); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil // 幂等：上一次 reconcile 半途中断残留，视为已创建
+		}
 		return fmt.Errorf("create training worker job %s: %w", jobName, err)
 	}
 	log.Printf("training controller: created worker job %s (%d/%d)", jobName, rank+1, workers)

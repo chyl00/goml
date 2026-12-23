@@ -49,10 +49,27 @@ func mapHTTPStatusToErrCode(status int) errcode.ErrCode {
 		return errcode.ErrNotFound
 	case http.StatusConflict:
 		return errcode.ErrConflict
+	case http.StatusTooManyRequests:
+		return errcode.ErrRateLimited
 	case http.StatusServiceUnavailable:
 		return errcode.ErrServiceUnavailable
 	default:
 		return errcode.ErrInternal
+	}
+}
+
+// writeTaskLogicError 把 logic 层哨兵错误映射为错误码（校验失败 422 / 冲突 409 / 未找到 404 / 其他 500）
+func writeTaskLogicError(w http.ResponseWriter, err error, defaultMsg string) {
+	switch {
+	case errors.Is(err, logic.ErrInvalidArgument):
+		errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+	case errors.Is(err, store.ErrNotFound):
+		errcode.WriteError(w, errcode.ErrNotFound, defaultMsg)
+	case errors.Is(err, store.ErrIllegalTransition):
+		errcode.WriteError(w, errcode.ErrConflict, err.Error())
+	default:
+		log.Printf("task logic: %v", err)
+		errcode.WriteError(w, errcode.ErrInternal, defaultMsg)
 	}
 }
 
@@ -146,11 +163,12 @@ func CronCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			return
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
-		if err := l.CreateCron(&req); err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, err.Error())
+		resp, err := l.CreateCron(&req)
+		if err != nil {
+			writeTaskLogicError(w, err, "create cron failed")
 			return
 		}
-		errcode.WriteOK(w, http.StatusCreated, map[string]string{"id": req.ID})
+		errcode.WriteOK(w, http.StatusCreated, resp)
 	}
 }
 
@@ -217,11 +235,12 @@ func TemplateCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			return
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
-		if err := l.CreateTemplate(&req); err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, err.Error())
+		resp, err := l.CreateTemplate(&req)
+		if err != nil {
+			writeTaskLogicError(w, err, "create template failed")
 			return
 		}
-		errcode.WriteOK(w, http.StatusCreated, map[string]string{"id": req.ID})
+		errcode.WriteOK(w, http.StatusCreated, resp)
 	}
 }
 
@@ -370,11 +389,12 @@ func ClusterCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			return
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
-		if err := l.CreateCluster(&req); err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, err.Error())
+		resp, err := l.CreateCluster(&req)
+		if err != nil {
+			writeTaskLogicError(w, err, "create cluster failed")
 			return
 		}
-		errcode.WriteOK(w, http.StatusCreated, map[string]string{"id": req.ID})
+		errcode.WriteOK(w, http.StatusCreated, resp)
 	}
 }
 

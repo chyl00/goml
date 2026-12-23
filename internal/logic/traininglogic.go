@@ -55,7 +55,10 @@ func (l *TrainingLogic) Submit(req *types.SubmitTrainingReq) (*types.TrainingJob
 		req.Image = l.svcCtx.Config.Training.Image
 	}
 	if req.Image == "" {
-		req.Image = "mini-ml-trainer:latest"
+		req.Image = l.svcCtx.Config.Training.Image
+		if req.Image == "" {
+			req.Image = "mini-ml-trainer:latest"
+		}
 	}
 	if req.Workers <= 0 {
 		req.Workers = 1
@@ -66,6 +69,9 @@ func (l *TrainingLogic) Submit(req *types.SubmitTrainingReq) (*types.TrainingJob
 			req.TimeoutSeconds = 3600
 		}
 	}
+	if req.TimeoutSeconds < 0 || req.TimeoutSeconds > 86400 {
+		return nil, 422, fmt.Errorf("%w: timeoutSeconds must be in [0, 86400]", ErrInvalidArgument)
+	}
 	if req.BackoffLimit == 0 {
 		req.BackoffLimit = l.svcCtx.Config.Training.DefaultBackoffLimit
 		if req.BackoffLimit == 0 {
@@ -73,7 +79,10 @@ func (l *TrainingLogic) Submit(req *types.SubmitTrainingReq) (*types.TrainingJob
 		}
 	}
 	if req.ExperimentName == "" {
-		req.ExperimentName = "ml-platform"
+		req.ExperimentName = l.svcCtx.Config.Training.ExperimentName
+		if req.ExperimentName == "" {
+			req.ExperimentName = "ml-platform"
+		}
 	}
 	if req.GPUPerWorker < 0 {
 		req.GPUPerWorker = 0
@@ -186,7 +195,11 @@ func (l *TrainingLogic) CancelTrainingJob(id string) (*types.TrainingJobResp, er
 			log.Printf("training cancel %s: cleanup k8s resources: %v", t.ID, err)
 		}
 	}
-	_ = l.svcCtx.Store.RequestCancelTrainingJob(l.ctx, id)
+	// cancel_requested 标志必须先落库：对账循环按它扫描未清理的取消任务。
+	// 失败时不得置终态，否则产生"终态但未标记取消"的脏数据，对账漏扫、资源泄漏。
+	if err := l.svcCtx.Store.RequestCancelTrainingJob(l.ctx, id); err != nil {
+		return nil, fmt.Errorf("request cancel training job %s: %w", id, err)
+	}
 	if _, err := l.svcCtx.Store.UpdateTrainingJobStatus(l.ctx, id, model.PhaseCancelled, "cancelled by user"); err != nil {
 		return nil, err
 	}
@@ -371,6 +384,7 @@ func convertTrainingJob(t *model.TrainingJob) *types.TrainingJobResp {
 		ExperimentName: t.ExperimentName, MLflowExperimentID: t.MLflowExperimentID,
 		MLflowRunID: t.MLflowRunID, ModelName: t.ModelName, ModelVersion: t.ModelVersion,
 		Phase: string(t.Phase), Attempt: t.Attempt, Message: t.Message, JobName: t.JobName,
-		Submitter: t.Submitter, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
+		CancelRequested: t.CancelRequested,
+		Submitter:       t.Submitter, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}
 }

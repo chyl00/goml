@@ -75,21 +75,3 @@ type Task struct {
 	CreatedAt        time.Time         `json:"createdAt"`                  // 创建时间（列表排序）
 	UpdatedAt        time.Time         `json:"updatedAt"`                  // 最后变更时间
 }
-
-// SubmitRequest 是 POST /tasks 的请求体（客户端声明）
-type SubmitRequest struct {
-	ID               string            `json:"id"`                         // 幂等键：客户端生成，重复提交返回同一任务
-	Image            string            `json:"image"`                      // 必填：容器镜像
-	Command          []string          `json:"command,omitempty"`          // 可选：启动命令
-	TimeoutSeconds   int32             `json:"timeoutSeconds,omitempty"`   // 可选：0 时 handler 补默认 600
-	BackoffLimit     int32             `json:"backoffLimit,omitempty"`     // 可选：0 时 handler 补默认 2
-	ConcurrencyGroup string            `json:"concurrencyGroup,omitempty"` // 可选：并发分组
-	Priority         int               `json:"priority,omitempty"`         // 可选：优先级，默认 0
-	DependsOn        []string          `json:"dependsOn,omitempty"`        // 可选：依赖的上游任务 id 数组
-	Spot             bool              `json:"spot,omitempty"`             // 可选：Spot 抢占式实例
-	CallbackURL      string            `json:"callbackUrl,omitempty"`      // 可选：终态 Webhook 回调 URL
-	Labels           map[string]string `json:"labels,omitempty"`           // 可选：任务标签
-	GangSize         int               `json:"gangSize,omitempty"`         // 可选：Gang Scheduling 大小
-	Resources        map[string]string `json:"resources,omitempty"`        // 可选：GPU/CPU 资源声明（第三梯队-12）
-	Submitter        string            `json:"submitter"`                  // 提交人（阶段 2 鉴权后从 JWT 取）
-}

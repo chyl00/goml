@@ -117,18 +117,54 @@ func TestMain(m *testing.M) {
 			autoscaling JSONB NOT NULL DEFAULT '{}'::jsonb, crd_name TEXT,
 			phase TEXT NOT NULL DEFAULT 'Pending', ready_replicas INT NOT NULL DEFAULT 0,
 			current_replicas INT NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '',
-			submitter TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			submitter TEXT NOT NULL DEFAULT '', model_version_ref TEXT NOT NULL DEFAULT '',
+			source_run_id TEXT NOT NULL DEFAULT '', previous_model_version TEXT NOT NULL DEFAULT '',
+			previous_model_version_ref TEXT NOT NULL DEFAULT '', previous_source_run_id TEXT NOT NULL DEFAULT '',
+			previous_image TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		);
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_inference_service_model_name_test ON inference_service (model_name);
 		CREATE TABLE IF NOT EXISTS inference_request_log (
 			id BIGSERIAL PRIMARY KEY, request_id TEXT NOT NULL, model TEXT NOT NULL,
-			service_id TEXT NOT NULL DEFAULT '', status INT NOT NULL DEFAULT 0,
-			stream BOOLEAN NOT NULL DEFAULT FALSE, prompt_tokens INT NOT NULL DEFAULT 0,
-			completion_tokens INT NOT NULL DEFAULT 0, ttft_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+			service_id TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '',
+			model_version TEXT NOT NULL DEFAULT '', api_key_id TEXT NOT NULL DEFAULT '',
+			project TEXT NOT NULL DEFAULT '', is_canary BOOLEAN NOT NULL DEFAULT FALSE,
+			status INT NOT NULL DEFAULT 0, stream BOOLEAN NOT NULL DEFAULT FALSE,
+			prompt_tokens INT NOT NULL DEFAULT 0, completion_tokens INT NOT NULL DEFAULT 0,
+			cached_tokens INT NOT NULL DEFAULT 0, ttft_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
 			tpot_ms DOUBLE PRECISION NOT NULL DEFAULT 0, latency_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
-			client_ip TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+			total_cost DOUBLE PRECISION NOT NULL DEFAULT 0, client_ip TEXT NOT NULL DEFAULT '',
+			error TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS inference_api_key (
+			id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', key_prefix TEXT NOT NULL DEFAULT '',
+			key_hash TEXT NOT NULL UNIQUE, project TEXT NOT NULL DEFAULT 'default',
+			scopes JSONB NOT NULL DEFAULT '[]'::jsonb, allowed_models JSONB NOT NULL DEFAULT '[]'::jsonb,
+			rpm_limit INT NOT NULL DEFAULT 0, tpm_limit INT NOT NULL DEFAULT 0,
+			token_budget BIGINT NOT NULL DEFAULT 0, enabled BOOLEAN NOT NULL DEFAULT TRUE,
+			expires_at TIMESTAMPTZ, created_by TEXT NOT NULL DEFAULT '',
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS inference_usage (
+			id BIGSERIAL PRIMARY KEY, request_id TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '', model_version TEXT NOT NULL DEFAULT '',
+			service_id TEXT NOT NULL DEFAULT '', api_key_id TEXT NOT NULL DEFAULT '',
+			project TEXT NOT NULL DEFAULT '', prompt_tokens INT NOT NULL DEFAULT 0,
+			completion_tokens INT NOT NULL DEFAULT 0, cached_tokens INT NOT NULL DEFAULT 0,
+			input_cost DOUBLE PRECISION NOT NULL DEFAULT 0, output_cost DOUBLE PRECISION NOT NULL DEFAULT 0,
+			total_cost DOUBLE PRECISION NOT NULL DEFAULT 0, latency_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+			ttft_ms DOUBLE PRECISION NOT NULL DEFAULT 0, tpot_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+			status INT NOT NULL DEFAULT 0, stream BOOLEAN NOT NULL DEFAULT FALSE,
+			is_canary BOOLEAN NOT NULL DEFAULT FALSE, fallback_from TEXT NOT NULL DEFAULT '',
+			error TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS inference_evaluation (
+			id TEXT PRIMARY KEY, model TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Pending',
+			total_samples INT NOT NULL DEFAULT 0, passed_samples INT NOT NULL DEFAULT 0,
+			pass_rate DOUBLE PRECISION NOT NULL DEFAULT 0, avg_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+			avg_latency_ms DOUBLE PRECISION NOT NULL DEFAULT 0, total_cost DOUBLE PRECISION NOT NULL DEFAULT 0,
+			result JSONB NOT NULL DEFAULT '{}'::jsonb, error TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		);
 	`); err != nil {
 		fmt.Println("skip integration tests:", err)

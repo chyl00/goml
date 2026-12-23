@@ -1,18 +1,18 @@
-// Package gateway 实现阶段 C 推理网关（OpenAI 兼容入口）：
-// 统一鉴权、按 model 路由、并发限制与排队、流式 SSE 透传、TTFT/TPOT/吞吐采集。
+// Package gateway 阶段 C 推理网关：多厂商路由/灰度/熔断重试/多租户 API Key/配额/成本台账/可观测。
 package gateway
 
 import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math/rand"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,126 +20,207 @@ import (
 	"base/internal/config"
 	"base/internal/metrics"
 	"base/internal/model"
+	"base/internal/provider"
 	"base/internal/store"
 )
 
-type semaphore struct {
-	ch chan struct{}
+// Store 网关依赖的窄存储接口（便于无容器 httptest / fake store 单测）
+type Store interface {
+	GetInferenceServiceByModel(ctx context.Context, modelName string) (*model.InferenceService, error)
+	ListActiveInferenceServices(ctx context.Context) ([]*model.InferenceService, error)
+	LogInferenceRequest(ctx context.Context, l *model.InferenceRequestLog) error
+	SaveInferenceUsage(ctx context.Context, u *model.InferenceUsage) error
+	GetInferenceAPIKeyByHash(ctx context.Context, hash string) (*model.InferenceAPIKey, error)
 }
 
-// Gateway 推理网关
+type svcCacheEntry struct {
+	svc     *model.InferenceService
+	expires time.Time
+}
+
+// Gateway OpenAI 兼容推理网关
 type Gateway struct {
-	cfg     config.GatewayConfig
-	st      store.Store
-	stats   *Stats
-	keys    []string
+	cfg      config.GatewayConfig
+	st       Store
+	stats    *Stats
+	keys     []string
+	registry *provider.Registry
+	breaker  *provider.Breaker
+	canary   *canaryGuard
+	quota    *quotaManager
+	client   *http.Client
+
 	limMu   sync.Mutex
-	limiter map[string]*semaphore
-	client  *http.Client
+	limiter map[string]chan struct{}
+
+	svcCacheMu sync.RWMutex
+	svcCache   map[string]svcCacheEntry
+
+	keyCacheMu sync.RWMutex
+	keyCache   map[string]keyCacheEntry
+	keyTTL     time.Duration
+	routeTTL   time.Duration
 }
 
-// New 创建网关（cfg 零值自动套用默认值）
-func New(cfg config.GatewayConfig, st store.Store) *Gateway {
-	if cfg.TimeoutSeconds <= 0 {
-		cfg.TimeoutSeconds = 120
+// New 创建推理网关（兼容旧签名：st 为 store.Store 或 nil）
+func New(cfg config.GatewayConfig, st Store) *Gateway {
+	g := &Gateway{
+		cfg:      cfg,
+		st:       st,
+		stats:    NewStats(),
+		registry: provider.NewRegistry(cfg),
+		breaker:  provider.NewBreaker(cfg.CircuitBreakerFailureThreshold, cfg.CircuitBreakerOpenSeconds),
+		canary:   newCanaryGuard(cfg),
+		quota:    newQuotaManager(),
+		client: &http.Client{
+			Transport: &http.Transport{
+				MaxIdleConns:        100,
+				MaxIdleConnsPerHost: 32,
+				IdleConnTimeout:     60 * time.Second,
+			},
+		},
+		limiter:  map[string]chan struct{}{},
+		svcCache: map[string]svcCacheEntry{},
+		keyCache: map[string]keyCacheEntry{},
+		keyTTL:   5 * time.Second,
+		routeTTL: time.Duration(cfg.RouteCacheTTLMs) * time.Millisecond,
 	}
-	if cfg.QueueTimeoutMs <= 0 {
-		cfg.QueueTimeoutMs = 2000
+	if g.routeTTL <= 0 {
+		g.routeTTL = time.Second
 	}
-	if cfg.DefaultMaxConcurrency <= 0 {
-		cfg.DefaultMaxConcurrency = 8
-	}
-	var keys []string
 	for _, k := range strings.Split(cfg.APIKeys, ",") {
 		if k = strings.TrimSpace(k); k != "" {
-			keys = append(keys, k)
+			g.keys = append(g.keys, k)
 		}
 	}
-	return &Gateway{
-		cfg:     cfg,
-		st:      st,
-		stats:   NewStats(),
-		keys:    keys,
-		limiter: map[string]*semaphore{},
-		client:  &http.Client{},
+	if cfg.TimeoutSeconds <= 0 {
+		g.cfg.TimeoutSeconds = 60
 	}
+	if g.cfg.DefaultMaxConcurrency <= 0 {
+		g.cfg.DefaultMaxConcurrency = 8
+	}
+	return g
 }
 
-// Stats 返回统计器（供 /api/v1/inference/stats 与自定义 HPA 使用）
+// Stats 获取网关统计器（供自定义 HPA 使用）
 func (g *Gateway) Stats() *Stats { return g.stats }
 
-// Traffic 返回单模型流量快照（适配 k8s.TrafficStatsProvider）
-func (g *Gateway) Traffic(model string) (Snapshot, bool) {
-	return g.stats.Snapshot(model)
+// Traffic 返回单模型流量快照（供 main 适配为 k8s.TrafficStatsProvider）
+func (g *Gateway) Traffic(modelName string) (Snapshot, bool) { return g.stats.Snapshot(modelName) }
+
+// ProviderCatalog 返回已配置厂商（脱敏，不返回明文密钥）
+func (g *Gateway) ProviderCatalog() []provider.ProviderInfo { return g.registry.ProviderInfos() }
+
+// ModelCatalog 返回模型目录（本地服务 + 云厂商绑定）
+func (g *Gateway) ModelCatalog() []provider.ModelInfo { return g.registry.ModelInfos() }
+
+// InvalidateServiceCache 服务状态/端点变化后主动失效本地路由缓存
+func (g *Gateway) InvalidateServiceCache(modelName string) {
+	g.svcCacheMu.Lock()
+	defer g.svcCacheMu.Unlock()
+	if modelName == "" {
+		g.svcCache = map[string]svcCacheEntry{}
+		return
+	}
+	delete(g.svcCache, modelName)
 }
 
-func (g *Gateway) authorized(r *http.Request) bool {
-	if len(g.keys) == 0 {
-		return true // dev 模式不鉴权
+func (g *Gateway) lookupLocalService(ctx context.Context, modelName string) (*model.InferenceService, bool, error) {
+	if g.st == nil {
+		return nil, false, nil
 	}
-	key := strings.TrimSpace(r.Header.Get("X-API-Key"))
-	if key == "" {
-		auth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if len(auth) > 7 && strings.EqualFold(auth[:7], "bearer ") {
-			key = strings.TrimSpace(auth[7:])
+	now := time.Now()
+	g.svcCacheMu.RLock()
+	entry, ok := g.svcCache[modelName]
+	g.svcCacheMu.RUnlock()
+	if ok && now.Before(entry.expires) && entry.svc != nil {
+		return entry.svc, true, nil
+	}
+	svc, err := g.st.GetInferenceServiceByModel(ctx, modelName)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, false, nil
 		}
+		return nil, false, err
 	}
-	if key == "" {
-		return false
+	if svc == nil {
+		return nil, false, nil
 	}
-	for _, k := range g.keys {
-		if subtle.ConstantTimeCompare([]byte(key), []byte(k)) == 1 {
-			return true
-		}
-	}
-	return false
+	g.svcCacheMu.Lock()
+	g.svcCache[modelName] = svcCacheEntry{svc: svc, expires: now.Add(g.routeTTL)}
+	g.svcCacheMu.Unlock()
+	return svc, true, nil
 }
 
-func writeOpenAIError(w http.ResponseWriter, status int, message, typ, code string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"error": map[string]any{
-			"message": message,
-			"type":    typ,
-			"code":    code,
-		},
-	})
-}
-
-// ModelsHandler GET /v1/models —— 聚合全部 Running 推理服务（OpenAI 兼容模型列表）
+// ModelsHandler GET /v1/models：合并本地推理服务与云厂商模型目录
 func (g *Gateway) ModelsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !g.authorized(r) {
-			writeOpenAIError(w, http.StatusUnauthorized, "invalid api key", "authentication_error", "invalid_api_key")
+		if _, status, msg := g.authenticate(r); status != 0 {
+			writeOpenAIError(w, status, msg, "authentication_error", "invalid_api_key")
 			return
 		}
-		if g.st == nil {
-			writeOpenAIError(w, http.StatusServiceUnavailable, "store unavailable", "server_error", "store_unavailable")
+		if r.Method != http.MethodGet {
+			writeOpenAIError(w, http.StatusMethodNotAllowed, "method not allowed", "invalid_request_error", "method_not_allowed")
 			return
 		}
-		svcs, err := g.st.ListActiveInferenceServices(r.Context())
-		if err != nil {
-			writeOpenAIError(w, http.StatusInternalServerError, "list models failed: "+err.Error(), "server_error", "internal_error")
-			return
+		now := time.Now().Unix()
+		seen := map[string]bool{}
+		data := make([]map[string]any, 0)
+
+		if g.st != nil {
+			svcs, err := g.st.ListActiveInferenceServices(r.Context())
+			if err != nil && len(g.registry.ModelInfos()) == 0 {
+				writeOpenAIError(w, http.StatusInternalServerError, "list inference services failed", "server_error", "internal_error")
+				return
+			}
+			for _, svc := range svcs {
+				name := svc.ModelName
+				if name == "" || seen[name] {
+					continue
+				}
+				seen[name] = true
+				data = append(data, map[string]any{
+					"id":            name,
+					"object":        "model",
+					"created":       now,
+					"owned_by":      "local-" + svc.Engine,
+					"version":       svc.ModelVersion,
+					"engine":        svc.Engine,
+					"phase":         svc.Phase,
+					"source":        "local",
+					"contextWindow": 0,
+				})
+			}
 		}
-		data := make([]map[string]any, 0, len(svcs))
-		for _, s := range svcs {
-			created := s.CreatedAt.Unix()
-			if created <= 0 {
-				created = time.Now().Unix()
+		for _, mi := range g.registry.ModelInfos() {
+			if seen[mi.Alias] {
+				continue
+			}
+			seen[mi.Alias] = true
+			owned := "cloud-provider"
+			if len(mi.Providers) > 0 {
+				owned = mi.Providers[0]
+			}
+			providers := mi.Providers
+			if providers == nil {
+				providers = []string{}
+			}
+			caps := mi.Capabilities
+			if caps == nil {
+				caps = []string{}
 			}
 			data = append(data, map[string]any{
-				"id":       s.ModelName,
-				"object":   "model",
-				"created":  created,
-				"owned_by": "mini-inference",
-				"version":  s.ModelVersion,
-				"engine":   s.Engine,
+				"id":            mi.Alias,
+				"object":        "model",
+				"created":       now,
+				"owned_by":      owned,
+				"source":        "catalog",
+				"capabilities":  caps,
+				"contextWindow": mi.ContextWindow,
+				"providers":     providers,
 			})
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+		writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 	}
 }
 
@@ -147,375 +228,915 @@ func (g *Gateway) acquire(modelName string, limit int) (func(), bool) {
 	if limit <= 0 {
 		limit = g.cfg.DefaultMaxConcurrency
 	}
+	if limit <= 0 {
+		limit = 8
+	}
 	g.limMu.Lock()
-	sem := g.limiter[modelName]
-	if sem == nil || cap(sem.ch) != limit {
-		sem = &semaphore{ch: make(chan struct{}, limit)}
-		g.limiter[modelName] = sem
+	if g.limiter == nil {
+		g.limiter = map[string]chan struct{}{}
+	}
+	ch := g.limiter[modelName]
+	if ch == nil || (cap(ch) != limit && len(ch) == 0) {
+		ch = make(chan struct{}, limit)
+		g.limiter[modelName] = ch
 	}
 	g.limMu.Unlock()
 
+	// 快速路径：有空位直接获取
 	select {
-	case sem.ch <- struct{}{}:
-		return func() { <-sem.ch }, true
+	case ch <- struct{}{}:
+		return func() { <-ch }, true
 	default:
 	}
-	// 并发已满：进入有界排队，超时返回 429
-	q := g.stats.QueueInc(modelName)
-	metrics.SetInferenceQueueDepth(modelName, q)
-	timer := time.NewTimer(time.Duration(g.cfg.QueueTimeoutMs) * time.Millisecond)
+	qd := g.stats.QueueInc(modelName)
+	metrics.SetInferenceQueueDepth(modelName, qd)
+	defer func() {
+		qd := g.stats.QueueDec(modelName)
+		metrics.SetInferenceQueueDepth(modelName, qd)
+	}()
+	wait := time.Duration(g.cfg.QueueTimeoutMs) * time.Millisecond
+	if wait <= 0 {
+		wait = 2 * time.Second
+	}
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
-	case sem.ch <- struct{}{}:
-		q = g.stats.QueueDec(modelName)
-		metrics.SetInferenceQueueDepth(modelName, q)
-		return func() { <-sem.ch }, true
+	case ch <- struct{}{}:
+		return func() { <-ch }, true
 	case <-timer.C:
-		q = g.stats.QueueDec(modelName)
-		metrics.SetInferenceQueueDepth(modelName, q)
 		return nil, false
 	}
 }
 
-func estimatePromptTokens(payload map[string]any) int {
-	b, err := json.Marshal(payload["messages"])
-	if err != nil {
+func estimateTextTokens(s string) int {
+	if s == "" {
 		return 0
 	}
-	n := len(b) / 4
-	if n < 1 {
-		n = 1
+	n := len([]rune(s))
+	if n < 4 {
+		return n
 	}
-	return n
+	return (n + 3) / 4
 }
 
-// ChatCompletionsHandler POST /v1/chat/completions —— 路由到目标模型并透传（含 SSE 流式）
+func estimatePromptTokens(body []byte) int {
+	var req struct {
+		Messages []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		log.Printf("estimatePromptTokens: unmarshal error: %v", err)
+		return 0
+	}
+	total := 0
+	for _, m := range req.Messages {
+		var text string
+		if err := json.Unmarshal(m.Content, &text); err == nil {
+			total += estimateTextTokens(text)
+			continue
+		}
+		var parts []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(m.Content, &parts); err == nil {
+			for _, p := range parts {
+				total += estimateTextTokens(p.Text)
+			}
+		}
+	}
+	return total
+}
+
+func clientIP(r *http.Request) string {
+	if ip := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); ip != "" {
+		parts := strings.Split(ip, ",")
+		if len(parts) > 0 {
+			return strings.TrimSpace(parts[0])
+		}
+	}
+	return splitHostPort(r.RemoteAddr)
+}
+
+func splitHostPort(addr string) string {
+	if i := strings.LastIndex(addr, ":"); i > 0 {
+		return addr[:i]
+	}
+	return addr
+}
+
+func cloneMap(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// upstreamChatURL 兼容不同厂商 OpenAI 兼容路径：
+//   - 百炼 DashScope: https://dashscope.aliyuncs.com/compatible-mode → /v1/chat/completions
+//   - 本地 vLLM/OpenAI: http://host:8000 或 https://api.openai.com/v1 → /v1/chat/completions 或 /chat/completions
+//   - 火山方舟 Ark: https://ark.cn-beijing.volces.com/api/v3 → /chat/completions
+func upstreamChatURL(baseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return ""
+	}
+	if strings.HasSuffix(base, "/v1") || strings.HasSuffix(base, "/v2") ||
+		strings.HasSuffix(base, "/v3") || strings.HasSuffix(base, "/v4") ||
+		strings.Contains(base, "/api/v3") {
+		return base + "/chat/completions"
+	}
+	return base + "/v1/chat/completions"
+}
+
+// routeRequest 构造发送到上游的请求体（模型映射 + 流式 usage 注入），并发送请求
+func (g *Gateway) sendUpstream(ctx context.Context, route provider.Route, basePayload map[string]any, modelName string, stream bool) (*http.Response, error) {
+	payload := cloneMap(basePayload)
+	if route.UpstreamModel != "" {
+		payload["model"] = route.UpstreamModel
+	} else {
+		payload["model"] = modelName
+	}
+	if stream {
+		if _, ok := payload["stream_options"]; !ok {
+			payload["stream_options"] = map[string]any{"include_usage": true}
+		}
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal upstream payload: %w", err)
+	}
+	url := upstreamChatURL(route.BaseURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if stream {
+		req.Header.Set("Accept", "text/event-stream")
+	}
+	if route.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+route.APIKey)
+	}
+	for k, v := range route.Headers {
+		req.Header.Set(k, v)
+	}
+	return g.client.Do(req)
+}
+
+// sendUpstreamRaw 直接写入原始 payload（用于内部评测等已构造好请求体的场景）
+func (g *Gateway) sendUpstreamRaw(ctx context.Context, route provider.Route, payload []byte) (*http.Response, error) {
+	url := upstreamChatURL(route.BaseURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if route.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+route.APIKey)
+	}
+	for k, v := range route.Headers {
+		req.Header.Set(k, v)
+	}
+	return g.client.Do(req)
+}
+
+// resolveRoutes 生成本次请求的路由候选：本地 Running 服务 + 云厂商绑定
+func (g *Gateway) resolveRoutes(ctx context.Context, modelName string) (routes []provider.Route, localSvc *model.InferenceService, notReady bool, err error) {
+	plan := g.registry.Lookup(modelName)
+	localSvc, found, lookupErr := g.lookupLocalService(ctx, modelName)
+	if lookupErr != nil {
+		log.Printf("gateway: lookup local service %s failed: %v", modelName, lookupErr)
+	}
+	if found && localSvc != nil {
+		if localSvc.Phase == model.InferencePhaseRunning && strings.TrimSpace(localSvc.Endpoint) != "" {
+			r := provider.Route{
+				Provider:      "local",
+				ProviderType:  localSvc.Engine,
+				BaseURL:       localSvc.Endpoint,
+				UpstreamModel: modelName,
+				ModelVersion:  localSvc.ModelVersion,
+				Weight:        100,
+				IsLocal:       true,
+				ServiceID:     localSvc.ID,
+				Engine:        localSvc.Engine,
+			}
+			if plan.Local != nil {
+				if plan.Local.UpstreamModel != "" {
+					r.UpstreamModel = plan.Local.UpstreamModel
+				}
+				if plan.Local.Weight > 0 {
+					r.Weight = plan.Local.Weight
+				}
+				r.Canary = plan.Local.Canary
+				r.Price = provider.Price{
+					InputPerMillion:  plan.Local.InputPricePerMillion,
+					OutputPerMillion: plan.Local.OutputPricePerMillion,
+					CachedPerMillion: plan.Local.CachedPricePerMillion,
+				}
+			}
+			routes = append(routes, r)
+		} else {
+			notReady = true
+		}
+	}
+	for _, cr := range plan.Cloud {
+		routes = append(routes, cr)
+	}
+	return routes, localSvc, notReady, nil
+}
+
+// orderRoutes 按 X-Provider / X-Canary / 权重选择候选顺序；其余保持配置顺序用于 fallback
+func (g *Gateway) orderRoutes(routes []provider.Route, r *http.Request, modelName string) []provider.Route {
+	out := make([]provider.Route, 0, len(routes))
+	for _, rt := range routes {
+		// 自动回滚生效期间不再向被回滚的 Canary 分流
+		if rt.Canary && g.canary.IsDisabled(modelName, rt.Provider) {
+			continue
+		}
+		out = append(out, rt)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	force := strings.TrimSpace(r.Header.Get("X-Provider"))
+	if force != "" {
+		for i := range out {
+			if strings.EqualFold(out[i].Provider, force) {
+				if i > 0 {
+					chosen := out[i]
+					copy(out[1:i+1], out[0:i])
+					out[0] = chosen
+				}
+				return out
+			}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Canary")), "true") {
+		canary := make([]provider.Route, 0, len(out))
+		normal := make([]provider.Route, 0, len(out))
+		for _, rt := range out {
+			if rt.Canary {
+				canary = append(canary, rt)
+			} else {
+				normal = append(normal, rt)
+			}
+		}
+		return append(canary, normal...)
+	}
+	hasCanary := false
+	totalWeight := 0
+	for _, rt := range out {
+		if rt.Canary {
+			hasCanary = true
+		}
+		if rt.Weight > 0 {
+			totalWeight += rt.Weight
+		}
+	}
+	if hasCanary && len(out) > 1 && totalWeight > 0 {
+		pick := rand.Intn(totalWeight)
+		primary := 0
+		acc := 0
+		for i, rt := range out {
+			w := rt.Weight
+			if w <= 0 {
+				w = 1
+			}
+			acc += w
+			if pick < acc {
+				primary = i
+				break
+			}
+		}
+		if primary > 0 {
+			chosen := out[primary]
+			copy(out[1:primary+1], out[0:primary])
+			out[0] = chosen
+		}
+	}
+	return out
+}
+
+func isRetryableStatus(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusForbidden ||
+		status == http.StatusNotFound || status == http.StatusRequestTimeout ||
+		status == http.StatusTooManyRequests || status >= 500
+}
+
+func (g *Gateway) routeTimeout(route provider.Route) time.Duration {
+	if route.TimeoutSeconds > 0 {
+		return time.Duration(route.TimeoutSeconds) * time.Second
+	}
+	sec := g.cfg.TimeoutSeconds
+	if sec <= 0 {
+		sec = 60
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func computeCost(route provider.Route, promptTokens, completionTokens, cachedTokens int) (inputCost, outputCost, total float64) {
+	if cachedTokens > promptTokens {
+		cachedTokens = promptTokens
+	}
+	if cachedTokens < 0 {
+		cachedTokens = 0
+	}
+	uncached := promptTokens - cachedTokens
+	inputCost = float64(uncached)/1e6*route.Price.InputPerMillion + float64(cachedTokens)/1e6*route.Price.CachedPerMillion
+	outputCost = float64(completionTokens) / 1e6 * route.Price.OutputPerMillion
+	return inputCost, outputCost, inputCost + outputCost
+}
+
+func (g *Gateway) updateCircuitMetric(providerName, modelName string, state provider.BreakerState) {
+	metrics.SetInferenceCircuitState(providerName, modelName, string(state))
+}
+
+// recordCanaryAttempt 记录一次 Canary 路由结果，超阈值时自动回滚（权重归零 + 审计事件）
+func (g *Gateway) recordCanaryAttempt(modelName, providerName string, success bool, latencyMs float64) {
+	if g.canary == nil || modelName == "" || providerName == "" {
+		return
+	}
+	rolledBack, reason := g.canary.Record(modelName, providerName, success, latencyMs)
+	if !rolledBack {
+		return
+	}
+	log.Printf("gateway: canary auto rollback model=%s provider=%s reason=%s", modelName, providerName, reason)
+	if a, ok := g.st.(interface {
+		CreateAuditLog(ctx context.Context, actor, action, resource, resourceID string, detail any) error
+	}); ok {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = a.CreateAuditLog(ctx, "gateway", "canary_auto_rollback", "llm_model", modelName,
+				map[string]any{"provider": providerName, "reason": reason})
+		}()
+	}
+}
+
+// recordCanaryOutcome 记录最终命中的 Canary 请求结果
+func (g *Gateway) recordCanaryOutcome(rec *model.InferenceRequestLog) {
+	if rec == nil || !rec.IsCanary || rec.Provider == "" || g.canary == nil {
+		return
+	}
+	success := rec.Status >= 200 && rec.Status < 400
+	g.recordCanaryAttempt(rec.Model, rec.Provider, success, rec.LatencyMs)
+}
+
+type responseUsage struct {
+	PromptTokens     int
+	CompletionTokens int
+	CachedTokens     int
+}
+
+type chatUsageJSON struct {
+	PromptTokens       int `json:"prompt_tokens"`
+	CompletionTokens   int `json:"completion_tokens"`
+	TotalTokens        int `json:"total_tokens"`
+	CachedTokens       int `json:"cached_tokens"`
+	PromptTokensDetail *struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+}
+
+func (u *chatUsageJSON) toUsage() responseUsage {
+	if u == nil {
+		return responseUsage{}
+	}
+	cached := u.CachedTokens
+	if u.PromptTokensDetail != nil && u.PromptTokensDetail.CachedTokens > 0 {
+		cached = u.PromptTokensDetail.CachedTokens
+	}
+	return responseUsage{PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, CachedTokens: cached}
+}
+
+// ChatCompletionsHandler POST /v1/chat/completions
 func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !g.authorized(r) {
-			writeOpenAIError(w, http.StatusUnauthorized, "invalid api key", "authentication_error", "invalid_api_key")
+		ident, authStatus, authMsg := g.authenticate(r)
+		if authStatus != 0 {
+			writeOpenAIError(w, authStatus, authMsg, "authentication_error", "invalid_api_key")
 			return
 		}
-		raw, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+		if r.Method != http.MethodPost {
+			writeOpenAIError(w, http.StatusMethodNotAllowed, "method not allowed", "invalid_request_error", "method_not_allowed")
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
 		if err != nil {
-			writeOpenAIError(w, http.StatusBadRequest, "read body failed", "invalid_request_error", "invalid_body")
+			writeOpenAIError(w, http.StatusBadRequest, "read request body failed", "invalid_request_error", "invalid_body")
 			return
 		}
 		var payload map[string]any
-		if err := json.Unmarshal(raw, &payload); err != nil {
+		if err := json.Unmarshal(body, &payload); err != nil {
 			writeOpenAIError(w, http.StatusBadRequest, "invalid json body", "invalid_request_error", "invalid_json")
 			return
 		}
 		modelName, _ := payload["model"].(string)
-		stream, _ := payload["stream"].(bool)
+		modelName = strings.TrimSpace(modelName)
 		if modelName == "" {
-			writeOpenAIError(w, http.StatusBadRequest, "model is required", "invalid_request_error", "missing_model")
+			writeOpenAIError(w, http.StatusBadRequest, "model is required", "invalid_request_error", "model_required")
 			return
 		}
+		if len(ident.AllowedModels) > 0 && !containsString(ident.AllowedModels, modelName) {
+			writeOpenAIError(w, http.StatusForbidden, "model not allowed for this api key", "permission_error", "model_not_allowed")
+			return
+		}
+		stream, _ := payload["stream"].(bool)
 
-		start := time.Now()
+		reqID := fmt.Sprintf("req-%d-%04d", time.Now().UnixNano(), rand.Intn(10000))
 		rec := &model.InferenceRequestLog{
-			RequestID: fmt.Sprintf("req-%d", time.Now().UnixNano()),
+			RequestID: reqID,
 			Model:     modelName,
 			Stream:    stream,
 			ClientIP:  clientIP(r),
+			APIKeyID:  ident.APIKeyID,
+			Project:   ident.Project,
 		}
-		began := false
+		start := time.Now()
+		var (
+			ttftMs         float64
+			tpotMs         float64
+			inputCost      float64
+			outputCost     float64
+			began          bool
+			fallbackFrom   string
+			startedReq     = false
+			promptEstimate = estimatePromptTokens(body)
+		)
 		finish := func() {
-			rec.LatencyMs = float64(time.Since(start).Microseconds()) / 1000.0
-			metrics.ObserveInferenceRequest(rec.Model, rec.Status, rec.LatencyMs/1000,
-				rec.TTFTMs/1000, rec.TPOTMs/1000, rec.PromptTokens, rec.CompletionTokens, rec.Stream)
+			latency := time.Since(start)
+			rec.LatencyMs = float64(latency.Microseconds()) / 1000
+			if rec.TTFTMs == 0 && ttftMs > 0 {
+				rec.TTFTMs = ttftMs
+			}
+			if rec.TPOTMs == 0 && tpotMs > 0 {
+				rec.TPOTMs = tpotMs
+			}
+			latencySec := latency.Seconds()
+			metrics.ObserveInferenceRequest(rec.Model, rec.Status, latencySec, rec.TTFTMs/1000, rec.TPOTMs/1000,
+				rec.PromptTokens, rec.CompletionTokens, rec.Stream)
+			if rec.Provider != "" {
+				statusLabel := strconv.Itoa(rec.Status)
+				metrics.ObserveInferenceProvider(rec.Provider, rec.Model, rec.ModelVersion, statusLabel, rec.Stream,
+					latencySec, rec.PromptTokens, rec.CompletionTokens,
+					rec.CachedTokens, rec.TotalCost)
+			}
 			if began {
 				inflight := g.stats.Finish(rec.Model, rec.LatencyMs, rec.TTFTMs, rec.TPOTMs, rec.Status, rec.PromptTokens, rec.CompletionTokens)
 				metrics.SetInferenceInflight(rec.Model, inflight)
 			}
+			g.recordCanaryOutcome(rec)
+			if startedReq {
+				g.quota.Record(rec.APIKeyID, rec.PromptTokens, rec.CompletionTokens, rec.TotalCost, time.Now())
+			}
 			if g.st != nil {
-				cp := *rec
-				go func(l model.InferenceRequestLog) {
-					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				logCopy := *rec
+				usage := &model.InferenceUsage{
+					RequestID: rec.RequestID, Provider: rec.Provider, Model: rec.Model,
+					ModelVersion: rec.ModelVersion, ServiceID: rec.ServiceID, APIKeyID: rec.APIKeyID,
+					Project: rec.Project, PromptTokens: rec.PromptTokens, CompletionTokens: rec.CompletionTokens,
+					CachedTokens: rec.CachedTokens, InputCost: inputCost, OutputCost: outputCost,
+					TotalCost: rec.TotalCost, LatencyMs: rec.LatencyMs, TTFTMs: rec.TTFTMs,
+					TPOTMs: rec.TPOTMs, Status: rec.Status, Stream: rec.Stream, IsCanary: rec.IsCanary,
+					FallbackFrom: fallbackFrom, Error: rec.Error,
+				}
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 					defer cancel()
-					if err := g.st.LogInferenceRequest(ctx, &l); err != nil {
-						log.Printf("gateway: log request %s: %v", l.RequestID, err)
+					if err := g.st.LogInferenceRequest(ctx, &logCopy); err != nil {
+						log.Printf("gateway: log inference request failed: %v", err)
 					}
-				}(cp)
+					if rec.Provider != "" || rec.Status == http.StatusOK {
+						if err := g.st.SaveInferenceUsage(ctx, usage); err != nil {
+							log.Printf("gateway: save inference usage failed: %v", err)
+						}
+					}
+				}()
 			}
 		}
 
-		if g.st == nil {
-			rec.Status = http.StatusServiceUnavailable
-			writeOpenAIError(w, rec.Status, "store unavailable", "server_error", "store_unavailable")
-			finish()
-			return
-		}
-		svc, err := g.st.GetInferenceServiceByModel(r.Context(), modelName)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				rec.Status = http.StatusNotFound
-				rec.Error = "model not found"
-				writeOpenAIError(w, rec.Status, fmt.Sprintf("model %q not found", modelName), "invalid_request_error", "model_not_found")
+		routes, localSvc, notReady, _ := g.resolveRoutes(r.Context(), modelName)
+		if len(routes) == 0 {
+			status := http.StatusNotFound
+			if notReady {
+				status = http.StatusServiceUnavailable
+			}
+			rec.Status = status
+			if notReady {
+				rec.Error = "inference service not ready"
+				writeOpenAIError(w, status, "inference service not ready", "server_error", "service_not_ready")
 			} else {
-				rec.Status = http.StatusInternalServerError
-				rec.Error = err.Error()
-				writeOpenAIError(w, rec.Status, "lookup model failed", "server_error", "internal_error")
+				rec.Error = "model not found"
+				writeOpenAIError(w, status, fmt.Sprintf("model %q not found", modelName), "invalid_request_error", "model_not_found")
 			}
 			finish()
 			return
 		}
-		rec.ServiceID = svc.ID
-		if svc.Phase != model.InferencePhaseRunning || svc.Endpoint == "" {
-			rec.Status = http.StatusServiceUnavailable
-			rec.Error = fmt.Sprintf("service phase=%s", svc.Phase)
-			writeOpenAIError(w, rec.Status,
-				fmt.Sprintf("model %q is not ready (phase=%s)", modelName, svc.Phase),
-				"server_error", "model_not_ready")
+
+		now := time.Now()
+		if status, msg := g.quota.AllowRequest(ident.APIKeyID, ident, now); status != 0 {
+			rec.Status = status
+			rec.Error = msg
+			w.Header().Set("Retry-After", "1")
+			writeOpenAIError(w, status, msg, "rate_limit_error", "quota_exceeded")
 			finish()
 			return
 		}
+		startedReq = true
 
-		limit := svc.MaxConcurrency
-		if limit <= 0 {
-			limit = g.cfg.DefaultMaxConcurrency
+		limit := g.cfg.DefaultMaxConcurrency
+		if localSvc != nil && localSvc.MaxConcurrency > 0 {
+			limit = localSvc.MaxConcurrency
 		}
 		release, ok := g.acquire(modelName, limit)
 		if !ok {
 			rec.Status = http.StatusTooManyRequests
-			rec.Error = "concurrency limit exceeded"
+			rec.Error = "too many concurrent requests"
 			w.Header().Set("Retry-After", "1")
-			writeOpenAIError(w, rec.Status, fmt.Sprintf("concurrency limit (%d) exceeded for model %q", limit, modelName),
-				"rate_limit_error", "concurrency_limit_exceeded")
+			writeOpenAIError(w, http.StatusTooManyRequests, "too many concurrent requests", "rate_limit_error", "concurrency_limit")
 			finish()
 			return
 		}
 		defer release()
-
 		inflight := g.stats.Begin(modelName)
 		began = true
 		metrics.SetInferenceInflight(modelName, inflight)
-		w.Header().Set("X-Request-Id", rec.RequestID)
+		w.Header().Set("X-Request-Id", reqID)
 
-		// 流式请求注入 stream_options.include_usage，便于采集精确 token 用量
-		if stream {
-			opts, _ := payload["stream_options"].(map[string]any)
-			if opts == nil {
-				opts = map[string]any{}
-			}
-			if _, exists := opts["include_usage"]; !exists {
-				opts["include_usage"] = true
-				payload["stream_options"] = opts
-			}
-		}
-		forwardBody, err := json.Marshal(payload)
-		if err != nil {
-			rec.Status = http.StatusBadRequest
-			writeOpenAIError(w, rec.Status, "marshal request failed", "invalid_request_error", "invalid_body")
+		ordered := g.orderRoutes(routes, r, modelName)
+		if len(ordered) == 0 {
+			rec.Status = http.StatusServiceUnavailable
+			rec.Error = "all canary routes rolled back and no stable route"
+			writeOpenAIError(w, rec.Status, rec.Error, "server_error", "providers_unavailable")
 			finish()
 			return
 		}
+		var (
+			finalResp     *http.Response
+			finalRoute    provider.Route
+			finalCancel   context.CancelFunc
+			finalStatus   int
+			finalBody     []byte
+			finalCT       string
+			lastProvider  string
+			lastErrMsg    string
+			attemptedAny  bool
+			nonRetryError = false
+		)
 
-		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(g.cfg.TimeoutSeconds)*time.Second)
-		defer cancel()
-		upstreamURL := strings.TrimRight(svc.Endpoint, "/") + "/v1/chat/completions"
-		upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, bytes.NewReader(forwardBody))
-		if err != nil {
-			rec.Status = http.StatusInternalServerError
-			writeOpenAIError(w, rec.Status, "build upstream request failed", "server_error", "internal_error")
-			finish()
-			return
-		}
-		upReq.Header.Set("Content-Type", "application/json")
-		if stream {
-			upReq.Header.Set("Accept", "text/event-stream")
-		}
-		resp, err := g.client.Do(upReq)
-		if err != nil {
-			if errors.Is(r.Context().Err(), context.Canceled) {
-				rec.Status = 499
-				rec.Error = "client canceled"
-			} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				rec.Status = http.StatusGatewayTimeout
-				rec.Error = "upstream timeout"
-				writeOpenAIError(w, rec.Status, "inference timeout", "server_error", "timeout")
-			} else {
-				rec.Status = http.StatusBadGateway
-				rec.Error = err.Error()
-				writeOpenAIError(w, rec.Status, "upstream unreachable: "+err.Error(), "server_error", "upstream_error")
+	attemptLoop:
+		for idx, route := range ordered {
+			allowed, state := g.breaker.Allow(route.Provider, modelName)
+			g.updateCircuitMetric(route.Provider, modelName, state)
+			if !allowed {
+				if idx+1 < len(ordered) && ordered[idx+1].Provider != route.Provider {
+					metrics.IncInferenceFallback(modelName, route.Provider, ordered[idx+1].Provider)
+				}
+				lastErrMsg = "provider circuit open: " + route.Provider
+				continue
 			}
-			finish()
-			return
+			if idx > 0 && lastProvider != "" && lastProvider != route.Provider {
+				metrics.IncInferenceFallback(modelName, lastProvider, route.Provider)
+				if fallbackFrom == "" {
+					fallbackFrom = lastProvider
+				}
+			}
+			attemptedAny = true
+			tries := 1 + g.cfg.MaxRetries
+			if tries < 1 {
+				tries = 1
+			}
+			for try := 0; try < tries; try++ {
+				if try > 0 {
+					backoff := time.Duration(g.cfg.RetryBackoffMs) * time.Millisecond
+					if backoff <= 0 {
+						backoff = 50 * time.Millisecond
+					}
+					select {
+					case <-time.After(backoff * time.Duration(try)):
+					case <-r.Context().Done():
+						g.breaker.RecordFailure(route.Provider, modelName)
+						g.updateCircuitMetric(route.Provider, modelName, g.breaker.State(route.Provider, modelName))
+						finalStatus = 499
+						finalBody = nil
+						lastProvider = route.Provider
+						lastErrMsg = "client canceled"
+						break attemptLoop
+					}
+				}
+				routeCtx, cancel := context.WithTimeout(r.Context(), g.routeTimeout(route))
+				resp, sendErr := g.sendUpstream(routeCtx, route, payload, modelName, stream)
+				if sendErr != nil {
+					cancel()
+					if r.Context().Err() != nil {
+						g.breaker.RecordFailure(route.Provider, modelName)
+						g.updateCircuitMetric(route.Provider, modelName, g.breaker.State(route.Provider, modelName))
+						finalStatus = 499
+						finalBody = nil
+						lastProvider = route.Provider
+						lastErrMsg = "client canceled"
+						break attemptLoop
+					}
+					st := g.breaker.RecordFailure(route.Provider, modelName)
+					g.updateCircuitMetric(route.Provider, modelName, st)
+					if route.Canary {
+						g.recordCanaryAttempt(modelName, route.Provider, false, float64(time.Since(start).Microseconds())/1000)
+					}
+					lastProvider = route.Provider
+					if fallbackFrom == "" {
+						fallbackFrom = route.Provider
+					}
+					if errors.Is(routeCtx.Err(), context.DeadlineExceeded) {
+						lastErrMsg = "upstream timeout"
+						finalStatus = http.StatusGatewayTimeout
+					} else {
+						lastErrMsg = "upstream unreachable: " + sendErr.Error()
+						finalStatus = http.StatusBadGateway
+					}
+					continue
+				}
+				if resp.StatusCode >= 400 {
+					rb, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+					_ = resp.Body.Close()
+					cancel()
+					lastProvider = route.Provider
+					if route.Canary {
+						g.recordCanaryAttempt(modelName, route.Provider, false, float64(time.Since(start).Microseconds())/1000)
+					}
+					if isRetryableStatus(resp.StatusCode) {
+						st := g.breaker.RecordFailure(route.Provider, modelName)
+						g.updateCircuitMetric(route.Provider, modelName, st)
+						if fallbackFrom == "" {
+							fallbackFrom = route.Provider
+						}
+						finalStatus = resp.StatusCode
+						finalBody = rb
+						finalCT = resp.Header.Get("Content-Type")
+						lastErrMsg = fmt.Sprintf("upstream status %d", resp.StatusCode)
+						continue
+					}
+					// 4xx 参数类错误不重试/不降级，直接透传
+					finalStatus = resp.StatusCode
+					finalBody = rb
+					finalCT = resp.Header.Get("Content-Type")
+					finalRoute = route
+					nonRetryError = true
+					break attemptLoop
+				}
+				// 成功响应：关闭熔断
+				g.breaker.RecordSuccess(route.Provider, modelName)
+				g.updateCircuitMetric(route.Provider, modelName, g.breaker.State(route.Provider, modelName))
+				finalResp = resp
+				finalRoute = route
+				finalCancel = cancel
+				break attemptLoop
+			}
 		}
-		defer resp.Body.Close()
 
-		if resp.StatusCode >= 400 {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			rec.Status = resp.StatusCode
-			rec.Error = strings.TrimSpace(string(body))
-			if len(rec.Error) > 300 {
-				rec.Error = rec.Error[:300]
+		if finalResp != nil {
+			if finalCancel != nil {
+				defer finalCancel()
 			}
-			if ct := resp.Header.Get("Content-Type"); ct != "" {
-				w.Header().Set("Content-Type", ct)
-			} else {
-				w.Header().Set("Content-Type", "application/json")
+			defer finalResp.Body.Close()
+			rec.Provider = finalRoute.Provider
+			rec.ModelVersion = finalRoute.ModelVersion
+			rec.ServiceID = finalRoute.ServiceID
+			rec.IsCanary = finalRoute.Canary
+			if rec.Provider != "" {
+				w.Header().Set("X-Provider", rec.Provider)
 			}
-			w.WriteHeader(resp.StatusCode)
-			_, _ = w.Write(body)
-			finish()
-			return
-		}
+			if rec.ModelVersion != "" {
+				w.Header().Set("X-Model-Version", rec.ModelVersion)
+			}
+			if rec.IsCanary {
+				w.Header().Set("X-Canary", "true")
+			}
+			if finalRoute.ProviderType != "" {
+				w.Header().Set("X-Provider-Type", finalRoute.ProviderType)
+			}
 
-		// ---- 流式 SSE 透传 + TTFT/TPOT 采集 ----
-		if stream {
-			ct := resp.Header.Get("Content-Type")
-			if ct == "" {
-				ct = "text/event-stream"
+			contentType := finalResp.Header.Get("Content-Type")
+			if contentType == "" {
+				if stream {
+					contentType = "text/event-stream"
+				} else {
+					contentType = "application/json"
+				}
 			}
-			w.Header().Set("Content-Type", ct)
-			w.Header().Set("Cache-Control", "no-cache")
-			w.Header().Set("Connection", "keep-alive")
-			w.Header().Set("X-Accel-Buffering", "no")
-			w.WriteHeader(http.StatusOK)
-			flusher, _ := w.(http.Flusher)
-			if flusher != nil {
-				flusher.Flush()
-			}
-			rec.Status = http.StatusOK
-			reader := bufio.NewReader(resp.Body)
-			var firstToken, lastToken time.Time
-			chunkTokens := 0
-			var usagePrompt, usageCompletion int
-			var streamErr error
-			for {
-				line, readErr := reader.ReadString('\n')
-				if len(line) > 0 {
-					if _, werr := io.WriteString(w, line); werr != nil {
-						streamErr = werr
-						if errors.Is(r.Context().Err(), context.Canceled) {
-							rec.Status = 499
-							rec.Error = "client disconnected"
+			w.Header().Set("Content-Type", contentType)
+			if stream {
+				flusher, _ := w.(http.Flusher)
+				rec.Status = http.StatusOK
+				reader := bufio.NewReader(finalResp.Body)
+				firstChunkAt := time.Time{}
+				completionText := strings.Builder{}
+				usageFound := false
+				usage := responseUsage{}
+				for {
+					line, readErr := reader.ReadString('\n')
+					if len(line) > 0 {
+						if strings.HasPrefix(line, "data:") {
+							data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+							if data != "" && data != "[DONE]" {
+								var chunk struct {
+									Usage   *chatUsageJSON `json:"usage"`
+									Choices []struct {
+										Delta struct {
+											Content string `json:"content"`
+										} `json:"delta"`
+									} `json:"choices"`
+								}
+								if json.Unmarshal([]byte(data), &chunk) == nil {
+									if chunk.Usage != nil && (chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0) {
+										usage = chunk.Usage.toUsage()
+										usageFound = true
+									}
+									for _, c := range chunk.Choices {
+										if c.Delta.Content != "" {
+											if firstChunkAt.IsZero() {
+												firstChunkAt = time.Now()
+												ttftMs = float64(firstChunkAt.Sub(start).Microseconds()) / 1000
+												rec.TTFTMs = ttftMs
+											}
+											completionText.WriteString(c.Delta.Content)
+										}
+									}
+								}
+							}
+							if _, writeErr := io.WriteString(w, line); writeErr != nil {
+								rec.Error = "client write failed"
+								rec.Status = http.StatusBadGateway
+								break
+							}
+							if !strings.HasSuffix(line, "\n") {
+								_, _ = io.WriteString(w, "\n")
+							}
+							_, _ = io.WriteString(w, "\n")
+							if flusher != nil {
+								flusher.Flush()
+							}
+						} else {
+							if _, writeErr := io.WriteString(w, line); writeErr != nil {
+								rec.Error = "client write failed"
+								rec.Status = http.StatusBadGateway
+								break
+							}
+							if flusher != nil {
+								flusher.Flush()
+							}
+						}
+					}
+					if readErr != nil {
+						if readErr != io.EOF {
+							rec.Error = "stream read failed: " + readErr.Error()
+							if rec.Status == 0 {
+								rec.Status = http.StatusBadGateway
+							}
 						}
 						break
 					}
-					if flusher != nil {
-						flusher.Flush()
-					}
-					trimmed := strings.TrimSpace(line)
-					if strings.HasPrefix(trimmed, "data:") {
-						data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
-						if data == "[DONE]" {
-							break
-						}
-						var chunk struct {
-							Choices []struct {
-								Delta struct {
-									Content          string `json:"content"`
-									ReasoningContent string `json:"reasoning_content"`
-								} `json:"delta"`
-							} `json:"choices"`
-							Usage *struct {
-								PromptTokens     int `json:"prompt_tokens"`
-								CompletionTokens int `json:"completion_tokens"`
-							} `json:"usage"`
-						}
-						if json.Unmarshal([]byte(data), &chunk) == nil {
-							hasContent := false
-							for _, c := range chunk.Choices {
-								if c.Delta.Content != "" || c.Delta.ReasoningContent != "" {
-									hasContent = true
-									break
-								}
-							}
-							if hasContent {
-								now := time.Now()
-								if firstToken.IsZero() {
-									firstToken = now
-								}
-								lastToken = now
-								chunkTokens++
-							}
-							if chunk.Usage != nil {
-								usagePrompt = chunk.Usage.PromptTokens
-								usageCompletion = chunk.Usage.CompletionTokens
-							}
-						}
-					}
 				}
+				if usageFound {
+					rec.PromptTokens = usage.PromptTokens
+					rec.CompletionTokens = usage.CompletionTokens
+					rec.CachedTokens = usage.CachedTokens
+				} else {
+					rec.PromptTokens = promptEstimate
+					rec.CompletionTokens = estimateTextTokens(completionText.String())
+				}
+				if rec.PromptTokens == 0 {
+					rec.PromptTokens = promptEstimate
+				}
+				if rec.TTFTMs > 0 && rec.CompletionTokens > 0 {
+					rec.TPOTMs = float64(time.Since(start).Microseconds())/1000 - rec.TTFTMs
+					if rec.TPOTMs < 0 {
+						rec.TPOTMs = 0
+					}
+					rec.TPOTMs = rec.TPOTMs / float64(rec.CompletionTokens)
+					tpotMs = rec.TPOTMs
+				}
+				if rec.Status == 0 {
+					rec.Status = http.StatusOK
+				}
+			} else {
+				respBody, readErr := io.ReadAll(io.LimitReader(finalResp.Body, 16<<20))
 				if readErr != nil {
-					if !errors.Is(readErr, io.EOF) && streamErr == nil {
-						streamErr = readErr
-						rec.Error = readErr.Error()
+					rec.Status = http.StatusBadGateway
+					rec.Error = "read upstream response failed"
+					writeOpenAIError(w, rec.Status, "read upstream response failed", "server_error", "upstream_read_error")
+					finish()
+					return
+				}
+				w.WriteHeader(finalResp.StatusCode)
+				_, _ = w.Write(respBody)
+				rec.Status = finalResp.StatusCode
+				var parsed struct {
+					Usage   *chatUsageJSON `json:"usage"`
+					Choices []struct {
+						Message struct {
+							Content string `json:"content"`
+						} `json:"message"`
+					} `json:"choices"`
+				}
+				if json.Unmarshal(respBody, &parsed) == nil {
+					if parsed.Usage != nil {
+						u := parsed.Usage.toUsage()
+						rec.PromptTokens = u.PromptTokens
+						rec.CompletionTokens = u.CompletionTokens
+						rec.CachedTokens = u.CachedTokens
 					}
-					break
+					if rec.CompletionTokens == 0 && len(parsed.Choices) > 0 {
+						rec.CompletionTokens = estimateTextTokens(parsed.Choices[0].Message.Content)
+					}
+				}
+				if rec.PromptTokens == 0 {
+					rec.PromptTokens = promptEstimate
 				}
 			}
-			rec.PromptTokens = usagePrompt
-			if rec.PromptTokens == 0 {
-				rec.PromptTokens = estimatePromptTokens(payload)
-			}
-			rec.CompletionTokens = usageCompletion
-			if rec.CompletionTokens == 0 {
-				rec.CompletionTokens = chunkTokens
-			}
-			if !firstToken.IsZero() {
-				rec.TTFTMs = float64(firstToken.Sub(start).Microseconds()) / 1000.0
-				if rec.CompletionTokens > 1 && lastToken.After(firstToken) {
-					rec.TPOTMs = float64(lastToken.Sub(firstToken).Microseconds()) / 1000.0 / float64(rec.CompletionTokens-1)
-				}
-			}
-			_ = streamErr
+			inCost, outCost, totalCost := computeCost(finalRoute, rec.PromptTokens, rec.CompletionTokens, rec.CachedTokens)
+			inputCost, outputCost = inCost, outCost
+			rec.TotalCost = totalCost
 			finish()
 			return
 		}
 
-		// ---- 非流式响应 ----
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-		if err != nil {
-			rec.Status = http.StatusBadGateway
-			rec.Error = err.Error()
-			writeOpenAIError(w, rec.Status, "read upstream response failed", "server_error", "upstream_error")
-			finish()
-			return
+		// 所有路由失败/被熔断跳过
+		if finalStatus == 0 {
+			if !attemptedAny {
+				finalStatus = http.StatusServiceUnavailable
+				lastErrMsg = "all providers circuit open"
+			} else {
+				finalStatus = http.StatusBadGateway
+			}
 		}
-		rec.Status = resp.StatusCode
-		rec.PromptTokens = estimatePromptTokens(payload)
-		var parsed struct {
-			Usage *struct {
-				PromptTokens     int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
-			} `json:"usage"`
+		rec.Status = finalStatus
+		rec.Provider = lastProvider
+		rec.Error = lastErrMsg
+		if len(finalBody) > 0 && !nonRetryError {
+			if finalCT != "" {
+				w.Header().Set("Content-Type", finalCT)
+			} else {
+				w.Header().Set("Content-Type", "application/json")
+			}
+			if lastProvider != "" {
+				w.Header().Set("X-Provider", lastProvider)
+			}
+			w.WriteHeader(finalStatus)
+			_, _ = w.Write(finalBody)
+		} else if len(finalBody) > 0 && nonRetryError {
+			if finalCT != "" {
+				w.Header().Set("Content-Type", finalCT)
+			}
+			if finalRoute.Provider != "" {
+				w.Header().Set("X-Provider", finalRoute.Provider)
+			}
+			w.WriteHeader(finalStatus)
+			_, _ = w.Write(finalBody)
+		} else {
+			msg := lastErrMsg
+			if msg == "" {
+				msg = "all inference providers failed"
+			}
+			errType := "server_error"
+			errCode := "upstream_error"
+			switch finalStatus {
+			case http.StatusGatewayTimeout:
+				errType, errCode = "timeout_error", "upstream_timeout"
+			case http.StatusServiceUnavailable:
+				errType, errCode = "server_error", "providers_unavailable"
+			}
+			writeOpenAIError(w, finalStatus, msg, errType, errCode)
 		}
-		if json.Unmarshal(body, &parsed) == nil && parsed.Usage != nil {
-			rec.PromptTokens = parsed.Usage.PromptTokens
-			rec.CompletionTokens = parsed.Usage.CompletionTokens
-		}
-		ct := resp.Header.Get("Content-Type")
-		if ct == "" {
-			ct = "application/json"
-		}
-		w.Header().Set("Content-Type", ct)
-		w.WriteHeader(resp.StatusCode)
-		_, _ = w.Write(body)
 		finish()
 	}
 }
 
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if idx := strings.IndexByte(xff, ','); idx > 0 {
-			return strings.TrimSpace(xff[:idx])
+func containsString(list []string, v string) bool {
+	for _, s := range list {
+		if s == v {
+			return true
 		}
-		return strings.TrimSpace(xff)
 	}
-	host, _, err := splitHostPort(r.RemoteAddr)
-	if err == nil {
-		return host
-	}
-	return r.RemoteAddr
+	return false
 }
 
-func splitHostPort(addr string) (string, string, error) {
-	idx := strings.LastIndexByte(addr, ':')
-	if idx < 0 {
-		return addr, "", fmt.Errorf("no port")
-	}
-	return addr[:idx], addr[idx+1:], nil
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeOpenAIError(w http.ResponseWriter, status int, message, errType, code string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error": map[string]any{
+			"message": message,
+			"type":    errType,
+			"code":    code,
+		},
+	})
 }

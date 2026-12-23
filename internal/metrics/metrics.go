@@ -107,7 +107,7 @@ var trainingJobsByPhase = prometheus.NewGaugeVec(
 
 var inferenceRequestsTotal = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "inference_requests_total",
+		Name: "llm_requests_total",
 		Help: "Total inference gateway requests by model and HTTP status.",
 	},
 	[]string{"model", "status"},
@@ -115,7 +115,7 @@ var inferenceRequestsTotal = prometheus.NewCounterVec(
 
 var inferenceRequestDuration = prometheus.NewHistogramVec(
 	prometheus.HistogramOpts{
-		Name:    "inference_request_duration_seconds",
+		Name:    "llm_request_duration_seconds",
 		Help:    "End-to-end inference request latency in seconds.",
 		Buckets: []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120},
 	},
@@ -124,7 +124,7 @@ var inferenceRequestDuration = prometheus.NewHistogramVec(
 
 var inferenceTTFT = prometheus.NewHistogramVec(
 	prometheus.HistogramOpts{
-		Name:    "inference_ttft_seconds",
+		Name:    "llm_ttft_seconds",
 		Help:    "Time to first token (TTFT) in seconds for streaming inference.",
 		Buckets: []float64{0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30},
 	},
@@ -133,7 +133,7 @@ var inferenceTTFT = prometheus.NewHistogramVec(
 
 var inferenceTPOT = prometheus.NewHistogramVec(
 	prometheus.HistogramOpts{
-		Name:    "inference_tpot_seconds",
+		Name:    "llm_tpot_seconds",
 		Help:    "Time per output token (TPOT) in seconds for streaming inference.",
 		Buckets: []float64{0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1},
 	},
@@ -142,7 +142,7 @@ var inferenceTPOT = prometheus.NewHistogramVec(
 
 var inferenceTokensTotal = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "inference_tokens_total",
+		Name: "llm_tokens_total",
 		Help: "Total prompt/completion tokens processed by the gateway.",
 	},
 	[]string{"model", "type"},
@@ -150,7 +150,7 @@ var inferenceTokensTotal = prometheus.NewCounterVec(
 
 var inferenceInflight = prometheus.NewGaugeVec(
 	prometheus.GaugeOpts{
-		Name: "inference_inflight_requests",
+		Name: "llm_inflight_requests",
 		Help: "In-flight inference requests per model.",
 	},
 	[]string{"model"},
@@ -158,7 +158,7 @@ var inferenceInflight = prometheus.NewGaugeVec(
 
 var inferenceQueueDepth = prometheus.NewGaugeVec(
 	prometheus.GaugeOpts{
-		Name: "inference_queue_depth",
+		Name: "llm_queue_depth",
 		Help: "Inference requests waiting for a concurrency slot per model.",
 	},
 	[]string{"model"},
@@ -166,10 +166,69 @@ var inferenceQueueDepth = prometheus.NewGaugeVec(
 
 var inferenceServiceReplicas = prometheus.NewGaugeVec(
 	prometheus.GaugeOpts{
-		Name: "inference_service_replicas",
+		Name: "llm_service_replicas",
 		Help: "Inference service replicas by service and type (ready/desired).",
 	},
 	[]string{"service", "type"},
+)
+
+// ---- 阶段 C 优化：多厂商/版本/成本/降级/熔断指标 ----
+
+var inferenceProviderRequestsTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "llm_provider_requests_total",
+		Help: "Inference provider requests by provider, model, status, stream.",
+	},
+	[]string{"provider", "model", "status", "stream"},
+)
+
+var inferenceProviderDuration = prometheus.NewHistogramVec(
+	prometheus.HistogramOpts{
+		Name:    "llm_provider_duration_seconds",
+		Help:    "Inference provider request latency by provider/model.",
+		Buckets: []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120},
+	},
+	[]string{"provider", "model"},
+)
+
+var inferenceProviderTokensTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "llm_provider_tokens_total",
+		Help: "Inference tokens by provider/model/type (prompt/completion/cached).",
+	},
+	[]string{"provider", "model", "type"},
+)
+
+var inferenceCostTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "llm_cost_total",
+		Help: "Estimated inference cost by provider/model (price catalog units).",
+	},
+	[]string{"provider", "model"},
+)
+
+var inferenceFallbacksTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "llm_fallbacks_total",
+		Help: "Inference fallback events from provider A to provider B.",
+	},
+	[]string{"model", "from_provider", "to_provider"},
+)
+
+var inferenceCircuitState = prometheus.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Name: "llm_circuit_state",
+		Help: "Circuit breaker state (0=closed,1=half_open,2=open) by provider/model.",
+	},
+	[]string{"provider", "model"},
+)
+
+var inferenceCacheHitsTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "llm_cache_hits_total",
+		Help: "Exact/semantic cache hits by model/type.",
+	},
+	[]string{"model", "type"},
 )
 
 // register 一次性注册全部指标（包 init 时调用，重复注册会 panic，幂等靠 init 保证）
@@ -193,6 +252,13 @@ func init() {
 		inferenceInflight,
 		inferenceQueueDepth,
 		inferenceServiceReplicas,
+		inferenceProviderRequestsTotal,
+		inferenceProviderDuration,
+		inferenceProviderTokensTotal,
+		inferenceCostTotal,
+		inferenceFallbacksTotal,
+		inferenceCircuitState,
+		inferenceCacheHitsTotal,
 	)
 }
 
@@ -258,6 +324,50 @@ func SetInferenceQueueDepth(model string, n int) {
 // SetInferenceServiceReplicas 刷新推理服务副本数
 func SetInferenceServiceReplicas(service, typ string, n int) {
 	inferenceServiceReplicas.WithLabelValues(service, typ).Set(float64(n))
+}
+
+// ObserveInferenceProvider 记录带 provider/版本/成本/降级信息的推理结果
+func ObserveInferenceProvider(provider, model, version, status string, stream bool,
+	latencySec float64, promptTokens, completionTokens, cachedTokens int, cost float64) {
+	streamLabel := strconv.FormatBool(stream)
+	inferenceProviderRequestsTotal.WithLabelValues(provider, model, status, streamLabel).Inc()
+	inferenceProviderDuration.WithLabelValues(provider, model).Observe(latencySec)
+	if promptTokens > 0 {
+		inferenceProviderTokensTotal.WithLabelValues(provider, model, "prompt").Add(float64(promptTokens))
+	}
+	if completionTokens > 0 {
+		inferenceProviderTokensTotal.WithLabelValues(provider, model, "completion").Add(float64(completionTokens))
+	}
+	if cachedTokens > 0 {
+		inferenceProviderTokensTotal.WithLabelValues(provider, model, "cached").Add(float64(cachedTokens))
+	}
+	if cost > 0 {
+		inferenceCostTotal.WithLabelValues(provider, model).Add(cost)
+	}
+}
+
+// IncInferenceFallback 记录一次 provider 降级/重试切换
+func IncInferenceFallback(model, fromProvider, toProvider string) {
+	inferenceFallbacksTotal.WithLabelValues(model, fromProvider, toProvider).Inc()
+}
+
+// SetInferenceCircuitState 刷新熔断器状态（closed=0, half_open=1, open=2）
+func SetInferenceCircuitState(provider, model, state string) {
+	var v float64
+	switch state {
+	case "open":
+		v = 2
+	case "half_open":
+		v = 1
+	default:
+		v = 0
+	}
+	inferenceCircuitState.WithLabelValues(provider, model).Set(v)
+}
+
+// IncInferenceCacheHit 记录缓存命中
+func IncInferenceCacheHit(model, cacheType string) {
+	inferenceCacheHitsTotal.WithLabelValues(model, cacheType).Inc()
 }
 
 // IncReconcile 成功对账一次（对账循环终态回写调用）

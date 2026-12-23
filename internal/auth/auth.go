@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"base/internal/types" // 统一响应外壳
+
 	"github.com/golang-jwt/jwt/v5" // JWT 签发与校验
 )
 
@@ -92,42 +94,17 @@ func FromContext(ctx context.Context) *Claims {
 	return c
 }
 
-// RoleTable 路由模式 -> 所需角色（key 为 ServeMux 注册的 method+path 模式，
-// 如 "POST /api/v1/tasks"；admin 角色在中间件内全通，无需列出）
+// RoleTable 路由 pattern -> 所需角色（key 为 "METHOD path" 单空格形式，
+// path 用 go-zero 语法 :id，如 "GET /api/v1/tasks/:id"；admin 角色在中间件内全通）。
 type RoleTable map[string][]string
 
-// Middleware 包装 API 路由 mux：ServeMux 匹配到哪条路由，就查该路由要求的角色。
-// dev 模式（无密钥）直接放行并注入 dev 用户。
-// stdlib ServeMux 版本（main.go 旧入口用）。
-func (s *Service) Middleware(mux *http.ServeMux, roles RoleTable) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h, pattern := mux.Handler(r) // 问 mux 这条请求会命中哪条注册模式
-
-		if s == nil { // dev 模式（无密钥）：注入 dev 用户放行
-			h.ServeHTTP(w, r.WithContext(WithClaims(r.Context(), &Claims{
-				Subject: "dev", Roles: []string{"admin"},
-			})))
-			return
-		}
-		if pattern == "" { // 未注册路由：交给 mux 的 NotFoundHandler（404）
-			h.ServeHTTP(w, r)
-			return
-		}
-
-		authCheckAndServe(w, r, h, pattern, s, roles)
-	})
-}
-
-// GoZeroMiddleware 是 go-zero 兼容的中间件：签名 func(http.HandlerFunc) http.HandlerFunc。
-// 不依赖 ServeMux（go-zero 内部有自己的路由引擎，外部拿不到），
-// 而是用 r.Method + r.URL.Path 手动拼出 pattern（与 routes.go 里 RoleTable 的 key 一致）。
-// 未在 RoleTable 中的路由：放行（/metrics 等免鉴权端点）。
-func (s *Service) GoZeroMiddleware(roles RoleTable) func(http.HandlerFunc) http.HandlerFunc {
+// AuthMiddleware 返回绑定指定角色的 per-route 鉴权中间件。
+// 每条路由用自己的角色列表构造，彻底避免"按 URL 反查 pattern"的脆弱匹配：
+// 参数化路由（:id/:name/:version）天然无法用具体路径命中 RoleTable。
+// 免鉴权端点（/metrics、/auth/login、/healthz、/readyz、/v1/*）由 routes.go 单独注册、不包裹本中间件。
+func (s *Service) AuthMiddleware(roles []string) func(http.HandlerFunc) http.HandlerFunc {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			// 手动拼 pattern："POST /api/v1/tasks"（与 routes.go RoleTable key 对齐）
-			pattern := r.Method + " " + r.URL.Path
-
 			// dev 模式（无密钥）：注入 dev 用户放行
 			if s == nil {
 				next.ServeHTTP(w, r.WithContext(WithClaims(r.Context(), &Claims{
@@ -136,46 +113,35 @@ func (s *Service) GoZeroMiddleware(roles RoleTable) func(http.HandlerFunc) http.
 				return
 			}
 
-			// 未在 RoleTable 中：放行（/metrics 等由 routes.go 单独注册的免鉴权端点）
-			if _, ok := roles[pattern]; !ok {
-				next.ServeHTTP(w, r)
+			header := r.Header.Get("Authorization")
+			if !strings.HasPrefix(header, "Bearer ") {
+				writeAuthErr(w, http.StatusUnauthorized, "missing bearer token")
+				return
+			}
+			claims, err := s.Parse(strings.TrimPrefix(header, "Bearer "))
+			if err != nil {
+				if errors.Is(err, ErrTokenExpired) {
+					writeAuthErr(w, http.StatusUnauthorized, "token expired")
+					return
+				}
+				writeAuthErr(w, http.StatusUnauthorized, "invalid token")
 				return
 			}
 
-			authCheckAndServe(w, r, next, pattern, s, roles)
-		}
-	}
-}
-
-// authCheckAndServe 公共鉴权逻辑：解析 Token + RBAC 闸门，两个中间件版本共用
-func authCheckAndServe(w http.ResponseWriter, r *http.Request, next http.Handler, pattern string, s *Service, roles RoleTable) {
-	header := r.Header.Get("Authorization")
-	if !strings.HasPrefix(header, "Bearer ") {
-		writeAuthErr(w, http.StatusUnauthorized, "missing bearer token")
-		return
-	}
-	claims, err := s.Parse(strings.TrimPrefix(header, "Bearer "))
-	if err != nil {
-		if errors.Is(err, ErrTokenExpired) {
-			writeAuthErr(w, http.StatusUnauthorized, "token expired")
-			return
-		}
-		writeAuthErr(w, http.StatusUnauthorized, "invalid token")
-		return
-	}
-
-	// RBAC 闸门：admin 全通；其余需命中该路由要求的任一角色
-	if !hasRole(claims.Roles, "admin") {
-		for _, role := range roles[pattern] {
-			if hasRole(claims.Roles, role) {
-				next.ServeHTTP(w, r.WithContext(WithClaims(r.Context(), claims)))
+			// RBAC 闸门：admin 全通；其余需命中该路由要求的任一角色
+			if !hasRole(claims.Roles, "admin") {
+				for _, role := range roles {
+					if hasRole(claims.Roles, role) {
+						next.ServeHTTP(w, r.WithContext(WithClaims(r.Context(), claims)))
+						return
+					}
+				}
+				writeAuthErr(w, http.StatusForbidden, "insufficient role")
 				return
 			}
+			next.ServeHTTP(w, r.WithContext(WithClaims(r.Context(), claims)))
 		}
-		writeAuthErr(w, http.StatusForbidden, "insufficient role")
-		return
 	}
-	next.ServeHTTP(w, r.WithContext(WithClaims(r.Context(), claims)))
 }
 
 // hasRole 判断角色列表是否含目标角色
@@ -192,5 +158,5 @@ func hasRole(roles []string, target string) bool {
 func writeAuthErr(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"code": status, "message": msg})
+	_ = json.NewEncoder(w).Encode(types.Envelope{Code: status, Message: msg})
 }

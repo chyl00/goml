@@ -13,7 +13,9 @@ import (
 const inferenceServiceColumns = `id, name, model_name, model_version, engine, backend, image,
 	command, args, port, replicas, min_replicas, max_replicas, gpu_per_replica, resources, env,
 	endpoint, service_type, node_port, health_path, max_concurrency, autoscaling, crd_name,
-	phase, ready_replicas, current_replicas, message, submitter, created_at, updated_at`
+	phase, ready_replicas, current_replicas, message, submitter, model_version_ref, source_run_id,
+	previous_model_version, previous_model_version_ref, previous_source_run_id, previous_image,
+	created_at, updated_at`
 
 func scanInferenceService(sc interface{ Scan(...any) error }) (*model.InferenceService, error) {
 	var s model.InferenceService
@@ -24,7 +26,9 @@ func scanInferenceService(sc interface{ Scan(...any) error }) (*model.InferenceS
 		&cmdJSON, &argsJSON, &s.Port, &s.Replicas, &s.MinReplicas, &s.MaxReplicas, &s.GPUPerReplica,
 		&resourcesJSON, &envJSON, &s.Endpoint, &s.ServiceType, &s.NodePort, &s.HealthPath,
 		&s.MaxConcurrency, &autoscalingJSON, &crdName, &s.Phase, &s.ReadyReplicas,
-		&s.CurrentReplicas, &s.Message, &s.Submitter, &s.CreatedAt, &s.UpdatedAt,
+		&s.CurrentReplicas, &s.Message, &s.Submitter, &s.ModelVersionRef, &s.SourceRunID,
+		&s.PreviousModelVersion, &s.PreviousModelVersionRef, &s.PreviousSourceRunID, &s.PreviousImage,
+		&s.CreatedAt, &s.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -66,13 +70,17 @@ func (s *pgStore) CreateInferenceService(ctx context.Context, svc *model.Inferen
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO inference_service (id, name, model_name, model_version, engine, backend, image,
 			command, args, port, replicas, min_replicas, max_replicas, gpu_per_replica, resources, env,
-			endpoint, service_type, node_port, health_path, max_concurrency, autoscaling, phase, submitter)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+			endpoint, service_type, node_port, health_path, max_concurrency, autoscaling, phase, submitter,
+			model_version_ref, source_run_id, previous_model_version, previous_model_version_ref,
+			previous_source_run_id, previous_image)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)
 		ON CONFLICT (id) DO NOTHING`,
 		svc.ID, svc.Name, svc.ModelName, svc.ModelVersion, svc.Engine, svc.Backend, svc.Image,
 		cmd, args, svc.Port, svc.Replicas, svc.MinReplicas, svc.MaxReplicas, svc.GPUPerReplica,
 		resources, env, svc.Endpoint, svc.ServiceType, svc.NodePort, svc.HealthPath,
-		svc.MaxConcurrency, autoscaling, model.InferencePhasePending, svc.Submitter)
+		svc.MaxConcurrency, autoscaling, model.InferencePhasePending, svc.Submitter,
+		svc.ModelVersionRef, svc.SourceRunID, svc.PreviousModelVersion, svc.PreviousModelVersionRef,
+		svc.PreviousSourceRunID, svc.PreviousImage)
 	if err != nil {
 		return fmt.Errorf("insert inference service: %w", err)
 	}
@@ -98,13 +106,20 @@ func (s *pgStore) GetInferenceServiceByModel(ctx context.Context, modelName stri
 }
 
 func (s *pgStore) ListInferenceServices(ctx context.Context, phase string, limit, offset int) ([]*model.InferenceService, error) {
+	if limit <= 0 || limit > MaxListLimit {
+		limit = DefaultListLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
 	q := `SELECT ` + inferenceServiceColumns + ` FROM inference_service`
 	args := []any{}
 	if phase != "" {
 		q += ` WHERE phase = $1`
 		args = append(args, phase)
 	}
-	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT %d OFFSET %d`, limit, offset)
+	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT $%d OFFSET $%d`, len(args)+1, len(args)+2)
+	args = append(args, limit, offset)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -170,12 +185,15 @@ func (s *pgStore) UpdateInferenceServiceSpec(ctx context.Context, svc *model.Inf
 		UPDATE inference_service SET name=$2, model_name=$3, model_version=$4, engine=$5, backend=$6,
 			image=$7, command=$8, args=$9, port=$10, replicas=$11, min_replicas=$12, max_replicas=$13,
 			gpu_per_replica=$14, resources=$15, env=$16, endpoint=$17, service_type=$18, node_port=$19,
-			health_path=$20, max_concurrency=$21, autoscaling=$22, updated_at=now()
+			health_path=$20, max_concurrency=$21, autoscaling=$22, updated_at=now(),
+			model_version_ref=$23, source_run_id=$24, previous_model_version=$25,
+			previous_model_version_ref=$26, previous_source_run_id=$27, previous_image=$28
 		WHERE id=$1`,
 		svc.ID, svc.Name, svc.ModelName, svc.ModelVersion, svc.Engine, svc.Backend,
 		svc.Image, cmd, args, svc.Port, svc.Replicas, svc.MinReplicas, svc.MaxReplicas,
 		svc.GPUPerReplica, resources, env, svc.Endpoint, svc.ServiceType, svc.NodePort,
-		svc.HealthPath, svc.MaxConcurrency, autoscaling)
+		svc.HealthPath, svc.MaxConcurrency, autoscaling, svc.ModelVersionRef, svc.SourceRunID,
+		svc.PreviousModelVersion, svc.PreviousModelVersionRef, svc.PreviousSourceRunID, svc.PreviousImage)
 	if err != nil {
 		return fmt.Errorf("update inference service spec: %w", err)
 	}
@@ -207,20 +225,23 @@ func (s *pgStore) DeleteInferenceService(ctx context.Context, id string) error {
 
 func (s *pgStore) LogInferenceRequest(ctx context.Context, l *model.InferenceRequestLog) error {
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO inference_request_log (request_id, model, service_id, status, stream,
-			prompt_tokens, completion_tokens, ttft_ms, tpot_ms, latency_ms, client_ip, error)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-		l.RequestID, l.Model, l.ServiceID, l.Status, l.Stream, l.PromptTokens,
-		l.CompletionTokens, l.TTFTMs, l.TPOTMs, l.LatencyMs, l.ClientIP, l.Error)
+		INSERT INTO inference_request_log (request_id, model, service_id, provider, model_version,
+			api_key_id, project, is_canary, status, stream, prompt_tokens, completion_tokens,
+			cached_tokens, ttft_ms, tpot_ms, latency_ms, total_cost, client_ip, error)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+		l.RequestID, l.Model, l.ServiceID, l.Provider, l.ModelVersion, l.APIKeyID, l.Project,
+		l.IsCanary, l.Status, l.Stream, l.PromptTokens, l.CompletionTokens, l.CachedTokens,
+		l.TTFTMs, l.TPOTMs, l.LatencyMs, l.TotalCost, l.ClientIP, l.Error)
 	return err
 }
 
 func (s *pgStore) ListInferenceRequestLogs(ctx context.Context, modelName string, limit int) ([]*model.InferenceRequestLog, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
+	if limit <= 0 || limit > MaxListLimit {
+		limit = DefaultListLimit
 	}
-	q := `SELECT id, request_id, model, service_id, status, stream, prompt_tokens,
-		completion_tokens, ttft_ms, tpot_ms, latency_ms, client_ip, error, created_at
+	q := `SELECT id, request_id, model, service_id, provider, model_version, api_key_id, project,
+		is_canary, status, stream, prompt_tokens, completion_tokens, cached_tokens, ttft_ms, tpot_ms,
+		latency_ms, total_cost, client_ip, error, created_at
 		FROM inference_request_log`
 	args := []any{}
 	if modelName != "" {
@@ -236,9 +257,10 @@ func (s *pgStore) ListInferenceRequestLogs(ctx context.Context, modelName string
 	var out []*model.InferenceRequestLog
 	for rows.Next() {
 		var l model.InferenceRequestLog
-		if err := rows.Scan(&l.ID, &l.RequestID, &l.Model, &l.ServiceID, &l.Status, &l.Stream,
-			&l.PromptTokens, &l.CompletionTokens, &l.TTFTMs, &l.TPOTMs, &l.LatencyMs,
-			&l.ClientIP, &l.Error, &l.CreatedAt); err != nil {
+		if err := rows.Scan(&l.ID, &l.RequestID, &l.Model, &l.ServiceID, &l.Provider, &l.ModelVersion,
+			&l.APIKeyID, &l.Project, &l.IsCanary, &l.Status, &l.Stream, &l.PromptTokens,
+			&l.CompletionTokens, &l.CachedTokens, &l.TTFTMs, &l.TPOTMs, &l.LatencyMs,
+			&l.TotalCost, &l.ClientIP, &l.Error, &l.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, &l)

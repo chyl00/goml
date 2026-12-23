@@ -11,6 +11,7 @@ import (
 	"encoding/json" // JSON 编解码：command/depends_on/labels 是 JSONB 列，需 Marshal/Unmarshal
 	"errors"        // 哨兵错误：errors.Is 判断错误类型（ErrNotFound/ErrIllegalTransition）
 	"fmt"           // 错误包装：fmt.Errorf("...: %w", err) 保留原始错误链
+	"log"           // 日志：WakeDependents 失败记日志交由对账循环补偿
 	"time"          // 时间处理：sql.NullTime / make_interval
 
 	"base/internal/eventbus" // 事件发布器：状态变更后发布到 Redis Pub/Sub（对标 EventBridge）
@@ -104,6 +105,7 @@ type Store interface {
 	ListAuditLogs(ctx context.Context, resource, resourceID string, limit int) ([]any, error)
 	// ---- 多集群（第三梯队-11，对标 K8s Federation）----
 	CreateCluster(ctx context.Context, id, name, namespace, endpoint string, enabled bool) error
+	GetCluster(ctx context.Context, id string) (any, error)
 	ListClusters(ctx context.Context) ([]any, error)
 	DeleteCluster(ctx context.Context, id string) error
 	// ---- 阶段 B：训练任务（TrainingJob 状态机）----
@@ -126,6 +128,8 @@ type Store interface {
 	UpdatePipeline(ctx context.Context, p *model.Pipeline) error
 	RetryPipeline(ctx context.Context, id string) error
 	AddPipelineStep(ctx context.Context, pipelineID, step, phase, message string) error
+	// AdvancePipelineStep 原子推进：步骤事件 + 流水线状态同事务写入
+	AdvancePipelineStep(ctx context.Context, p *model.Pipeline, step, phase, message string) error
 	ListPipelineSteps(ctx context.Context, pipelineID string) ([]*model.PipelineStep, error)
 	// ---- 阶段 C：推理服务（InferenceService CRD + 网关）----
 	CreateInferenceService(ctx context.Context, svc *model.InferenceService) error
@@ -140,6 +144,18 @@ type Store interface {
 	DeleteInferenceService(ctx context.Context, id string) error
 	LogInferenceRequest(ctx context.Context, l *model.InferenceRequestLog) error
 	ListInferenceRequestLogs(ctx context.Context, modelName string, limit int) ([]*model.InferenceRequestLog, error)
+	// ---- 阶段 C 优化：网关治理（API Key / Usage / 评测）----
+	CreateInferenceAPIKey(ctx context.Context, k *model.InferenceAPIKey) error
+	GetInferenceAPIKey(ctx context.Context, id string) (*model.InferenceAPIKey, error)
+	GetInferenceAPIKeyByHash(ctx context.Context, hash string) (*model.InferenceAPIKey, error)
+	ListInferenceAPIKeys(ctx context.Context, project string, limit int) ([]*model.InferenceAPIKey, error)
+	RevokeInferenceAPIKey(ctx context.Context, id string) error
+	SaveInferenceUsage(ctx context.Context, u *model.InferenceUsage) error
+	ListInferenceUsage(ctx context.Context, modelName, project string, limit int) ([]*model.InferenceUsage, error)
+	CreateInferenceEvaluation(ctx context.Context, e *model.InferenceEvaluation) error
+	UpdateInferenceEvaluation(ctx context.Context, e *model.InferenceEvaluation) error
+	GetInferenceEvaluation(ctx context.Context, id string) (*model.InferenceEvaluation, error)
+	ListInferenceEvaluations(ctx context.Context, modelName string, limit int) ([]*model.InferenceEvaluation, error)
 }
 
 // pgStore 是 Store 的 PG 实现
@@ -147,6 +163,12 @@ type pgStore struct {
 	db        *sql.DB             // 共享连接池（由 main 注入）
 	publisher *eventbus.Publisher // 事件发布器（nil = 不发布，对标 EventBridge）
 }
+
+// 列表分页默认值（全项目统一）
+const (
+	DefaultListLimit = 50  // limit <= 0 或超上限时的默认值
+	MaxListLimit     = 200 // 列表 limit 上限
+)
 
 // New 创建 Store（db 需已执行 migrations/001_init.sql + 002_extensions.sql）
 func New(db *sql.DB) Store { return &pgStore{db: db} } // 返回接口：隐藏实现
@@ -242,14 +264,20 @@ func (s *pgStore) Get(ctx context.Context, id string) (*model.Task, error) {
 
 // List 分页查询：phase 非空时按状态过滤，按创建时间倒序
 func (s *pgStore) List(ctx context.Context, phase string, limit, offset int) ([]*model.Task, error) {
+	if limit <= 0 || limit > MaxListLimit {
+		limit = DefaultListLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
 	q := `SELECT ` + taskColumns + ` FROM task` // 基础查询
 	args := []any{}
 	if phase != "" { // 动态拼 WHERE（phase 来自 handler 已收敛，直接拼接安全）
 		q += ` WHERE phase = $1`
 		args = append(args, phase)
 	}
-	q += ` ORDER BY created_at DESC LIMIT ` + fmt.Sprint(limit) + // 倒序：最新在前
-		` OFFSET ` + fmt.Sprint(offset) // 分页偏移
+	q += ` ORDER BY created_at DESC LIMIT $` + fmt.Sprint(len(args)+1) + ` OFFSET $` + fmt.Sprint(len(args)+2)
+	args = append(args, limit, offset)
 	rows, err := s.db.QueryContext(ctx, q, args...) // 多行查询
 	if err != nil {
 		return nil, err
@@ -274,6 +302,15 @@ func (s *pgStore) Transition(ctx context.Context, id string, from, to model.Phas
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // Commit 成功后 Rollback 是无害 no-op
+
+	// 状态机闸门：终态不可复活 + 转移合法性校验（与 Complete 一致）。
+	// 仅靠 WHERE phase=$4 乐观锁不足以防"复活终态任务"或走非法转移路径。
+	if from.IsTerminal() {
+		return ErrIllegalTransition
+	}
+	if !model.IsValidTransition(from, to) {
+		return ErrIllegalTransition
+	}
 
 	// CASE WHEN Failed THEN attempt+1：只有失败才累计尝试次数（重试语义）
 	res, err := tx.ExecContext(ctx, `
@@ -510,8 +547,10 @@ func (s *pgStore) Complete(ctx context.Context, id string, to model.Phase, msg s
 		return err
 	}
 
-	// 4. 唤醒下游（commit 后 best-effort，失败不影响本次完成）
-	_ = s.WakeDependents(ctx, id)
+	// 4. 唤醒下游（commit 后 best-effort，失败记日志交由对账循环补偿）
+	if err := s.WakeDependents(ctx, id); err != nil {
+		log.Printf("task complete %s: wake dependents: %v", id, err)
+	}
 	// 5. 事件发布（对标 EventBridge）
 	if s.publisher != nil {
 		s.publisher.Publish(ctx, id, "Running", string(to), msg)
@@ -552,6 +591,7 @@ func (s *pgStore) WakeDependents(ctx context.Context, id string) error {
 	}
 
 	// 逐个检查依赖是否全部满足
+	var wakeErrs []error
 	for _, bt := range toWake {
 		allMet, err := s.CheckDeps(ctx, bt.ID)
 		if err != nil || !allMet {
@@ -560,15 +600,22 @@ func (s *pgStore) WakeDependents(ctx context.Context, id string) error {
 		// 依赖满足：尝试推进
 		if bt.ConcurrencyGroup != "" {
 			// 有并发限制：先进 Queued 等调度器分配名额
-			_, _ = s.db.ExecContext(ctx, `
+			if _, err := s.db.ExecContext(ctx, `
 				UPDATE task SET phase = 'Queued', updated_at = now()
-				WHERE id = $1 AND phase = 'Blocked'`, bt.ID)
+				WHERE id = $1 AND phase = 'Blocked'`, bt.ID); err != nil {
+				wakeErrs = append(wakeErrs, fmt.Errorf("wake %s: %w", bt.ID, err))
+			}
 		} else {
 			// 无并发限制：直接进入 Running
-			_, _ = s.db.ExecContext(ctx, `
+			if _, err := s.db.ExecContext(ctx, `
 				UPDATE task SET phase = 'Running', updated_at = now()
-				WHERE id = $1 AND phase = 'Blocked'`, bt.ID)
+				WHERE id = $1 AND phase = 'Blocked'`, bt.ID); err != nil {
+				wakeErrs = append(wakeErrs, fmt.Errorf("wake %s: %w", bt.ID, err))
+			}
 		}
+	}
+	if len(wakeErrs) > 0 {
+		return fmt.Errorf("wake dependents: %d failures: %v", len(wakeErrs), wakeErrs)
 	}
 	return nil
 }
@@ -662,7 +709,9 @@ func (s *pgStore) SubmitArray(ctx context.Context, baseID string, t *model.Task,
 			}
 		}
 		hasConc := task.ConcurrencyGroup != ""
-		_ = s.SetInitialPhase(ctx, task.ID, depsMet, hasConc, 0)
+		if err := s.SetInitialPhase(ctx, task.ID, depsMet, hasConc, 0); err != nil {
+			log.Printf("set initial phase for array task %s: %v", task.ID, err)
+		}
 		// 回读拿全字段
 		if created, err := s.Get(ctx, taskID); err == nil {
 			out = append(out, created)
@@ -1062,8 +1111,8 @@ func (s *pgStore) CreateAuditLog(ctx context.Context, actor, action, resource, r
 
 // ListAuditLogs 按资源查审计日志
 func (s *pgStore) ListAuditLogs(ctx context.Context, resource, resourceID string, limit int) ([]any, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 50
+	if limit <= 0 || limit > MaxListLimit {
+		limit = DefaultListLimit
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, actor, action, resource, resource_id, detail, ip_address, created_at
@@ -1111,6 +1160,19 @@ func (s *pgStore) CreateCluster(ctx context.Context, id, name, namespace, endpoi
 		ON CONFLICT (id) DO NOTHING`,
 		id, name, namespace, endpointArg, enabled)
 	return err
+}
+
+// GetCluster 按 id 查集群
+func (s *pgStore) GetCluster(ctx context.Context, id string) (any, error) {
+	var r ClusterRow
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, name, namespace, endpoint, enabled, created_at, updated_at
+		FROM cluster WHERE id = $1`, id).
+		Scan(&r.ID, &r.Name, &r.Namespace, &r.Endpoint, &r.Enabled, &r.CreatedAt, &r.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return r, err
 }
 
 // ListClusters 列出所有集群

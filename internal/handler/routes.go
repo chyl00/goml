@@ -24,60 +24,74 @@ import (
 // key 格式："METHOD path"（如 "POST /api/v1/tasks"），
 // path 参数用 go-zero 语法 :id（不是 Go 1.22 的 {id}）。
 var RoleTable = auth.RoleTable{
-	"POST   /api/v1/tasks":            {"submit"},
-	"GET    /api/v1/tasks":            {"viewer"},
-	"GET    /api/v1/tasks/:id":        {"viewer"},
-	"POST   /api/v1/tasks/:id/cancel": {"submit"},
-	"GET    /api/v1/tasks/:id/logs":   {"viewer"}, // 第一梯队-5：日志流
-	"GET    /api/v1/stats":            {"viewer"},
+	"POST /api/v1/tasks":            {"submit"},
+	"GET /api/v1/tasks":             {"viewer"},
+	"GET /api/v1/tasks/:id":         {"viewer"},
+	"POST /api/v1/tasks/:id/cancel": {"submit"},
+	"GET /api/v1/tasks/:id/logs":    {"viewer"}, // 第一梯队-5：日志流
+	"GET /api/v1/stats":             {"viewer"},
 	// 第一梯队-1：Cron 定时任务
-	"POST   /api/v1/cron":     {"submit"},
-	"GET    /api/v1/cron":     {"viewer"},
-	"GET    /api/v1/cron/:id": {"viewer"},
+	"POST /api/v1/cron":       {"submit"},
+	"GET /api/v1/cron":        {"viewer"},
+	"GET /api/v1/cron/:id":    {"viewer"},
 	"DELETE /api/v1/cron/:id": {"admin"},
 	// 第一梯队-2：任务模板
-	"POST   /api/v1/templates":     {"submit"},
-	"GET    /api/v1/templates":     {"viewer"},
-	"GET    /api/v1/templates/:id": {"viewer"},
+	"POST /api/v1/templates":       {"submit"},
+	"GET /api/v1/templates":        {"viewer"},
+	"GET /api/v1/templates/:id":    {"viewer"},
 	"DELETE /api/v1/templates/:id": {"admin"},
 	// 第三梯队-15：审计日志
-	"GET    /api/v1/audit": {"admin"},
+	"GET /api/v1/audit": {"admin"},
 	// 第三梯队-14：DAG 可视化
-	"GET    /api/v1/tasks/:id/dag": {"viewer"},
+	"GET /api/v1/tasks/:id/dag": {"viewer"},
 	// 第三梯队-11：多集群
-	"POST   /api/v1/clusters":     {"admin"},
-	"GET    /api/v1/clusters":     {"viewer"},
+	"POST /api/v1/clusters":       {"admin"},
+	"GET /api/v1/clusters":        {"viewer"},
 	"DELETE /api/v1/clusters/:id": {"admin"},
 	// ---- 阶段 B：训练任务 ----
-	"POST   /api/v1/training-jobs":            {"submit"},
-	"GET    /api/v1/training-jobs":            {"viewer"},
-	"GET    /api/v1/training-jobs/:id":        {"viewer"},
-	"POST   /api/v1/training-jobs/:id/cancel": {"submit"},
-	"POST   /api/v1/training-jobs/:id/retry":  {"submit"},
-	"GET    /api/v1/training-jobs/:id/logs":   {"viewer"},
+	"POST /api/v1/training-jobs":            {"submit"},
+	"GET /api/v1/training-jobs":             {"viewer"},
+	"GET /api/v1/training-jobs/:id":         {"viewer"},
+	"POST /api/v1/training-jobs/:id/cancel": {"submit"},
+	"POST /api/v1/training-jobs/:id/retry":  {"submit"},
+	"GET /api/v1/training-jobs/:id/logs":    {"viewer"},
 	// ---- 阶段 B：MLflow 实验追踪 + 模型注册 ----
-	"GET    /api/v1/experiments":                          {"viewer"},
-	"GET    /api/v1/experiments/:id/runs":                 {"viewer"},
-	"GET    /api/v1/experiments/:id/compare":              {"viewer"},
-	"GET    /api/v1/runs/:runId":                          {"viewer"},
-	"POST   /api/v1/models/register":                      {"submit"},
-	"GET    /api/v1/models":                               {"viewer"},
-	"GET    /api/v1/models/:name/versions":                {"viewer"},
-	"POST   /api/v1/models/:name/versions/:version/stage": {"admin"},
+	"GET /api/v1/experiments":                           {"viewer"},
+	"GET /api/v1/experiments/:id/runs":                  {"viewer"},
+	"GET /api/v1/experiments/:id/compare":               {"viewer"},
+	"GET /api/v1/runs/:runId":                           {"viewer"},
+	"POST /api/v1/models/register":                      {"submit"},
+	"GET /api/v1/models":                                {"viewer"},
+	"GET /api/v1/models/:name/versions":                 {"viewer"},
+	"POST /api/v1/models/:name/versions/:version/stage": {"admin"},
 	// ---- 阶段 B4：训练流水线（数据准备 → 训练 → 评估 → 注册）----
-	"POST   /api/v1/pipelines":           {"submit"},
-	"GET    /api/v1/pipelines":           {"viewer"},
-	"GET    /api/v1/pipelines/:id":       {"viewer"},
-	"POST   /api/v1/pipelines/:id/retry": {"submit"},
+	"POST /api/v1/pipelines":           {"submit"},
+	"GET /api/v1/pipelines":            {"viewer"},
+	"GET /api/v1/pipelines/:id":        {"viewer"},
+	"POST /api/v1/pipelines/:id/retry": {"submit"},
 	// ---- 阶段 C：Mini Inference Platform ----
-	"POST   /api/v1/inference-services":           {"submit"},
-	"GET    /api/v1/inference-services":           {"viewer"},
-	"GET    /api/v1/inference-services/:id":       {"viewer"},
-	"PUT    /api/v1/inference-services/:id":       {"submit"},
-	"DELETE /api/v1/inference-services/:id":       {"admin"},
-	"POST   /api/v1/inference-services/:id/scale": {"submit"},
-	"GET    /api/v1/inference/stats":              {"viewer"},
-	"GET    /api/v1/inference/requests":           {"viewer"},
+	"POST /api/v1/inference-services":           {"submit"},
+	"GET /api/v1/inference-services":            {"viewer"},
+	"GET /api/v1/inference-services/:id":        {"viewer"},
+	"PUT /api/v1/inference-services/:id":        {"submit"},
+	"DELETE /api/v1/inference-services/:id":     {"admin"},
+	"POST /api/v1/inference-services/:id/scale": {"submit"},
+	"GET /api/v1/inference/stats":               {"viewer"},
+	"GET /api/v1/inference/requests":            {"viewer"},
+	// ---- 阶段 C 优化：网关治理（多厂商目录 / API Key / 成本台账 / 评测 / 血缘）----
+	"GET /api/v1/llm/providers":                          {"viewer"},
+	"GET /api/v1/llm/models":                             {"viewer"},
+	"POST /api/v1/inference/api-keys":                    {"submit"},
+	"GET /api/v1/inference/api-keys":                     {"viewer"},
+	"DELETE /api/v1/inference/api-keys/:id":              {"admin"},
+	"GET /api/v1/inference/usage":                        {"viewer"},
+	"POST /api/v1/inference/evaluations":                 {"submit"},
+	"GET /api/v1/inference/evaluations":                  {"viewer"},
+	"GET /api/v1/inference/evaluations/:id":              {"viewer"},
+	"GET /api/v1/inference-services/:id/lineage":         {"viewer"},
+	"POST /api/v1/inference-services/:id/release":        {"submit"},
+	"POST /api/v1/inference-services/:id/rollback":       {"submit"},
+	"POST /api/v1/models/:name/versions/:version/deploy": {"submit"},
 }
 
 // RegisterRoutes 注册全部路由到 go-zero rest.Server。
@@ -96,6 +110,18 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		Method:  http.MethodPost,
 		Path:    constants.APIPrefix + "/auth/login",
 		Handler: LoginHandler(svcCtx, authSvc),
+	})
+
+	// ---- 存活/就绪探针（免鉴权，K8s probe / 负载均衡健康检查）----
+	server.AddRoute(rest.Route{
+		Method:  http.MethodGet,
+		Path:    "/healthz",
+		Handler: HealthzHandler(svcCtx),
+	})
+	server.AddRoute(rest.Route{
+		Method:  http.MethodGet,
+		Path:    "/readyz",
+		Handler: ReadyzHandler(svcCtx),
 	})
 
 	// ---- 阶段 C：OpenAI 兼容推理网关（独立 API Key 鉴权，不使用平台 JWT）----
@@ -193,6 +219,20 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference-services/:id/scale", Handler: InferenceScaleHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/stats", Handler: InferenceStatsHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/requests", Handler: InferenceRequestsHandler(svcCtx)},
+		// ---- 阶段 C 优化：网关治理 ----
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/llm/providers", Handler: LLMProvidersHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/llm/models", Handler: LLMModelsHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference/api-keys", Handler: InferenceAPIKeyCreateHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/api-keys", Handler: InferenceAPIKeyListHandler(svcCtx)},
+		{Method: http.MethodDelete, Path: constants.APIPrefix + "/inference/api-keys/:id", Handler: InferenceAPIKeyRevokeHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/usage", Handler: InferenceUsageHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference/evaluations", Handler: InferenceEvaluationCreateHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/evaluations", Handler: InferenceEvaluationListHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/evaluations/:id", Handler: InferenceEvaluationGetHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference-services/:id/lineage", Handler: InferenceLineageHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference-services/:id/release", Handler: InferenceReleaseHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference-services/:id/rollback", Handler: InferenceRollbackHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/models/:name/versions/:version/deploy", Handler: ModelDeployHandler(svcCtx)},
 	}
 
 	// ratelimit 中间件：按路由配置 TPS 上限（对标 AWS Batch 50 TPS）
@@ -201,8 +241,17 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 			return limiter.Middleware(next, svcCtx.Config.RateLimit.Rules)
 		}), routes...)
 	}
-	// auth.GoZeroMiddleware: func(http.HandlerFunc) http.HandlerFunc（原生 go-zero 签名）
-	routes = rest.WithMiddleware(authSvc.GoZeroMiddleware(RoleTable), routes...)
+	// auth：per-route 鉴权中间件。每条路由按 RoleTable 查自己的角色列表构造，
+	// 彻底消除"按具体 URL 反查 pattern"的脆弱匹配（参数化路由永不命中旧实现）。
+	// 未在 RoleTable 中的业务路由：fail-closed（拒绝），防新增路由漏配角色被放行。
+	for i := range routes {
+		key := routes[i].Method + " " + routes[i].Path
+		roles := RoleTable[key]
+		if roles == nil {
+			roles = []string{} // 未配置角色 = 拒绝（fail-closed）
+		}
+		routes[i].Handler = authSvc.AuthMiddleware(roles)(routes[i].Handler)
+	}
 	// metrics.Middleware: func(http.Handler) http.Handler（标准库签名）→ rest.ToMiddleware 转
 	routes = rest.WithMiddleware(rest.ToMiddleware(metrics.Middleware), routes...)
 
