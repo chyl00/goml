@@ -1,0 +1,233 @@
+package store // store 层：阶段 C 治理（API Key / Usage 台账 / 评测任务）
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"base/internal/model"
+)
+
+// CreateInferenceAPIKey 保存 API Key 元数据（仅存哈希）
+func (s *pgStore) CreateInferenceAPIKey(ctx context.Context, k *model.InferenceAPIKey) error {
+	scopes := mustJSON(k.Scopes, "[]")
+	allowed := mustJSON(k.AllowedModels, "[]")
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO inference_api_key (id, name, key_prefix, key_hash, project, scopes, allowed_models,
+			rpm_limit, tpm_limit, token_budget, enabled, expires_at, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+		k.ID, k.Name, k.KeyPrefix, k.KeyHash, k.Project, scopes, allowed, k.RPMLimit,
+		k.TPMLimit, k.TokenBudget, k.Enabled, k.ExpiresAt, k.CreatedBy)
+	if err != nil {
+		return fmt.Errorf("insert inference api key: %w", err)
+	}
+	return nil
+}
+
+const inferenceAPIKeyColumns = `id, name, key_prefix, key_hash, project, scopes, allowed_models,
+	rpm_limit, tpm_limit, token_budget, enabled, expires_at, created_by, created_at`
+
+func scanInferenceAPIKey(sc interface{ Scan(...any) error }) (*model.InferenceAPIKey, error) {
+	var k model.InferenceAPIKey
+	var scopesJSON, allowedJSON []byte
+	var expires sql.NullTime
+	if err := sc.Scan(&k.ID, &k.Name, &k.KeyPrefix, &k.KeyHash, &k.Project, &scopesJSON,
+		&allowedJSON, &k.RPMLimit, &k.TPMLimit, &k.TokenBudget, &k.Enabled, &expires,
+		&k.CreatedBy, &k.CreatedAt); err != nil {
+		return nil, err
+	}
+	if expires.Valid {
+		t := expires.Time
+		k.ExpiresAt = &t
+	}
+	_ = json.Unmarshal(scopesJSON, &k.Scopes)
+	_ = json.Unmarshal(allowedJSON, &k.AllowedModels)
+	return &k, nil
+}
+
+func (s *pgStore) GetInferenceAPIKey(ctx context.Context, id string) (*model.InferenceAPIKey, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+inferenceAPIKeyColumns+` FROM inference_api_key WHERE id=$1`, id)
+	k, err := scanInferenceAPIKey(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return k, err
+}
+
+func (s *pgStore) GetInferenceAPIKeyByHash(ctx context.Context, hash string) (*model.InferenceAPIKey, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+inferenceAPIKeyColumns+` FROM inference_api_key WHERE key_hash=$1`, hash)
+	k, err := scanInferenceAPIKey(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return k, err
+}
+
+func (s *pgStore) ListInferenceAPIKeys(ctx context.Context, project string, limit int) ([]*model.InferenceAPIKey, error) {
+	if limit <= 0 || limit > MaxListLimit {
+		limit = DefaultListLimit
+	}
+	q := `SELECT ` + inferenceAPIKeyColumns + ` FROM inference_api_key`
+	args := []any{}
+	if project != "" {
+		q += ` WHERE project=$1`
+		args = append(args, project)
+	}
+	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT %d`, limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.InferenceAPIKey
+	for rows.Next() {
+		k, err := scanInferenceAPIKey(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// RevokeInferenceAPIKey 吊销（软删除 enabled=false）
+func (s *pgStore) RevokeInferenceAPIKey(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE inference_api_key SET enabled=false WHERE id=$1`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SaveInferenceUsage 写入 Token/成本台账
+func (s *pgStore) SaveInferenceUsage(ctx context.Context, u *model.InferenceUsage) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO inference_usage (request_id, provider, model, model_version, service_id, api_key_id, project,
+			prompt_tokens, completion_tokens, cached_tokens, input_cost, output_cost, total_cost,
+			latency_ms, ttft_ms, tpot_ms, status, stream, is_canary, fallback_from, error)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
+		u.RequestID, u.Provider, u.Model, u.ModelVersion, u.ServiceID, u.APIKeyID, u.Project,
+		u.PromptTokens, u.CompletionTokens, u.CachedTokens, u.InputCost, u.OutputCost, u.TotalCost,
+		u.LatencyMs, u.TTFTMs, u.TPOTMs, u.Status, u.Stream, u.IsCanary, u.FallbackFrom, u.Error)
+	return err
+}
+
+func (s *pgStore) ListInferenceUsage(ctx context.Context, modelName, project string, limit int) ([]*model.InferenceUsage, error) {
+	if limit <= 0 || limit > MaxListLimit {
+		limit = DefaultListLimit
+	}
+	q := `SELECT id, request_id, provider, model, model_version, service_id, api_key_id, project,
+		prompt_tokens, completion_tokens, cached_tokens, input_cost, output_cost, total_cost,
+		latency_ms, ttft_ms, tpot_ms, status, stream, is_canary, fallback_from, error, created_at
+		FROM inference_usage WHERE 1=1`
+	args := []any{}
+	idx := 1
+	if modelName != "" {
+		q += fmt.Sprintf(" AND model=$%d", idx)
+		args = append(args, modelName)
+		idx++
+	}
+	if project != "" {
+		q += fmt.Sprintf(" AND project=$%d", idx)
+		args = append(args, project)
+	}
+	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT %d`, limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.InferenceUsage
+	for rows.Next() {
+		var u model.InferenceUsage
+		if err := rows.Scan(&u.ID, &u.RequestID, &u.Provider, &u.Model, &u.ModelVersion, &u.ServiceID,
+			&u.APIKeyID, &u.Project, &u.PromptTokens, &u.CompletionTokens, &u.CachedTokens,
+			&u.InputCost, &u.OutputCost, &u.TotalCost, &u.LatencyMs, &u.TTFTMs, &u.TPOTMs,
+			&u.Status, &u.Stream, &u.IsCanary, &u.FallbackFrom, &u.Error, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, &u)
+	}
+	return out, rows.Err()
+}
+
+func (s *pgStore) CreateInferenceEvaluation(ctx context.Context, e *model.InferenceEvaluation) error {
+	res := []byte("{}")
+	if len(e.Result) > 0 {
+		res = e.Result
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO inference_evaluation (id, model, status, total_samples, result)
+		VALUES ($1,$2,$3,$4,$5)`,
+		e.ID, e.Model, e.Status, e.TotalSamples, res)
+	return err
+}
+
+func (s *pgStore) UpdateInferenceEvaluation(ctx context.Context, e *model.InferenceEvaluation) error {
+	res := []byte("{}")
+	if len(e.Result) > 0 {
+		res = e.Result
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE inference_evaluation SET status=$2, passed_samples=$3, pass_rate=$4, avg_score=$5,
+			avg_latency_ms=$6, total_cost=$7, result=$8, error=$9, updated_at=now()
+		WHERE id=$1`,
+		e.ID, e.Status, e.PassedSamples, e.PassRate, e.AvgScore, e.AvgLatencyMs, e.TotalCost, res, e.Error)
+	return err
+}
+
+func (s *pgStore) GetInferenceEvaluation(ctx context.Context, id string) (*model.InferenceEvaluation, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, model, status, total_samples, passed_samples, pass_rate, avg_score,
+			avg_latency_ms, total_cost, result, error, created_at, updated_at
+		FROM inference_evaluation WHERE id=$1`, id)
+	var e model.InferenceEvaluation
+	var res []byte
+	err := row.Scan(&e.ID, &e.Model, &e.Status, &e.TotalSamples, &e.PassedSamples, &e.PassRate,
+		&e.AvgScore, &e.AvgLatencyMs, &e.TotalCost, &res, &e.Error, &e.CreatedAt, &e.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	e.Result = json.RawMessage(res)
+	return &e, nil
+}
+
+func (s *pgStore) ListInferenceEvaluations(ctx context.Context, modelName string, limit int) ([]*model.InferenceEvaluation, error) {
+	if limit <= 0 || limit > MaxListLimit {
+		limit = DefaultListLimit
+	}
+	q := `SELECT id, model, status, total_samples, passed_samples, pass_rate, avg_score,
+		avg_latency_ms, total_cost, result, error, created_at, updated_at FROM inference_evaluation`
+	args := []any{}
+	if modelName != "" {
+		q += ` WHERE model=$1`
+		args = append(args, modelName)
+	}
+	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT %d`, limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.InferenceEvaluation
+	for rows.Next() {
+		var e model.InferenceEvaluation
+		var res []byte
+		if err := rows.Scan(&e.ID, &e.Model, &e.Status, &e.TotalSamples, &e.PassedSamples,
+			&e.PassRate, &e.AvgScore, &e.AvgLatencyMs, &e.TotalCost, &res, &e.Error,
+			&e.CreatedAt, &e.UpdatedAt); err != nil {
+			return nil, err
+		}
+		e.Result = json.RawMessage(res)
+		out = append(out, &e)
+	}
+	return out, rows.Err()
+}

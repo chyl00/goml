@@ -96,6 +96,9 @@ func main() {
 	evPublisher := eventbus.New(rdb) // 事件发布器（对标 EventBridge）
 
 	// ---- 鉴权：secret 为空 = dev 模式免鉴权 ----
+	if cfg.Auth.Secret == "" {
+		log.Println("WARNING: auth.secret is empty — running in DEV MODE (no authentication)")
+	}
 	authSvc := auth.New(cfg.Auth.Secret, time.Duration(cfg.Auth.TTLHours)*time.Hour)
 
 	// ---- 依赖容器（go-zero 约定：Config 首字段）----
@@ -172,7 +175,9 @@ func main() {
 	server.Start()
 
 	// ---- 收到信号时 server.Stop() 触发 Start() 返回，主 goroutine 继续向下 ----
-	log.Println("shutting down ...")
+	log.Println("shutting down: draining in-flight requests (10s timeout) ...")
+	// 给在途流式请求最多 10s 完成，避免长流被截断
+	time.Sleep(10 * time.Second)
 	log.Println("bye")
 }
 
@@ -506,8 +511,7 @@ func drivePipeline(ctx context.Context, st store.Store, cfg *config.Config, ml *
 				}
 			}
 			p.DataTaskID = taskID
-			_ = st.AddPipelineStep(ctx, p.ID, p.CurrentStep, "Running", "submitted data prepare task "+taskID)
-			if err := st.UpdatePipeline(ctx, p); err != nil {
+			if err := st.AdvancePipelineStep(ctx, p, p.CurrentStep, "Running", "submitted data prepare task "+taskID); err != nil {
 				log.Printf("pipeline %s: save data task id: %v", p.ID, err)
 			}
 			return
@@ -519,9 +523,9 @@ func drivePipeline(ctx context.Context, st store.Store, cfg *config.Config, ml *
 		}
 		switch t.Phase {
 		case model.PhaseSucceeded:
-			_ = st.AddPipelineStep(ctx, p.ID, p.CurrentStep, "Succeeded", "dataset prepared by task "+p.DataTaskID)
+			step := p.CurrentStep
 			p.CurrentStep = model.PipelineStepTrain
-			if err := st.UpdatePipeline(ctx, p); err != nil {
+			if err := st.AdvancePipelineStep(ctx, p, step, "Succeeded", "dataset prepared by task "+p.DataTaskID); err != nil {
 				log.Printf("pipeline %s: advance to train: %v", p.ID, err)
 			}
 		case model.PhaseFailed, model.PhaseTimedOut, model.PhaseCancelled:
@@ -566,9 +570,8 @@ func drivePipeline(ctx context.Context, st store.Store, cfg *config.Config, ml *
 			}
 			p.TrainJobID = trainID
 			p.MLflowRunID = runID
-			_ = st.AddPipelineStep(ctx, p.ID, p.CurrentStep, "Running",
-				fmt.Sprintf("submitted training job %s (run %s)", trainID, runID))
-			if err := st.UpdatePipeline(ctx, p); err != nil {
+			if err := st.AdvancePipelineStep(ctx, p, p.CurrentStep, "Running",
+				fmt.Sprintf("submitted training job %s (run %s)", trainID, runID)); err != nil {
 				log.Printf("pipeline %s: save train job id: %v", p.ID, err)
 			}
 			return
@@ -580,10 +583,10 @@ func drivePipeline(ctx context.Context, st store.Store, cfg *config.Config, ml *
 		}
 		switch tj.Phase {
 		case model.PhaseSucceeded:
-			_ = st.AddPipelineStep(ctx, p.ID, p.CurrentStep, "Succeeded",
-				"training succeeded, model artifact logged to run "+p.MLflowRunID)
+			step := p.CurrentStep
 			p.CurrentStep = model.PipelineStepEvaluate
-			if err := st.UpdatePipeline(ctx, p); err != nil {
+			if err := st.AdvancePipelineStep(ctx, p, step, "Succeeded",
+				"training succeeded, model artifact logged to run "+p.MLflowRunID); err != nil {
 				log.Printf("pipeline %s: advance to evaluate: %v", p.ID, err)
 			}
 		case model.PhaseFailed, model.PhaseTimedOut, model.PhaseCancelled:
@@ -608,10 +611,10 @@ func drivePipeline(ctx context.Context, st store.Store, cfg *config.Config, ml *
 				fmt.Sprintf("eval gate failed: val_accuracy=%.4f < threshold=%.2f", score, p.MinAccuracy))
 			return
 		}
-		_ = st.AddPipelineStep(ctx, p.ID, p.CurrentStep, "Succeeded",
-			fmt.Sprintf("eval gate passed: val_accuracy=%.4f >= %.2f", score, p.MinAccuracy))
+		step := p.CurrentStep
 		p.CurrentStep = model.PipelineStepRegister
-		if err := st.UpdatePipeline(ctx, p); err != nil {
+		if err := st.AdvancePipelineStep(ctx, p, step, "Succeeded",
+			fmt.Sprintf("eval gate passed: val_accuracy=%.4f >= %.2f", score, p.MinAccuracy)); err != nil {
 			log.Printf("pipeline %s: advance to register: %v", p.ID, err)
 		}
 
@@ -630,8 +633,7 @@ func drivePipeline(ctx context.Context, st store.Store, cfg *config.Config, ml *
 		p.Phase = model.PhaseSucceeded
 		p.Message = fmt.Sprintf("model %s version %s registered (val_accuracy=%.4f)",
 			p.ModelName, mv.Version, p.EvalScore)
-		_ = st.AddPipelineStep(ctx, p.ID, p.CurrentStep, "Succeeded", p.Message)
-		if err := st.UpdatePipeline(ctx, p); err != nil {
+		if err := st.AdvancePipelineStep(ctx, p, p.CurrentStep, "Succeeded", p.Message); err != nil {
 			log.Printf("pipeline %s: finish: %v", p.ID, err)
 		}
 		log.Printf("pipeline %s succeeded: %s", p.ID, p.Message)
@@ -642,9 +644,10 @@ func failPipeline(ctx context.Context, st store.Store, p *model.Pipeline, step, 
 	p.Phase = model.PhaseFailed
 	p.Message = msg
 	if step != "" {
-		_ = st.AddPipelineStep(ctx, p.ID, step, "Failed", msg)
-	}
-	if err := st.UpdatePipeline(ctx, p); err != nil {
+		if err := st.AdvancePipelineStep(ctx, p, step, "Failed", msg); err != nil {
+			log.Printf("pipeline %s: mark failed: %v", p.ID, err)
+		}
+	} else if err := st.UpdatePipeline(ctx, p); err != nil {
 		log.Printf("pipeline %s: mark failed: %v", p.ID, err)
 	}
 	log.Printf("pipeline %s failed at %s: %s", p.ID, step, msg)

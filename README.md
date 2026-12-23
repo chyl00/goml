@@ -100,6 +100,22 @@ PG training_job 状态机 <─────────────────�
 - 逐请求采集 **TTFT、TPOT、端到端延迟、prompt/completion token 吞吐、错误率** 到 Prometheus，
   并异步写入 `inference_request_log`（可通过 `/api/v1/inference/requests` 查询）。
 
+**生产化升级（阶段 C 优化，详见 `docs/stage-c-optimization-plan.md`）**：
+- **多厂商 Provider Registry 与模型目录**（`internal/provider`）：统一接入百炼 DashScope、火山方舟 Ark、OpenAI 兼容、
+  本地 vLLM 与 Mock 上游；密钥仅从环境变量读取（`DASHSCOPE_API_KEY` / `ARK_API_KEY`），`ProviderInfos` 脱敏返回；
+  模型别名可绑定多厂商路由（顺序即 fallback 顺序，`canary` + `weight` 灰度加权），支持 `X-Provider` 强选与
+  `X-Canary: true` 强制命中灰度；上游失败自动重试（仅首字节前）+ 熔断（closed/open/half-open）+ 主备降级，
+  响应头回写 `X-Provider` / `X-Model-Version` / `X-Canary`。
+- **多租户安全与配额**：API Key 表仅存 SHA-256 哈希，支持项目、模型白名单、RPM/TPM/Token 预算与过期时间，
+  缓存 + 吊销即时失效；Redis/无容器环境均可用进程内滑窗配额降级；网关提供 `/healthz`、`/readyz`。
+- **可观测与成本治理**：请求日志/台账记录 provider、模型版本、API Key、项目、Canary、缓存 token 与估算成本；
+  新增 provider/version 维度指标（请求、延迟、token、成本、fallback、熔断状态、缓存命中）；
+  `GET /api/v1/inference/usage` 查询 Token 成本台账，`GET /api/v1/llm/providers|models` 查询厂商与模型目录。
+- **灰度自动门禁与发布闭环**：Canary 窗口错误率/平均延迟超阈值自动回滚（权重归零 + 冷却期 + 审计），支持手动 Reset；
+  `InferenceService` 记录 `modelVersionRef` / `sourceRunId` 并保存上一可用版本快照，提供 `release` / `rollback` 与
+  MLflow Registered Model 版本一键部署（`POST /api/v1/models/:name/versions/:version/deploy`）及血缘查询；
+  `POST /api/v1/inference/evaluations` 通过真实路由执行 Golden Set 评测（质量/延迟/成本 + 门禁判定，结果写评测表与 MLflow）。
+
 **监控大盘**：Grafana `compute-platform.json` 新增 7 个阶段 C 面板（请求 QPS/错误、token 吞吐、TTFT/TPOT P95、
 端到端延迟 P95/P99、网关并发与排队、服务副本数 ready/current、vLLM KV Cache 与引擎队列）。
 
@@ -302,9 +318,23 @@ helm upgrade --install mcp helm/ -n compute --create-namespace
 | DELETE | `/api/v1/inference-services/:id` | admin | 删除推理服务（CRD + Deployment/Service + PG） |
 | POST | `/api/v1/inference-services/:id/scale` | submit | 手动扩缩容 |
 | GET | `/api/v1/inference/stats` | viewer | 网关流量统计（p95 延迟/TTFT/TPOT/并发/队列/token） |
-| GET | `/api/v1/inference/requests` | viewer | 推理请求日志（TTFT/TPOT/token/状态） |
-| POST | `/v1/chat/completions` | API Key | OpenAI 兼容推理入口（按 model 路由、SSE 流式、并发限制） |
-| GET | `/v1/models` | API Key | OpenAI 兼容模型列表（聚合 Running 推理服务） |
+| GET | `/api/v1/inference/requests` | viewer | 推理请求日志（provider/版本/API Key/项目/Canary/TTFT/TPOT/token/成本/状态） |
+| GET | `/api/v1/llm/providers` | viewer | 多厂商 Provider 目录（脱敏 HasKey/Healthy/绑定模型） |
+| GET | `/api/v1/llm/models` | viewer | 模型目录（能力/上下文/本地与云绑定/Canary） |
+| POST | `/api/v1/inference/api-keys` | submit | 创建推理 API Key（仅创建时返回一次明文，存哈希 + 项目/白名单/配额） |
+| GET | `/api/v1/inference/api-keys` | viewer | API Key 列表（不返回哈希/明文） |
+| DELETE | `/api/v1/inference/api-keys/:id` | admin | 吊销 API Key（缓存即时失效） |
+| GET | `/api/v1/inference/usage` | viewer | Token/成本台账（model/project/limit 过滤） |
+| POST | `/api/v1/inference/evaluations` | submit | 提交异步评测任务（Golden Set + 质量/延迟门禁） |
+| GET | `/api/v1/inference/evaluations` | viewer | 评测列表 |
+| GET | `/api/v1/inference/evaluations/:id` | viewer | 评测结果与门禁判定 |
+| GET | `/api/v1/inference-services/:id/lineage` | viewer | 推理服务 ↔ MLflow Run/Registered Model 血缘 |
+| POST | `/api/v1/inference-services/:id/release` | submit | 发布版本/镜像（保存上一可用版本快照 + 审计） |
+| POST | `/api/v1/inference-services/:id/rollback` | submit | 一键回滚上一可用版本（同步 CRD + 网关缓存） |
+| POST | `/api/v1/models/:name/versions/:version/deploy` | submit | 从 MLflow 模型版本一键部署推理服务（写入血缘） |
+| POST | `/v1/chat/completions` | API Key | OpenAI 兼容推理入口（多厂商路由/灰度/重试熔断/SSE/配额/成本） |
+| GET | `/v1/models` | API Key | OpenAI 兼容模型列表（合并本地 Running 服务与云厂商目录） |
+| GET | `/healthz` `/readyz` | — | 存活/就绪探针（免鉴权；就绪检查 DB） |
 | GET | `/metrics` | — | Prometheus 指标（免鉴权） |
 
 <details>
@@ -335,7 +365,8 @@ cmd/server/         入口：装配 + 后台循环（metrics/dispatch/reconcile 
 internal/
   handler/          go-zero handler 层（薄壳：参数绑定 + 路由注册）
   logic/            业务逻辑层（任务/训练/MLflow 代理/模型注册/训练流水线/推理服务）
-  gateway/          阶段 C 推理网关（OpenAI 兼容路由、API Key 鉴权、并发限制、SSE、TTFT/TPOT 采集）
+  gateway/          阶段 C 推理网关（多厂商路由/灰度自动回滚/熔断重试/配额/SSE/用量成本/评测）
+  provider/         阶段 C 多厂商 Provider Registry（百炼/火山/OpenAI 兼容/本地 vLLM/Mock/熔断器）
   store/            PG 数据访问（task / training_job / training_pipeline / inference_service / user 仓储）
   k8s/              client-go：Task/TrainingJob CRD 下发 + 两个 Controller + Job 查询
   mlflow/           MLflow REST API 2.0 客户端（实验/Run/指标历史/模型注册与版本）
@@ -348,7 +379,7 @@ internal/
   errcode/          统一错误码（枚举 + HTTP 映射）
   constants/        集中常量（API 前缀 / Redis key / devToken）
 training/           PyTorch 训练项目：train.py / ml_model.py / prepare_dataset.py / config.example.yaml / Dockerfile
-migrations/         16 个 SQL 迁移（task / cron / template / sensor / audit / cluster / users / training_job / training_pipeline / inference_service + inference_request_log…）
+migrations/         17 个 SQL 迁移（task / cron / template / sensor / audit / cluster / users / training_job / training_pipeline / inference_service / 017 网关治理：API Key/usage/评测）
 deployments/        Dockerfile / docker-compose（MinIO + MLflow + vLLM）/ Task & TrainingJob & InferenceService CRD / mlflow Dockerfile / airflow 示例 DAG / Grafana provisioning
 inference/          阶段 C 推理后端（mock_server.py：OpenAI 兼容 + SSE + vLLM 风格 /metrics，用于 kind 弹性伸缩/滚动更新验证）
 helm/               Helm Chart（PG / Redis / server / HPA / ServiceMonitor）
@@ -380,4 +411,6 @@ mlflow:      # trackingUri（平台访问）/ podTrackingUri（训练 Pod 访问
 minio:       # endpoint / podEndpoint / accessKey / secretKey（datasets/checkpoints/models/mlflow）
 training:    # 默认训练镜像 / namespace / timeoutSeconds / defaultBackoffLimit
 gateway:     # 阶段 C 推理网关：apiKeys / timeoutSeconds / queueTimeoutMs / defaultMaxConcurrency
+             # providers[]（百炼/火山/OpenAI 兼容，apiKeyEnv 读密钥）+ models[]（本地/云绑定/权重/Canary/价格）
+             # circuitBreaker* / maxRetries / routeCacheTtlMs / canaryAutoRollback*（灰度自动门禁）
 ```
