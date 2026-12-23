@@ -8,3 +8,8 @@ scrape_configs:
       - targets: ["server:8080"] # compose 网络内服务名
         labels:
           service: compute # 面板里区分多实例用
+  - job_name: vllm
+    static_configs:
+      - targets: ["vllm:8000"] # 阶段 C：vLLM 原生 Prometheus 指标（KV Cache / 队列 / TTFT / TPOT）
+        labels:
+          service: inference

@@ -53,6 +53,18 @@ type TrainingConfig struct {
 	DefaultBackoffLimit int32  `yaml:"defaultBackoffLimit" json:"defaultBackoffLimit"` // 默认失败重试次数
 }
 
+// GatewayConfig 推理网关配置（阶段 C：统一鉴权 / 并发限制 / 超时）
+type GatewayConfig struct {
+	// APIKeys 推理网关 API Key（逗号分隔，支持 Authorization: Bearer 或 X-API-Key；空 = dev 模式不鉴权）
+	APIKeys string `yaml:"apiKeys" json:"apiKeys"`
+	// TimeoutSeconds 单次推理请求超时（含流式总时长）
+	TimeoutSeconds int `yaml:"timeoutSeconds" json:"timeoutSeconds"`
+	// QueueTimeoutMs 并发满时请求排队等待时间（毫秒），超时返回 429
+	QueueTimeoutMs int `yaml:"queueTimeoutMs" json:"queueTimeoutMs"`
+	// DefaultMaxConcurrency 默认单模型并发上限（服务 spec.maxConcurrency 覆盖）
+	DefaultMaxConcurrency int `yaml:"defaultMaxConcurrency" json:"defaultMaxConcurrency"`
+}
+
 // RedisConfig Redis 连接参数（队列/限流/幂等缓存共享）
 type RedisConfig struct {
 	Addr     string `yaml:"addr" json:"addr"`
@@ -126,6 +138,7 @@ type Config struct {
 	MLflow    MLflowConfig    `yaml:"mlflow" json:"mlflow"`
 	Minio     MinioConfig     `yaml:"minio" json:"minio"`
 	Training  TrainingConfig  `yaml:"training" json:"training"`
+	Gateway   GatewayConfig   `yaml:"gateway" json:"gateway"`
 }
 
 // DSN 拼接 pgx 可用的连接串
@@ -172,6 +185,11 @@ func Load() (*Config, error) {
 	viper.SetDefault("training.namespace", "")
 	viper.SetDefault("training.timeoutSeconds", 3600)
 	viper.SetDefault("training.defaultBackoffLimit", 2)
+	// 阶段 C：推理网关默认配置
+	viper.SetDefault("gateway.apiKeys", "")
+	viper.SetDefault("gateway.timeoutSeconds", 120)
+	viper.SetDefault("gateway.queueTimeoutMs", 2000)
+	viper.SetDefault("gateway.defaultMaxConcurrency", 8)
 
 	// ---- 环境变量绑定 ----
 	viper.BindEnv("database.host", "DB_HOST")
@@ -197,6 +215,9 @@ func Load() (*Config, error) {
 	viper.BindEnv("minio.secretKey", "MINIO_SECRET_KEY")
 	viper.BindEnv("training.image", "TRAIN_IMAGE")
 	viper.BindEnv("training.namespace", "TRAIN_NAMESPACE")
+	viper.BindEnv("gateway.apiKeys", "GATEWAY_API_KEYS")
+	viper.BindEnv("gateway.timeoutSeconds", "GATEWAY_TIMEOUT_SECONDS")
+	viper.BindEnv("gateway.queueTimeoutMs", "GATEWAY_QUEUE_TIMEOUT_MS")
 
 	if path := os.Getenv("CONFIG_PATH"); path != "" {
 		viper.SetConfigFile(path)

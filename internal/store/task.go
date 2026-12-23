@@ -127,6 +127,19 @@ type Store interface {
 	RetryPipeline(ctx context.Context, id string) error
 	AddPipelineStep(ctx context.Context, pipelineID, step, phase, message string) error
 	ListPipelineSteps(ctx context.Context, pipelineID string) ([]*model.PipelineStep, error)
+	// ---- 阶段 C：推理服务（InferenceService CRD + 网关）----
+	CreateInferenceService(ctx context.Context, svc *model.InferenceService) error
+	GetInferenceService(ctx context.Context, id string) (*model.InferenceService, error)
+	GetInferenceServiceByModel(ctx context.Context, modelName string) (*model.InferenceService, error)
+	ListInferenceServices(ctx context.Context, phase string, limit, offset int) ([]*model.InferenceService, error)
+	ListActiveInferenceServices(ctx context.Context) ([]*model.InferenceService, error)
+	ListPendingInferenceServices(ctx context.Context, limit int) ([]*model.InferenceService, error)
+	UpdateInferenceServiceSpec(ctx context.Context, svc *model.InferenceService) error
+	SetInferenceServiceCRD(ctx context.Context, id, crdName string) error
+	UpdateInferenceServiceStatus(ctx context.Context, id, phase, endpoint string, ready, current int32, message string) error
+	DeleteInferenceService(ctx context.Context, id string) error
+	LogInferenceRequest(ctx context.Context, l *model.InferenceRequestLog) error
+	ListInferenceRequestLogs(ctx context.Context, modelName string, limit int) ([]*model.InferenceRequestLog, error)
 }
 
 // pgStore 是 Store 的 PG 实现

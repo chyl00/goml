@@ -76,6 +76,37 @@ PG training_job 状态机 <─────────────────�
 
 ---
 
+### 阶段 C：Mini Inference Platform（LLM 推理平台）
+
+**vLLM 真实推理服务**：`deployments/docker-compose.yml` 提供 `vllm` 服务（`profiles: ["llm"]`，
+`gpus: all`，固定 IP `172.19.0.102:8000`），默认以 `Qwen/Qwen2.5-0.5B-Instruct` 起 OpenAI 兼容 API
+（`--served-model-name qwen2.5-0.5b`、`--dtype float16`、`--enable-prefix-caching`、`--max-model-len 2048`；
+6GB 显存可跑，可替换为 7B AWQ 或双卡 TP=2 的 14B 模型）。vLLM 原生 `/metrics` 暴露
+`vllm:gpu_cache_usage_perc`、`vllm:num_requests_running/waiting` 等指标，由 Prometheus 直接抓取。
+
+**InferenceService CRD + Controller**（`serving.compute.io/v1alpha1`，`deployments/inferenceservice-crd.yaml`）：
+- `backend=k8s`：Controller 渲染 **Deployment**（readiness/liveness 探针、RollingUpdate maxUnavailable=0/maxSurge=1、
+  模板 hash 驱动滚动更新）+ **Service**（NodePort 便于宿主机网关访问 / ClusterIP 集群内访问），
+  模型版本/镜像/参数变更触发滚动更新，Pod 故障由 Deployment 自动恢复。
+- `backend=external`：纳管宿主机 GPU 上的真实 vLLM 端点，健康探测并同步状态（平台无需 GPU 节点即可声明式路由）。
+- **自定义弹性伸缩**（`spec.autoscaling`）：Controller 结合网关侧 p95 延迟、入口并发、空闲时间，以及推理引擎
+  `/metrics` 的 `vllm:gpu_cache_usage_perc`（KV Cache / 显存信号）在 `minReplicas..maxReplicas` 区间扩缩容并带冷却期，
+  日志与 CRD status 记录 `lastScaleReason`。
+
+**OpenAI 兼容推理网关**（`internal/gateway`，挂载在平台服务 `/v1/chat/completions`、`/v1/models`）：
+- 统一 API Key 鉴权（`Authorization: Bearer sk-...` 或 `X-API-Key`，配置 `gateway.apiKeys`）；
+- 按请求 `model` 字段路由到对应 InferenceService，多模型统一 API；
+- 单模型并发上限与有界排队（超时返回 429，队列深度指标）；SSE 流式透传与客户端断开取消；
+- 逐请求采集 **TTFT、TPOT、端到端延迟、prompt/completion token 吞吐、错误率** 到 Prometheus，
+  并异步写入 `inference_request_log`（可通过 `/api/v1/inference/requests` 查询）。
+
+**监控大盘**：Grafana `compute-platform.json` 新增 7 个阶段 C 面板（请求 QPS/错误、token 吞吐、TTFT/TPOT P95、
+端到端延迟 P95/P99、网关并发与排队、服务副本数 ready/current、vLLM KV Cache 与引擎队列）。
+
+> 本地说明：本机 WSL 中宿主机无法直连 Docker 网桥 IP（compose 静态 IP / kind NodePort），因此真实 vLLM 部署在
+> compose 网络内由平台容器/网关通过 `172.19.0.102:8000` 访问；kind 内推理服务由接入 `kind` + `deployments_default`
+> 双网络的平台服务容器（Controller 与网关同进程）访问 NodePort。生产集群中直接用集群内 Service DNS 即可。
+
 ## 🧰 技术栈
 
 | 层 | 选型 |
@@ -171,6 +202,48 @@ curl http://localhost:8080/api/v1/pipelines/pipe-001
 
 </details>
 
+### 阶段 C 推理平台（vLLM + 网关 + InferenceService + 监控）
+
+```bash
+# 1) 启动真实 vLLM（GPU 宿主机 / WSL，首次会从 hf-mirror 下载 Qwen2.5-0.5B-Instruct）
+docker compose -f deployments/docker-compose.yml --profile llm up -d vllm
+# 等待健康检查通过；可直接验证 OpenAI 兼容 API 与流式输出
+curl -s http://localhost:8001/v1/models
+curl -N http://localhost:8001/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"qwen2.5-0.5b","stream":true,"messages":[{"role":"user","content":"你好"}]}'
+
+# 2) 声明式纳管外部 vLLM（平台服务需带 kubeconfig 以运行 Inference Controller；
+#    本地 WSL 可让平台服务容器同时接入 kind 与 deployments_default 双网络）
+curl -X POST http://localhost:8080/api/v1/inference-services -H 'Content-Type: application/json' -d '{
+  "id":"qwen-vllm","modelName":"qwen2.5-0.5b","engine":"vllm","backend":"external",
+  "endpoint":"http://172.19.0.102:8000","healthPath":"/health","maxConcurrency":4,"submitter":"alice"
+}'
+
+# 3) 提交 kind 内自定义弹性伸缩推理服务（mock OpenAI 兼容后端，验证滚动更新/扩缩容）
+docker build -q -t mini-mock-llm:latest -f inference/Dockerfile.mock inference/
+kind load docker-image mini-mock-llm:latest --name mini-compute
+curl -X POST http://localhost:8080/api/v1/inference-services -H 'Content-Type: application/json' -d '{
+  "id":"mock-llm","modelName":"mock-qwen","engine":"mock","backend":"k8s","image":"mini-mock-llm:latest",
+  "replicas":1,"minReplicas":1,"maxReplicas":3,"serviceType":"NodePort","nodePort":30081,"maxConcurrency":4,
+  "env":{"TOKEN_DELAY_MS":"50","MAX_TOKENS":"8","MODEL_VERSION":"v1"},
+  "autoscaling":{"enabled":true,"targetLatencyMs":80,"targetGpuCacheUsage":0.8,"scaleUpCooldownSeconds":4,"scaleDownAfterSeconds":12}
+}'
+
+# 4) 通过统一网关调用（API Key 鉴权 + 模型路由 + SSE 流式；TTFT/TPOT 自动入指标与请求日志）
+curl -s -H 'Authorization: Bearer sk-mini-inference-dev' http://localhost:8080/v1/models
+curl -N http://localhost:8080/v1/chat/completions \
+  -H 'Authorization: Bearer sk-mini-inference-dev' -H 'Content-Type: application/json' \
+  -d '{"model":"mock-qwen","stream":true,"messages":[{"role":"user","content":"hi"}]}'
+curl -s http://localhost:8080/api/v1/inference/stats
+curl -s 'http://localhost:8080/api/v1/inference/requests?model=mock-qwen&limit=5'
+
+# 5) 滚动更新（PUT 改版本触发 Deployment RollingUpdate）与手动扩缩容
+curl -X PUT http://localhost:8080/api/v1/inference-services/mock-llm -H 'Content-Type: application/json' \
+  -d '{"modelVersion":"v2","env":{"MODEL_VERSION":"v2","TOKEN_DELAY_MS":"50","MAX_TOKENS":"8"}}'
+curl -X POST http://localhost:8080/api/v1/inference-services/mock-llm/scale -H 'Content-Type: application/json' \
+  -d '{"replicas":2}'
+```
+
 ### 本地开发
 
 ```bash
@@ -222,6 +295,16 @@ helm upgrade --install mcp helm/ -n compute --create-namespace
 | GET | `/api/v1/pipelines` | viewer | 流水线列表（limit / offset） |
 | GET | `/api/v1/pipelines/:id` | viewer | 流水线详情 + 步骤时间线（steps） |
 | POST | `/api/v1/pipelines/:id/retry` | submit | 重试失败流水线（整体重跑并递增 attempt） |
+| POST | `/api/v1/inference-services` | submit | 幂等提交推理服务（InferenceService CRD） |
+| GET | `/api/v1/inference-services` | viewer | 推理服务列表（phase / limit / offset） |
+| GET | `/api/v1/inference-services/:id` | viewer | 推理服务详情（phase/endpoint/副本/节点） |
+| PUT | `/api/v1/inference-services/:id` | submit | 更新部署配置/模型版本（触发滚动更新） |
+| DELETE | `/api/v1/inference-services/:id` | admin | 删除推理服务（CRD + Deployment/Service + PG） |
+| POST | `/api/v1/inference-services/:id/scale` | submit | 手动扩缩容 |
+| GET | `/api/v1/inference/stats` | viewer | 网关流量统计（p95 延迟/TTFT/TPOT/并发/队列/token） |
+| GET | `/api/v1/inference/requests` | viewer | 推理请求日志（TTFT/TPOT/token/状态） |
+| POST | `/v1/chat/completions` | API Key | OpenAI 兼容推理入口（按 model 路由、SSE 流式、并发限制） |
+| GET | `/v1/models` | API Key | OpenAI 兼容模型列表（聚合 Running 推理服务） |
 | GET | `/metrics` | — | Prometheus 指标（免鉴权） |
 
 <details>
@@ -251,8 +334,9 @@ curl -X POST http://localhost:8080/api/v1/tasks \
 cmd/server/         入口：装配 + 后台循环（metrics/dispatch/reconcile + 阶段 B 训练 dispatch/reconcile）
 internal/
   handler/          go-zero handler 层（薄壳：参数绑定 + 路由注册）
-  logic/            业务逻辑层（任务/训练/MLflow 代理/模型注册/训练流水线）
-  store/            PG 数据访问（task / training_job / training_pipeline / user 仓储）
+  logic/            业务逻辑层（任务/训练/MLflow 代理/模型注册/训练流水线/推理服务）
+  gateway/          阶段 C 推理网关（OpenAI 兼容路由、API Key 鉴权、并发限制、SSE、TTFT/TPOT 采集）
+  store/            PG 数据访问（task / training_job / training_pipeline / inference_service / user 仓储）
   k8s/              client-go：Task/TrainingJob CRD 下发 + 两个 Controller + Job 查询
   mlflow/           MLflow REST API 2.0 客户端（实验/Run/指标历史/模型注册与版本）
   queue/            Redis 队列（BRPOP）
@@ -264,8 +348,9 @@ internal/
   errcode/          统一错误码（枚举 + HTTP 映射）
   constants/        集中常量（API 前缀 / Redis key / devToken）
 training/           PyTorch 训练项目：train.py / ml_model.py / prepare_dataset.py / config.example.yaml / Dockerfile
-migrations/         15 个 SQL 迁移（task / task_event / cron / template / sensor / audit / cluster / users / training_job / training_pipeline…）
-deployments/        Dockerfile / docker-compose（MinIO + MLflow）/ Task & TrainingJob CRD / mlflow Dockerfile / airflow 示例 DAG / Grafana provisioning
+migrations/         16 个 SQL 迁移（task / cron / template / sensor / audit / cluster / users / training_job / training_pipeline / inference_service + inference_request_log…）
+deployments/        Dockerfile / docker-compose（MinIO + MLflow + vLLM）/ Task & TrainingJob & InferenceService CRD / mlflow Dockerfile / airflow 示例 DAG / Grafana provisioning
+inference/          阶段 C 推理后端（mock_server.py：OpenAI 兼容 + SSE + vLLM 风格 /metrics，用于 kind 弹性伸缩/滚动更新验证）
 helm/               Helm Chart（PG / Redis / server / HPA / ServiceMonitor）
 tests/              集成测试（REST API + PG 状态机 + 训练任务/MLflow 降级）
 docs/               接入文档 / 故障排查手册 / 基准报告 / 架构图
@@ -294,4 +379,5 @@ scheduler:   # tickInterval / terminalTTLHours / elasticScaling
 mlflow:      # trackingUri（平台访问）/ podTrackingUri（训练 Pod 访问，默认 compose 静态 IP）
 minio:       # endpoint / podEndpoint / accessKey / secretKey（datasets/checkpoints/models/mlflow）
 training:    # 默认训练镜像 / namespace / timeoutSeconds / defaultBackoffLimit
+gateway:     # 阶段 C 推理网关：apiKeys / timeoutSeconds / queueTimeoutMs / defaultMaxConcurrency
 ```

@@ -1,0 +1,160 @@
+# InferenceService CRD 定义（serving.compute.io/v1alpha1）
+# 阶段 C：LLM 推理服务声明式 API
+# Controller 负责：backend=k8s 时翻译为 Deployment（滚动更新/健康检查/副本）+ NodePort/ClusterIP Service + 自定义弹性伸缩；
+# backend=external 时探测外部端点健康状态（如宿主机 GPU 上的 vLLM 服务）
+# 部署：kubectl apply -f deployments/inferenceservice-crd.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: inferenceservices.serving.compute.io
+spec:
+  group: serving.compute.io
+  names:
+    kind: InferenceService
+    listKind: InferenceServiceList
+    plural: inferenceservices
+    shortNames:
+      - isvc
+    singular: inferenceservice
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Model
+          type: string
+          jsonPath: .spec.modelName
+        - name: Version
+          type: string
+          jsonPath: .spec.modelVersion
+        - name: Backend
+          type: string
+          jsonPath: .spec.backend
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: Ready
+          type: integer
+          jsonPath: .status.readyReplicas
+        - name: Endpoint
+          type: string
+          jsonPath: .status.endpoint
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                - modelName
+              properties:
+                modelName:
+                  type: string
+                modelVersion:
+                  type: string
+                engine:
+                  type: string
+                backend:
+                  type: string
+                image:
+                  type: string
+                command:
+                  type: array
+                  items:
+                    type: string
+                args:
+                  type: array
+                  items:
+                    type: string
+                port:
+                  type: integer
+                  format: int32
+                replicas:
+                  type: integer
+                  format: int32
+                minReplicas:
+                  type: integer
+                  format: int32
+                maxReplicas:
+                  type: integer
+                  format: int32
+                gpuPerReplica:
+                  type: integer
+                  format: int32
+                resources:
+                  type: object
+                  additionalProperties:
+                    type: string
+                env:
+                  type: object
+                  additionalProperties:
+                    type: string
+                endpoint:
+                  type: string
+                serviceType:
+                  type: string
+                nodePort:
+                  type: integer
+                  format: int32
+                healthPath:
+                  type: string
+                maxConcurrency:
+                  type: integer
+                  format: int32
+                autoscaling:
+                  type: object
+                  properties:
+                    enabled:
+                      type: boolean
+                    targetLatencyMs:
+                      type: integer
+                      format: int32
+                    targetConcurrency:
+                      type: integer
+                      format: int32
+                    targetGpuCacheUsage:
+                      type: number
+                    scaleUpCooldownSeconds:
+                      type: integer
+                      format: int32
+                    scaleDownAfterSeconds:
+                      type: integer
+                      format: int32
+            status:
+              type: object
+              properties:
+                phase:
+                  type: string
+                endpoint:
+                  type: string
+                readyReplicas:
+                  type: integer
+                  format: int32
+                currentReplicas:
+                  type: integer
+                  format: int32
+                message:
+                  type: string
+                observedGeneration:
+                  type: integer
+                  format: int64
+                lastScaleReason:
+                  type: string
+                conditions:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      type:
+                        type: string
+                      status:
+                        type: string
+                      reason:
+                        type: string
+                      message:
+                        type: string
+                      lastTransitionTime:
+                        type: string

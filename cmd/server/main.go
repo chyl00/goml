@@ -15,8 +15,10 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"net/http"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,6 +30,7 @@ import (
 	"base/internal/cache"
 	"base/internal/config"
 	"base/internal/eventbus" // 事件发布器（对标 EventBridge）
+	"base/internal/gateway"  // 阶段 C：推理网关
 	"base/internal/handler"  // go-zero 约定：路由注册在 handler 包内
 	"base/internal/k8s"
 	"base/internal/limiter"
@@ -110,6 +113,10 @@ func main() {
 
 	svcCtx := svc.NewServiceContext(*cfg, st, userStore, k8sClient, taskQueue, doneCache, evPublisher, mlflowClient)
 
+	// ---- 阶段 C：推理网关（OpenAI 兼容入口：鉴权/路由/并发限制/流式转发/TTFT 采集）----
+	gw := gateway.New(cfg.Gateway, st)
+	svcCtx.Gateway = gw
+
 	// ---- go-zero REST Server（Config 内嵌 RestConf，直接用）----
 	server := rest.MustNewServer(cfg.RestConf)
 	defer server.Stop()
@@ -130,6 +137,25 @@ func main() {
 		go runTrainingReconcileLoop(ctx, st, k8sClient, mlflowClient, trainNS)
 		// 阶段 B4：训练流水线编排循环（数据准备 → 训练 → 评估 → 注册）
 		go runPipelineLoop(ctx, st, cfg, mlflowClient, taskQueue)
+		// ---- 阶段 C：Inference Controller + 自定义弹性伸缩 + 推理服务调度/对账循环 ----
+		statsAdapter := func(modelName string) (k8s.ModelTrafficStats, bool) {
+			snap, ok := gw.Traffic(modelName)
+			if !ok {
+				return k8s.ModelTrafficStats{}, false
+			}
+			return k8s.ModelTrafficStats{
+				Inflight:      snap.Inflight,
+				P95LatencyMs:  snap.P95LatencyMs,
+				LastRequestAt: snap.LastRequestAt,
+				Requests:      snap.Requests,
+			}, true
+		}
+		go k8s.RunInferenceController(ctx, k8sClient, cfg.K8s.Namespace, statsAdapter)
+		go runInferenceDispatchLoop(ctx, st, k8sClient, cfg)
+		go runInferenceReconcileLoop(ctx, st, k8sClient, cfg)
+	} else {
+		// 无集群模式（如纯 docker compose 部署）：外部推理服务（backend=external）由进程内健康探测对账
+		go runInferenceExternalLoop(ctx, st)
 	}
 
 	// ---- 三个后台循环（与旧 main.go 完全一致，HTTP 框架切换不影响业务循环）----
@@ -794,4 +820,152 @@ func mapJobPhase(j k8s.JobStatus) (model.Phase, string) {
 		return model.PhaseRunning, "job active"
 	}
 	return "", ""
+}
+
+// ---- 阶段 C：InferenceService 调度/对账循环 ----
+
+// runInferenceDispatchLoop 每 2s 扫描未下发 CRD 的推理服务 → 创建 InferenceService CRD
+func runInferenceDispatchLoop(ctx context.Context, st store.Store, kc *k8s.Client, cfg *config.Config) {
+	log.Println("inference dispatch loop started")
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("inference dispatch loop stopped")
+			return
+		case <-ticker.C:
+			svcs, err := st.ListPendingInferenceServices(ctx, 20)
+			if err != nil {
+				log.Printf("inference dispatch: list pending: %v", err)
+				continue
+			}
+			for _, svc := range svcs {
+				crdName, err := kc.SubmitInferenceServiceCRD(ctx, cfg.K8s.Namespace, svc.ID, inferenceCRDSpec(svc))
+				if err != nil {
+					log.Printf("inference dispatch %s: submit crd: %v", svc.ID, err)
+					continue
+				}
+				if err := st.SetInferenceServiceCRD(ctx, svc.ID, crdName); err != nil {
+					log.Printf("inference dispatch %s: set crd name: %v", svc.ID, err)
+					continue
+				}
+				log.Printf("inference dispatch %s: crd %s created", svc.ID, crdName)
+			}
+		}
+	}
+}
+
+func inferenceCRDSpec(s *model.InferenceService) *k8s.InferenceServiceSpec {
+	return &k8s.InferenceServiceSpec{
+		ModelName: s.ModelName, ModelVersion: s.ModelVersion, Engine: s.Engine, Backend: s.Backend,
+		Image: s.Image, Command: s.Command, Args: s.Args, Port: s.Port,
+		Replicas: s.Replicas, MinReplicas: s.MinReplicas, MaxReplicas: s.MaxReplicas,
+		GPUPerReplica: s.GPUPerReplica, Resources: s.Resources, Env: s.Env,
+		Endpoint: s.Endpoint, ServiceType: s.ServiceType, NodePort: s.NodePort,
+		HealthPath: s.HealthPath, MaxConcurrency: int32(s.MaxConcurrency),
+		Autoscaling: k8s.InferenceAutoscalingSpec{
+			Enabled:                s.Autoscaling.Enabled,
+			TargetLatencyMs:        int32(s.Autoscaling.TargetLatencyMs),
+			TargetConcurrency:      int32(s.Autoscaling.TargetConcurrency),
+			TargetGPUCacheUsage:    s.Autoscaling.TargetGPUCacheUsage,
+			ScaleUpCooldownSeconds: int32(s.Autoscaling.ScaleUpCooldownSeconds),
+			ScaleDownAfterSeconds:  int32(s.Autoscaling.ScaleDownAfterSeconds),
+		},
+	}
+}
+
+// runInferenceExternalLoop 无 K8s 集群模式：探测 external 推理服务健康状态并同步 PG。
+// 用于纯 Docker Compose 场景（真实 vLLM 跑在宿主机 GPU 容器，平台无需 kind 集群即可纳管路由）。
+func runInferenceExternalLoop(ctx context.Context, st store.Store) {
+	log.Println("inference external reconcile loop started (no k8s mode)")
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	client := &http.Client{Timeout: 2 * time.Second}
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("inference external reconcile loop stopped")
+			return
+		case <-ticker.C:
+			svcs, err := st.ListInferenceServices(ctx, "", 200, 0)
+			if err != nil {
+				log.Printf("inference external reconcile: list: %v", err)
+				continue
+			}
+			for _, svc := range svcs {
+				if svc.Backend != "external" {
+					continue
+				}
+				endpoint := strings.TrimRight(svc.Endpoint, "/")
+				phase, msg := model.InferencePhaseDegraded, "endpoint is empty"
+				ready, current := int32(0), int32(0)
+				if endpoint != "" {
+					path := svc.HealthPath
+					if path == "" {
+						path = "/health"
+					}
+					req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+path, nil)
+					if reqErr == nil {
+						resp, doErr := client.Do(req)
+						if doErr == nil {
+							resp.Body.Close()
+							if resp.StatusCode < 400 {
+								phase = model.InferencePhaseRunning
+								msg = fmt.Sprintf("external endpoint healthy (version=%s, engine=%s)", svc.ModelVersion, svc.Engine)
+								ready, current = 1, 1
+							} else {
+								msg = fmt.Sprintf("health check status %d", resp.StatusCode)
+							}
+						} else {
+							msg = "health check failed: " + doErr.Error()
+						}
+					}
+				}
+				if phase != svc.Phase || ready != svc.ReadyReplicas || current != svc.CurrentReplicas || msg != svc.Message {
+					if err := st.UpdateInferenceServiceStatus(ctx, svc.ID, phase, endpoint, ready, current, msg); err != nil {
+						log.Printf("inference external reconcile %s: %v", svc.ID, err)
+					}
+				}
+			}
+		}
+	}
+}
+
+// runInferenceReconcileLoop 每 2s 把 InferenceService CRD status 同步回 PG，并刷新副本指标
+func runInferenceReconcileLoop(ctx context.Context, st store.Store, kc *k8s.Client, cfg *config.Config) {
+	log.Println("inference reconcile loop started")
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("inference reconcile loop stopped")
+			return
+		case <-ticker.C:
+			crds, err := kc.ListInferenceServiceCRDs(ctx, cfg.K8s.Namespace)
+			if err != nil {
+				log.Printf("inference reconcile: list crds: %v", err)
+				continue
+			}
+			for i := range crds {
+				isvc := &crds[i]
+				id := k8s.InferenceIDOf(isvc)
+				if id == "" {
+					continue
+				}
+				phase := isvc.Status.Phase
+				if phase == "" {
+					phase = model.InferencePhasePending
+				}
+				if err := st.UpdateInferenceServiceStatus(ctx, id, phase, isvc.Status.Endpoint,
+					isvc.Status.ReadyReplicas, isvc.Status.CurrentReplicas, isvc.Status.Message); err != nil {
+					log.Printf("inference reconcile %s: %v", id, err)
+					continue
+				}
+				metrics.SetInferenceServiceReplicas(id, "ready", int(isvc.Status.ReadyReplicas))
+				metrics.SetInferenceServiceReplicas(id, "current", int(isvc.Status.CurrentReplicas))
+			}
+		}
+	}
 }

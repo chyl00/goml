@@ -103,6 +103,75 @@ var trainingJobsByPhase = prometheus.NewGaugeVec(
 	[]string{"phase"},
 )
 
+// ---- 阶段 C：推理网关指标（TTFT / TPOT / 吞吐 / 并发 / 队列）----
+
+var inferenceRequestsTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "inference_requests_total",
+		Help: "Total inference gateway requests by model and HTTP status.",
+	},
+	[]string{"model", "status"},
+)
+
+var inferenceRequestDuration = prometheus.NewHistogramVec(
+	prometheus.HistogramOpts{
+		Name:    "inference_request_duration_seconds",
+		Help:    "End-to-end inference request latency in seconds.",
+		Buckets: []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120},
+	},
+	[]string{"model"},
+)
+
+var inferenceTTFT = prometheus.NewHistogramVec(
+	prometheus.HistogramOpts{
+		Name:    "inference_ttft_seconds",
+		Help:    "Time to first token (TTFT) in seconds for streaming inference.",
+		Buckets: []float64{0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30},
+	},
+	[]string{"model"},
+)
+
+var inferenceTPOT = prometheus.NewHistogramVec(
+	prometheus.HistogramOpts{
+		Name:    "inference_tpot_seconds",
+		Help:    "Time per output token (TPOT) in seconds for streaming inference.",
+		Buckets: []float64{0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1},
+	},
+	[]string{"model"},
+)
+
+var inferenceTokensTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "inference_tokens_total",
+		Help: "Total prompt/completion tokens processed by the gateway.",
+	},
+	[]string{"model", "type"},
+)
+
+var inferenceInflight = prometheus.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Name: "inference_inflight_requests",
+		Help: "In-flight inference requests per model.",
+	},
+	[]string{"model"},
+)
+
+var inferenceQueueDepth = prometheus.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Name: "inference_queue_depth",
+		Help: "Inference requests waiting for a concurrency slot per model.",
+	},
+	[]string{"model"},
+)
+
+var inferenceServiceReplicas = prometheus.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Name: "inference_service_replicas",
+		Help: "Inference service replicas by service and type (ready/desired).",
+	},
+	[]string{"service", "type"},
+)
+
 // register 一次性注册全部指标（包 init 时调用，重复注册会 panic，幂等靠 init 保证）
 func init() {
 	prometheus.MustRegister(
@@ -116,6 +185,14 @@ func init() {
 		reconcileErrorsTotal,
 		concurrencyInUse,
 		trainingJobsByPhase,
+		inferenceRequestsTotal,
+		inferenceRequestDuration,
+		inferenceTTFT,
+		inferenceTPOT,
+		inferenceTokensTotal,
+		inferenceInflight,
+		inferenceQueueDepth,
+		inferenceServiceReplicas,
 	)
 }
 
@@ -147,6 +224,41 @@ func SetTrainingJobsByPhase(phase string, n int) {
 
 // SetQueueDepth 刷新队列深度（worker 周期采样 Redis 调用）
 func SetQueueDepth(n int) { queueDepth.Set(float64(n)) }
+
+// ObserveInferenceRequest 记录一次推理网关请求（延迟 / TTFT / TPOT / token / 状态码）
+func ObserveInferenceRequest(model string, status int, latencySec, ttftSec, tpotSec float64, promptTokens, completionTokens int, stream bool) {
+	inferenceRequestsTotal.WithLabelValues(model, strconv.Itoa(status)).Inc()
+	inferenceRequestDuration.WithLabelValues(model).Observe(latencySec)
+	if completionTokens > 0 {
+		inferenceTokensTotal.WithLabelValues(model, "completion").Add(float64(completionTokens))
+	}
+	if promptTokens > 0 {
+		inferenceTokensTotal.WithLabelValues(model, "prompt").Add(float64(promptTokens))
+	}
+	if stream {
+		if ttftSec > 0 {
+			inferenceTTFT.WithLabelValues(model).Observe(ttftSec)
+		}
+		if tpotSec > 0 {
+			inferenceTPOT.WithLabelValues(model).Observe(tpotSec)
+		}
+	}
+}
+
+// SetInferenceInflight 刷新模型当前在途请求数
+func SetInferenceInflight(model string, n int) {
+	inferenceInflight.WithLabelValues(model).Set(float64(n))
+}
+
+// SetInferenceQueueDepth 刷新模型当前排队请求数
+func SetInferenceQueueDepth(model string, n int) {
+	inferenceQueueDepth.WithLabelValues(model).Set(float64(n))
+}
+
+// SetInferenceServiceReplicas 刷新推理服务副本数
+func SetInferenceServiceReplicas(service, typ string, n int) {
+	inferenceServiceReplicas.WithLabelValues(service, typ).Set(float64(n))
+}
 
 // IncReconcile 成功对账一次（对账循环终态回写调用）
 func IncReconcile() { reconcileTotal.Inc() }

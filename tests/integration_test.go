@@ -21,6 +21,7 @@ import (
 	"github.com/zeromicro/go-zero/rest/pathvar"
 
 	"base/internal/config"
+	"base/internal/gateway"
 	"base/internal/handler"
 	"base/internal/store"
 	"base/internal/svc"
@@ -102,6 +103,33 @@ func TestMain(m *testing.M) {
 			step TEXT NOT NULL, phase TEXT NOT NULL, message TEXT NOT NULL DEFAULT '',
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		);
+		CREATE TABLE IF NOT EXISTS inference_service (
+			id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', model_name TEXT NOT NULL,
+			model_version TEXT NOT NULL DEFAULT 'v1', engine TEXT NOT NULL DEFAULT 'vllm',
+			backend TEXT NOT NULL DEFAULT 'k8s', image TEXT NOT NULL DEFAULT '',
+			command JSONB NOT NULL DEFAULT '[]'::jsonb, args JSONB NOT NULL DEFAULT '[]'::jsonb,
+			port INT NOT NULL DEFAULT 8000, replicas INT NOT NULL DEFAULT 1,
+			min_replicas INT NOT NULL DEFAULT 1, max_replicas INT NOT NULL DEFAULT 1,
+			gpu_per_replica INT NOT NULL DEFAULT 0, resources JSONB NOT NULL DEFAULT '{}'::jsonb,
+			env JSONB NOT NULL DEFAULT '{}'::jsonb, endpoint TEXT NOT NULL DEFAULT '',
+			service_type TEXT NOT NULL DEFAULT 'NodePort', node_port INT NOT NULL DEFAULT 0,
+			health_path TEXT NOT NULL DEFAULT '/health', max_concurrency INT NOT NULL DEFAULT 8,
+			autoscaling JSONB NOT NULL DEFAULT '{}'::jsonb, crd_name TEXT,
+			phase TEXT NOT NULL DEFAULT 'Pending', ready_replicas INT NOT NULL DEFAULT 0,
+			current_replicas INT NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '',
+			submitter TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_inference_service_model_name_test ON inference_service (model_name);
+		CREATE TABLE IF NOT EXISTS inference_request_log (
+			id BIGSERIAL PRIMARY KEY, request_id TEXT NOT NULL, model TEXT NOT NULL,
+			service_id TEXT NOT NULL DEFAULT '', status INT NOT NULL DEFAULT 0,
+			stream BOOLEAN NOT NULL DEFAULT FALSE, prompt_tokens INT NOT NULL DEFAULT 0,
+			completion_tokens INT NOT NULL DEFAULT 0, ttft_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+			tpot_ms DOUBLE PRECISION NOT NULL DEFAULT 0, latency_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+			client_ip TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
 	`); err != nil {
 		fmt.Println("skip integration tests:", err)
 		os.Exit(0)
@@ -127,7 +155,9 @@ func setupServer(t *testing.T) (*httptest.Server, *sql.DB) {
 	t.Cleanup(func() { db.Close() })
 
 	st := store.New(db)
-	svcCtx := svc.NewServiceContext(config.Config{}, st, nil, nil, nil, nil, nil, nil) // nil userStore/k8s/queue/cache/events/mlflow
+	cfg := config.Config{Gateway: config.GatewayConfig{APIKeys: "sk-test", TimeoutSeconds: 10, QueueTimeoutMs: 100}}
+	svcCtx := svc.NewServiceContext(cfg, st, nil, nil, nil, nil, nil, nil) // nil userStore/k8s/queue/cache/events/mlflow
+	svcCtx.Gateway = gateway.New(cfg.Gateway, st)
 
 	mux := http.NewServeMux()
 	// Go 1.22+ 语法：{id} 通配段。go-zero 的 httpx.Parse 从 pathvar.Vars 取路径参数，
@@ -152,6 +182,17 @@ func setupServer(t *testing.T) (*httptest.Server, *sql.DB) {
 	mux.HandleFunc("GET /api/v1/pipelines", handler.PipelineListHandler(svcCtx))
 	mux.HandleFunc("GET /api/v1/pipelines/{id}", withID(handler.PipelineGetHandler(svcCtx)))
 	mux.HandleFunc("POST /api/v1/pipelines/{id}/retry", withID(handler.PipelineRetryHandler(svcCtx)))
+	// 阶段 C：推理服务 + 推理网关
+	mux.HandleFunc("POST /api/v1/inference-services", handler.InferenceSubmitHandler(svcCtx))
+	mux.HandleFunc("GET /api/v1/inference-services", handler.InferenceListHandler(svcCtx))
+	mux.HandleFunc("GET /api/v1/inference-services/{id}", withID(handler.InferenceGetHandler(svcCtx)))
+	mux.HandleFunc("PUT /api/v1/inference-services/{id}", withID(handler.InferenceUpdateHandler(svcCtx)))
+	mux.HandleFunc("DELETE /api/v1/inference-services/{id}", withID(handler.InferenceDeleteHandler(svcCtx)))
+	mux.HandleFunc("POST /api/v1/inference-services/{id}/scale", withID(handler.InferenceScaleHandler(svcCtx)))
+	mux.HandleFunc("GET /api/v1/inference/stats", handler.InferenceStatsHandler(svcCtx))
+	mux.HandleFunc("GET /api/v1/inference/requests", handler.InferenceRequestsHandler(svcCtx))
+	mux.HandleFunc("POST /v1/chat/completions", svcCtx.Gateway.ChatCompletionsHandler())
+	mux.HandleFunc("GET /v1/models", svcCtx.Gateway.ModelsHandler())
 
 	srv := httptest.NewServer(mux)
 	t.Cleanup(func() { srv.Close() })

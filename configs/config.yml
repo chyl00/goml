@@ -66,3 +66,10 @@ training:
   namespace: "" # 空 = 复用 k8s.namespace
   timeoutSeconds: 3600
   defaultBackoffLimit: 2
+
+# 阶段 C：推理网关（OpenAI 兼容入口 /v1/*）
+gateway:
+  apiKeys: "sk-mini-inference-dev" # 逗号分隔多个 API Key；空 = dev 模式不鉴权
+  timeoutSeconds: 120 # 单次推理超时（含流式总时长）
+  queueTimeoutMs: 2000 # 并发满时排队等待毫秒数，超时返回 429
+  defaultMaxConcurrency: 8 # 单模型默认并发上限（InferenceService.maxConcurrency 可覆盖）

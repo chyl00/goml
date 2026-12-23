@@ -60,6 +60,9 @@ services:
       MINIO_ENDPOINT: http://minio:9000
       MINIO_POD_ENDPOINT: http://172.19.0.100:9000
       TRAIN_IMAGE: mini-ml-trainer:latest
+      # 阶段 C：OpenAI 兼容推理网关（/v1/chat/completions、/v1/models）
+      GATEWAY_API_KEYS: sk-mini-inference-dev
+      GATEWAY_QUEUE_TIMEOUT_MS: "2000"
     ports:
       - "8080:8080"
     restart: unless-stopped
@@ -146,6 +149,51 @@ services:
         ipv4_address: 172.19.0.101 # 固定 IP：训练 Pod 通过此地址上报 MLflow
     restart: unless-stopped
 
+  # ---- 阶段 C：vLLM 真实 LLM 推理服务（宿主机 GPU；kind 集群无 GPU 设备插件，
+  # 因此真实 vLLM 跑在宿主机 GPU 上，由 InferenceService（backend=external）声明式纳管）----
+  vllm:
+    image: vllm/vllm-openai:v0.6.6
+    container_name: vllm-server
+    profiles: ["llm"] # 启动：docker compose --profile llm up -d vllm
+    gpus: all
+    ipc: host
+    environment:
+      HF_ENDPOINT: https://hf-mirror.com # 模型镜像（若不可用可改为本地模型目录挂载：--model /models/qwen2.5-0.5b）
+      # Turing（GTX 1660/2080 等）使用 XFormers attention 后端；WSL 下需禁用前端多进程（ZMQ ENOTSUP 兼容）
+      VLLM_ATTENTION_BACKEND: XFORMERS
+    command:
+      - --model
+      - Qwen/Qwen2.5-0.5B-Instruct # 6GB 显存可跑的轻量开源 LLM（可换 7B AWQ / 14B TP=2）
+      - --served-model-name
+      - qwen2.5-0.5b
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --dtype
+      - float16
+      - --max-model-len
+      - "2048"
+      - --gpu-memory-utilization
+      - "0.55"
+      - --enable-prefix-caching
+      - --enforce-eager
+      - --disable-frontend-multiprocessing
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+    ports:
+      - "8001:8000" # 宿主机也可通过 localhost:8001 直接访问 OpenAI 兼容 API
+    networks:
+      default:
+        ipv4_address: 172.19.0.102 # 固定 IP：平台/网关与 Prometheus 通过此地址访问（OpenAI API / 原生指标）
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 60s
+    restart: unless-stopped
+
   # ---- 监控层：Prometheus 抓取 + Grafana 可视化 ----
   prometheus:
     image: prom/prometheus:v2.53.0
@@ -194,5 +242,7 @@ volumes:
   # Prometheus/ Grafana 数据卷（监控层：指标历史 + 面板配置）
   promdata:
   grafana-data:
+  # 阶段 C：vLLM Hugging Face 模型缓存
+  hf-cache:
   # MinIO 对象存储数据卷（阶段 B：数据集/Checkpoint/模型/MLflow artifacts）
   miniodata:

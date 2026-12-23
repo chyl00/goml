@@ -69,6 +69,15 @@ var RoleTable = auth.RoleTable{
 	"GET    /api/v1/pipelines":           {"viewer"},
 	"GET    /api/v1/pipelines/:id":       {"viewer"},
 	"POST   /api/v1/pipelines/:id/retry": {"submit"},
+	// ---- 阶段 C：Mini Inference Platform ----
+	"POST   /api/v1/inference-services":           {"submit"},
+	"GET    /api/v1/inference-services":           {"viewer"},
+	"GET    /api/v1/inference-services/:id":       {"viewer"},
+	"PUT    /api/v1/inference-services/:id":       {"submit"},
+	"DELETE /api/v1/inference-services/:id":       {"admin"},
+	"POST   /api/v1/inference-services/:id/scale": {"submit"},
+	"GET    /api/v1/inference/stats":              {"viewer"},
+	"GET    /api/v1/inference/requests":           {"viewer"},
 }
 
 // RegisterRoutes 注册全部路由到 go-zero rest.Server。
@@ -88,6 +97,20 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		Path:    constants.APIPrefix + "/auth/login",
 		Handler: LoginHandler(svcCtx, authSvc),
 	})
+
+	// ---- 阶段 C：OpenAI 兼容推理网关（独立 API Key 鉴权，不使用平台 JWT）----
+	if svcCtx.Gateway != nil {
+		server.AddRoute(rest.Route{
+			Method:  http.MethodPost,
+			Path:    "/v1/chat/completions",
+			Handler: svcCtx.Gateway.ChatCompletionsHandler(),
+		})
+		server.AddRoute(rest.Route{
+			Method:  http.MethodGet,
+			Path:    "/v1/models",
+			Handler: svcCtx.Gateway.ModelsHandler(),
+		})
+	}
 
 	// ---- 业务路由：ratelimit → auth → metrics → handler ----
 	// 路径设计：全部挂在 /api/v1 前缀下，按资源划分：
@@ -161,6 +184,15 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/pipelines", Handler: PipelineListHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/pipelines/:id", Handler: PipelineGetHandler(svcCtx)},
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/pipelines/:id/retry", Handler: PipelineRetryHandler(svcCtx)},
+		// ---- 阶段 C：Mini Inference Platform ----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference-services", Handler: InferenceSubmitHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference-services", Handler: InferenceListHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference-services/:id", Handler: InferenceGetHandler(svcCtx)},
+		{Method: http.MethodPut, Path: constants.APIPrefix + "/inference-services/:id", Handler: InferenceUpdateHandler(svcCtx)},
+		{Method: http.MethodDelete, Path: constants.APIPrefix + "/inference-services/:id", Handler: InferenceDeleteHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference-services/:id/scale", Handler: InferenceScaleHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/stats", Handler: InferenceStatsHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/requests", Handler: InferenceRequestsHandler(svcCtx)},
 	}
 
 	// ratelimit 中间件：按路由配置 TPS 上限（对标 AWS Batch 50 TPS）
