@@ -20,4 +20,14 @@ spec:
         target:
           type: Utilization
           averageUtilization: {{ .Values.hpa.cpuUtilization }}
+    {{- if .Values.hpa.queueDepthEnabled }}
+    # 自定义指标：队列深度（Prometheus Adapter 需先部署，暴露 compute_queue_depth）
+    - type: Pods
+      pods:
+        metric:
+          name: compute_queue_depth
+        target:
+          type: AverageValue
+          averageValue: {{ .Values.hpa.queueDepthTarget }}
+    {{- end }}
 {{- end -}}

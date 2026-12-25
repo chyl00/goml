@@ -90,6 +90,17 @@ hpa:
   minReplicas: 1
   maxReplicas: 10
   cpuUtilization: 80
+  # 自定义指标：队列深度（Prometheus Adapter 需先部署）
+  queueDepthEnabled: false
+  queueDepthTarget: 100
+
+# ---- Alertmanager（告警路由：飞书/钉钉/PagerDuty）----
+alertmanager:
+  enabled: false
+  # 飞书 webhook（可选）
+  feishuWebhook: ""
+  # PagerDuty routing key（可选）
+  pagerdutyRoutingKey: ""
 
 # ---- ServiceMonitor（Prometheus Operator）----
 serviceMonitor:

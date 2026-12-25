@@ -72,7 +72,7 @@ func TestMain(m *testing.M) {
 			workers INT NOT NULL DEFAULT 1, gpu_per_worker INT NOT NULL DEFAULT 0,
 			resources JSONB DEFAULT NULL, timeout_seconds INT NOT NULL DEFAULT 0,
 			backoff_limit INT NOT NULL DEFAULT 2, resume BOOLEAN NOT NULL DEFAULT FALSE,
-			checkpoint_s3_uri TEXT NOT NULL DEFAULT '', experiment_name TEXT NOT NULL DEFAULT '',
+			spot BOOLEAN NOT NULL DEFAULT FALSE, checkpoint_s3_uri TEXT NOT NULL DEFAULT '', experiment_name TEXT NOT NULL DEFAULT '',
 			mlflow_experiment_id TEXT NOT NULL DEFAULT '', mlflow_run_id TEXT NOT NULL DEFAULT '',
 			model_name TEXT NOT NULL DEFAULT '', model_version TEXT NOT NULL DEFAULT '',
 			phase TEXT NOT NULL, attempt INT NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '',
@@ -120,7 +120,8 @@ func TestMain(m *testing.M) {
 			submitter TEXT NOT NULL DEFAULT '', model_version_ref TEXT NOT NULL DEFAULT '',
 			source_run_id TEXT NOT NULL DEFAULT '', previous_model_version TEXT NOT NULL DEFAULT '',
 			previous_model_version_ref TEXT NOT NULL DEFAULT '', previous_source_run_id TEXT NOT NULL DEFAULT '',
-			previous_image TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			previous_image TEXT NOT NULL DEFAULT '', training_image TEXT NOT NULL DEFAULT '',
+			checkpoint_sha256 TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		);
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_inference_service_model_name_test ON inference_service (model_name);
@@ -134,7 +135,8 @@ func TestMain(m *testing.M) {
 			cached_tokens INT NOT NULL DEFAULT 0, ttft_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
 			tpot_ms DOUBLE PRECISION NOT NULL DEFAULT 0, latency_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
 			total_cost DOUBLE PRECISION NOT NULL DEFAULT 0, client_ip TEXT NOT NULL DEFAULT '',
-			error TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+			error TEXT NOT NULL DEFAULT '', prompt_length INT NOT NULL DEFAULT 0,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		);
 		CREATE TABLE IF NOT EXISTS inference_api_key (
 			id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', key_prefix TEXT NOT NULL DEFAULT '',
@@ -166,6 +168,11 @@ func TestMain(m *testing.M) {
 			result JSONB NOT NULL DEFAULT '{}'::jsonb, error TEXT NOT NULL DEFAULT '',
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		);
+		-- 迁移补列（持久化测试库旧表缺列时补齐，与 migrations 对齐）
+		ALTER TABLE training_job ADD COLUMN IF NOT EXISTS spot BOOLEAN NOT NULL DEFAULT FALSE;
+		ALTER TABLE inference_service ADD COLUMN IF NOT EXISTS training_image TEXT NOT NULL DEFAULT '';
+		ALTER TABLE inference_service ADD COLUMN IF NOT EXISTS checkpoint_sha256 TEXT NOT NULL DEFAULT '';
+		ALTER TABLE inference_request_log ADD COLUMN IF NOT EXISTS prompt_length INT NOT NULL DEFAULT 0;
 	`); err != nil {
 		fmt.Println("skip integration tests:", err)
 		os.Exit(0)

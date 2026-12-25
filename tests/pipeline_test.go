@@ -68,24 +68,24 @@ func TestPipelineValidation(t *testing.T) {
 	srv, _ := setupServer(t)
 	defer srv.Close()
 
-	// 缺少 modelName → 400
+	// 缺少 modelName → 422
 	resp, err := http.Post(srv.URL+"/api/v1/pipelines", "application/json", bytes.NewReader([]byte(`{"id":"bad-pipe-1"}`)))
 	if err != nil {
 		t.Fatalf("post invalid pipeline: %v", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("missing modelName: want 400, got %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("missing modelName: want 422, got %d", resp.StatusCode)
 	}
 
-	// minAccuracy 越界 → 400
+	// minAccuracy 越界 → 422
 	resp2, err := http.Post(srv.URL+"/api/v1/pipelines", "application/json", bytes.NewReader([]byte(`{"id":"bad-pipe-2","modelName":"m","minAccuracy":1.5}`)))
 	if err != nil {
 		t.Fatalf("post invalid minAccuracy: %v", err)
 	}
 	defer resp2.Body.Close()
-	if resp2.StatusCode != http.StatusBadRequest {
-		t.Errorf("invalid minAccuracy: want 400, got %d", resp2.StatusCode)
+	if resp2.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("invalid minAccuracy: want 422, got %d", resp2.StatusCode)
 	}
 
 	// 对 Pending 流水线重试 → 409

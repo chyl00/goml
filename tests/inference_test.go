@@ -141,8 +141,8 @@ func TestInferenceValidation(t *testing.T) {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Errorf("%s: want 400, got %d", tc.name, resp.StatusCode)
+		if resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Errorf("%s: want 422, got %d", tc.name, resp.StatusCode)
 		}
 	}
 }

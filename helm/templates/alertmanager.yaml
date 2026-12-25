@@ -1,0 +1,38 @@
+{{- if .Values.alertmanager.enabled -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "mini-compute-platform.fullname" . }}-alertmanager
+  labels:
+    {{- include "mini-compute-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/component: alertmanager
+data:
+  alertmanager.yml: |
+    global:
+      resolve_timeout: 5m
+    route:
+      receiver: default
+      group_by: [alertname, cluster]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      routes:
+        # critical 级别告警走 PagerDuty（夜间/故障需人工介入）
+        - matchers:
+            - severity="critical"
+          receiver: pagerduty
+    receivers:
+      # 默认接收者：飞书 webhook（群机器人）
+      - name: default
+        {{- if .Values.alertmanager.feishuWebhook }}
+        webhook_configs:
+          - url: {{ .Values.alertmanager.feishuWebhook }}
+            send_resolved: true
+        {{- end }}
+      # critical 告警：PagerDuty
+      - name: pagerduty
+        {{- if .Values.alertmanager.pagerdutyRoutingKey }}
+        pagerduty_configs:
+          - routing_key: {{ .Values.alertmanager.pagerdutyRoutingKey }}
+        {{- end }}
+{{- end -}}

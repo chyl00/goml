@@ -74,7 +74,7 @@ func (s *pgStore) CreateInferenceService(ctx context.Context, svc *model.Inferen
 			endpoint, service_type, node_port, health_path, max_concurrency, autoscaling, phase, submitter,
 			model_version_ref, source_run_id, previous_model_version, previous_model_version_ref,
 			previous_source_run_id, previous_image, training_image, checkpoint_sha256)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32)
 		ON CONFLICT (id) DO NOTHING`,
 		svc.ID, svc.Name, svc.ModelName, svc.ModelVersion, svc.Engine, svc.Backend, svc.Image,
 		cmd, args, svc.Port, svc.Replicas, svc.MinReplicas, svc.MaxReplicas, svc.GPUPerReplica,
@@ -195,7 +195,8 @@ func (s *pgStore) UpdateInferenceServiceSpec(ctx context.Context, svc *model.Inf
 		svc.Image, cmd, args, svc.Port, svc.Replicas, svc.MinReplicas, svc.MaxReplicas,
 		svc.GPUPerReplica, resources, env, svc.Endpoint, svc.ServiceType, svc.NodePort,
 		svc.HealthPath, svc.MaxConcurrency, autoscaling, svc.ModelVersionRef, svc.SourceRunID,
-		svc.PreviousModelVersion, svc.PreviousModelVersionRef, svc.PreviousSourceRunID, svc.PreviousImage)
+		svc.PreviousModelVersion, svc.PreviousModelVersionRef, svc.PreviousSourceRunID, svc.PreviousImage,
+		svc.TrainingImage, svc.CheckpointSHA256)
 	if err != nil {
 		return fmt.Errorf("update inference service spec: %w", err)
 	}
