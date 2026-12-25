@@ -117,7 +117,12 @@ func main() {
 
 	// ---- 鉴权：secret 为空 = dev 模式免鉴权 ----
 	if cfg.Auth.Secret == "" {
-		log.Println("WARNING: auth.secret is empty — running in DEV MODE (no authentication)")
+		log.Println("========================================")
+		log.Println("  WARNING: auth.secret is EMPTY")
+		log.Println("  Running in DEV MODE — ALL endpoints")
+		log.Println("  are accessible without authentication!")
+		log.Println("  Set AUTH_SECRET before production deployment.")
+		log.Println("========================================")
 	}
 	authSvc := auth.New(cfg.Auth.Secret, time.Duration(cfg.Auth.TTLHours)*time.Hour)
 

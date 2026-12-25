@@ -7,6 +7,7 @@
 package handler
 
 import (
+	"log"
 	"net/http"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp" // /metrics 端点处理函数
@@ -266,12 +267,14 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 	routes = rest.WithMiddleware(rest.ToMiddleware(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodGet {
-				actor := r.Header.Get("X-Submitter")
-				if actor == "" {
-					actor = "anonymous"
+				actor := "anonymous"
+				if claims := auth.FromContext(r.Context()); claims != nil && claims.Subject != "" {
+					actor = claims.Subject
 				}
 				resource := r.URL.Path
-				_ = svcCtx.Store.CreateAuditLog(r.Context(), actor, "read", resource, "", nil)
+				if logErr := svcCtx.Store.CreateAuditLog(r.Context(), actor, "read", resource, "", nil); logErr != nil {
+					log.Printf("audit log write failed: %v", logErr)
+				}
 			}
 			next.ServeHTTP(w, r)
 		})

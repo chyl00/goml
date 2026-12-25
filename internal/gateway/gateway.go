@@ -815,16 +815,14 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 			return
 		}
 		var (
-			finalResp     *http.Response
-			finalRoute    provider.Route
-			finalCancel   context.CancelFunc
-			finalStatus   int
-			finalBody     []byte
-			finalCT       string
-			lastProvider  string
-			lastErrMsg    string
-			attemptedAny  bool
-			nonRetryError = false
+			finalResp    *http.Response
+			finalRoute   provider.Route
+			finalCancel  context.CancelFunc
+			finalStatus  int
+			finalCT      string
+			lastProvider string
+			lastErrMsg   string
+			attemptedAny bool
 		)
 
 	attemptLoop:
@@ -861,7 +859,6 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 						g.breaker.RecordFailure(route.Provider, modelName)
 						g.updateCircuitMetric(route.Provider, modelName, g.breaker.State(route.Provider, modelName))
 						finalStatus = 499
-						finalBody = nil
 						lastProvider = route.Provider
 						lastErrMsg = "client canceled"
 						break attemptLoop
@@ -875,7 +872,6 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 						g.breaker.RecordFailure(route.Provider, modelName)
 						g.updateCircuitMetric(route.Provider, modelName, g.breaker.State(route.Provider, modelName))
 						finalStatus = 499
-						finalBody = nil
 						lastProvider = route.Provider
 						lastErrMsg = "client canceled"
 						break attemptLoop
@@ -899,7 +895,7 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 					continue
 				}
 				if resp.StatusCode >= 400 {
-					rb, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+					_, _ = io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // drain body
 					_ = resp.Body.Close()
 					cancel()
 					lastProvider = route.Provider
@@ -913,17 +909,13 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 							fallbackFrom = route.Provider
 						}
 						finalStatus = resp.StatusCode
-						finalBody = rb
-						finalCT = resp.Header.Get("Content-Type")
 						lastErrMsg = fmt.Sprintf("upstream status %d", resp.StatusCode)
 						continue
 					}
-					// 4xx 参数类错误不重试/不降级，直接透传
+					// 4xx 参数类错误不重试/不降级，直接返回脱敏错误
 					finalStatus = resp.StatusCode
-					finalBody = rb
 					finalCT = resp.Header.Get("Content-Type")
 					finalRoute = route
-					nonRetryError = true
 					break attemptLoop
 				}
 				// 成功响应：关闭熔断
@@ -1122,18 +1114,33 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 		rec.Status = finalStatus
 		rec.Provider = lastProvider
 		rec.Error = lastErrMsg
-		if len(finalBody) > 0 && !nonRetryError {
-			if finalCT != "" {
-				w.Header().Set("Content-Type", finalCT)
-			} else {
-				w.Header().Set("Content-Type", "application/json")
+		// 错误响应统一脱敏：不透传上游原始 body（可能泄露请求 ID/主机名/内部消息）
+		if finalStatus >= 400 {
+			errType := "server_error"
+			errCode := "upstream_error"
+			switch finalStatus {
+			case http.StatusBadRequest:
+				errType, errCode = "invalid_request_error", "bad_request"
+			case http.StatusUnauthorized, http.StatusForbidden:
+				errType, errCode = "authentication_error", "auth_failed"
+			case http.StatusNotFound:
+				errType, errCode = "invalid_request_error", "not_found"
+			case http.StatusTooManyRequests:
+				errType, errCode = "rate_limit_error", "rate_limited"
+			case http.StatusGatewayTimeout:
+				errType, errCode = "timeout_error", "upstream_timeout"
+			case http.StatusServiceUnavailable:
+				errType, errCode = "server_error", "providers_unavailable"
+			case http.StatusBadGateway:
+				errType, errCode = "server_error", "upstream_unreachable"
 			}
-			if lastProvider != "" {
-				w.Header().Set("X-Provider", lastProvider)
+			msg := lastErrMsg
+			if msg == "" {
+				msg = "all inference providers failed"
 			}
-			w.WriteHeader(finalStatus)
-			_, _ = w.Write(finalBody)
-		} else if len(finalBody) > 0 && nonRetryError {
+			writeOpenAIError(w, finalStatus, msg, errType, errCode)
+		} else if finalResp != nil {
+			// 成功响应：透传上游 body + headers
 			if finalCT != "" {
 				w.Header().Set("Content-Type", finalCT)
 			}
@@ -1141,21 +1148,8 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 				w.Header().Set("X-Provider", finalRoute.Provider)
 			}
 			w.WriteHeader(finalStatus)
-			_, _ = w.Write(finalBody)
-		} else {
-			msg := lastErrMsg
-			if msg == "" {
-				msg = "all inference providers failed"
-			}
-			errType := "server_error"
-			errCode := "upstream_error"
-			switch finalStatus {
-			case http.StatusGatewayTimeout:
-				errType, errCode = "timeout_error", "upstream_timeout"
-			case http.StatusServiceUnavailable:
-				errType, errCode = "server_error", "providers_unavailable"
-			}
-			writeOpenAIError(w, finalStatus, msg, errType, errCode)
+			_, _ = io.Copy(w, finalResp.Body)
+			_ = finalResp.Body.Close()
 		}
 		finish()
 	}
