@@ -187,14 +187,71 @@ Mini Compute Platform 是一个基于 go-zero 框架实现的"迷你 ML 计算�
 
 **Docker Compose 编排**（`deployments/docker-compose.yml`）：
 
-| 服务 | 镜像 | 端口 | 依赖 |
-|------|------|------|------|
-| postgres | postgres:16 | 5432 | 无 |
-| redis | redis:7 | 6379 | 无 |
-| minio | minio/minio | 9000/9001 | 无 |
-| mlflow | mlflow/mlflow | 5000 | postgres, minio |
-| platform | 本地构建 | 8080 | postgres, redis, k8s |
-| kind | kindest/node | - | Docker |
+| 服务 | 镜像 | 端口 | 依赖 | 用途 |
+|------|------|------|------|------|
+| postgres | postgres:16 | 5432 | 无 | 状态机主库（task/training_job/pipeline/inference_service 等 17 张表） |
+| redis | redis:7 | 6379 | 无 | 队列（LPUSH/BRPOP）+ 并发限流（INCR/DECR）+ 幂等缓存 + Pub/Sub 事件总线 |
+| minio | minio/minio | 9000/9001 | 无 | 对象存储：datasets / checkpoints / models / mlflow-artifacts 四个 bucket |
+| mlflow | mlflow/mlflow | 5000 | postgres, minio | 实验追踪（Run/Metric）+ 模型注册（Model/Version） |
+| platform | 本地构建（`deployments/Dockerfile`） | 8080 | postgres, redis, k8s | 控制面：REST API + 调度器 + Controller + 网关 |
+| kind | kindest/node | - | Docker | 本地 K8s 集群（训练/推理 Job 执行） |
+
+#### 各容器详细说明
+
+**postgres:16**
+- 角色：平台唯一持久化层，所有状态机的 source of truth
+- 数据卷：`pgdata` 命名卷，容器删除后数据保留
+- 健康检查：`pg_isready -U postgres -d compute`，5s 间隔
+- 关键表：`task`（状态机主表）、`task_event`（转移事件）、`training_job`、`training_pipeline`、`pipeline_step`、`inference_service`、`inference_request_log`、`inference_usage`、`inference_api_key`、`inference_evaluation`、`audit_log`、`users`
+- 迁移：`migrations/001_init.sql` ~ `018_drift_monitoring.sql`，按顺序执行
+
+**redis:7**
+- 角色：实时数据面（队列/限流/缓存/事件），不持久化核心状态
+- 数据卷：`redisdata` 命名卷（RDB/AOF 持久化，容器重建数据不丢）
+- 四个用途：
+  - `queue:*` — 任务队列，LPUSH 入队 / BRPOP 阻塞消费
+  - `limiter:*` — 并发分组限流，INCR/DECR + Lua 防减穿
+  - `done:*` — 终态幂等缓存，TTL 1h
+  - `events` — Pub/Sub 频道，状态变更发布
+
+**minio/minio**
+- 角色：S3 兼容对象存储，训练数据/checkpoint/模型权重/MLflow artifact
+- 四个 bucket：
+  - `datasets` — 训练数据集（prepare_dataset.py 上传）
+  - `checkpoints` — 训练 checkpoint（latest.pt，续训恢复）
+  - `models` — 导出模型权重（推理服务加载）
+  - `mlflow-artifacts` — MLflow artifact 存储
+- 端点：平台侧 `localhost:9000`，训练 Pod 侧 `minio:9000`（compose 网络内）
+
+**mlflow/mlflow**
+- 角色：实验追踪 + 模型注册，对标 MLflow Tracking Server
+- 后端：PostgreSQL（metadata）+ MinIO（artifact）
+- 关键 API：`GetOrCreateExperiment`、`CreateRun`、`GetRun`、`SearchRuns`、`CreateModelVersion`、`SearchModelVersions`
+- 训练 Pod 内通过 `MLFLOW_TRACKING_URI` 写入 metrics，推理服务通过 model URI 加载模型
+
+**platform（本地构建）**
+- 构建：`docker build -f deployments/Dockerfile -t mini-compute-platform .`
+- 入口：`cmd/server/main.go`，go-zero REST Server + 10+ 后台 goroutine
+- 依赖：postgres（状态机）+ redis（队列/限流）+ k8s（Job 执行）
+- 优雅关闭：SIGTERM → 10s drain 在途流式请求
+
+**kindest/node**
+- 角色：本地 K8s 集群，训练/推理 Job 实际执行环境
+- 镜像：`kindest/node:v1.31.0`（或 `deployments/kind-config.yaml` 配置）
+- GPU：需 NVIDIA device plugin（`deployments/kind-config.yaml` 配置 GPU 节点）
+- Controller：Task Controller（5s reconcile）、Training Controller（5s）、Inference Controller（3s）
+
+**vllm（推理镜像，阶段 C）**
+- 角色：本地推理后端，OpenAI 兼容 API
+- 镜像：`vllm/vllm-openai`（或自建推理镜像）
+- 指标：原生 Prometheus 指标（KV Cache / 队列 / TTFT / TPOT），被 Prometheus 抓取
+- 加载：推理服务 Deployment 启动时从 MinIO `models` bucket 加载 checkpoint
+
+**mock 上游（压测用）**
+- 角色：轻量 OpenAI 兼容 mock，压测网关链路
+- 实现：`tests/mock_upstream.py`（Python 标准库，无依赖）
+- 端点：`POST /v1/chat/completions`，固定返回 `{"content": "mock reply", "usage": {...}}`
+- 配置：config.yml 加 `mock-local` provider + `mock-model` 绑定
 
 **Helm Chart**（`helm/`）：PG / Redis / server / HPA / ServiceMonitor
 
@@ -533,6 +590,26 @@ POST /v1/chat/completions
 
 11 面板覆盖：任务概览 / 队列深度 / 并发分布 / 训练耗时 / 推理延迟 / Provider 健康 / 熔断状态 / 成本趋势 / Canary 回滚 / 对账耗时 / 系统资源
 
+### 8.3 Prometheus 告警规则
+
+文件：`deployments/alerting-rules.yml`，挂载于 `prometheus.yml` 的 `rule_files`。
+
+| 告警 | 表达式 | 持续 | 严重度 | 说明 |
+|------|--------|------|--------|------|
+| `HighTTFTP99` | P99 > 2 × 历史 P50（5m 窗口 vs 1h 基线） | 5m | warning | 推理延迟退化，可能上游 provider 慢或 GPU 饱和 |
+| `HighInferenceErrorRate` | 5xx 错误率 > 5%（5m 窗口） | 5m | critical | 上游 provider 故障或熔断器失效 |
+| `CircuitBreakerOpen` | `llm_circuit_state == 1` | 2m | critical | 熔断器打开，fallback 路由激活中 |
+| `ConcurrencySlotFull` | inflight > 0 且 429 速率 > 0 | 5m | warning | 并发槽满，需扩容或提高 defaultMaxConcurrency |
+
+Alertmanager 配置位预留（`prometheus.yml` 的 `alerting.alertmanagers`），可接飞书/钉钉/PagerDuty。
+
+### 8.4 数据漂移监控
+
+`runDriftSensor`（`cmd/server/main.go`）每 5 分钟采样线上 `prompt_length` 分布：
+- 首次采样 ≥ 100 条建立基线（avg / p50 / p95）
+- avg 偏离基线 > 30% 或 p95 偏离 > 50% → 日志告警（可能需要重训）
+- 滑动窗口更新基线，避免固化
+
 ---
 
 ## 九、测试
@@ -541,16 +618,20 @@ POST /v1/chat/completions
 |----------|------|------|
 | 单元测试 | `internal/gateway/gateway_test.go` | 网关路由/熔断/fallback/配额/评测 |
 | 单元测试 | `internal/provider/provider_test.go` | Provider Registry/Mock/熔断器 |
+| 单元测试 | `internal/store/task_test.go` | 状态机并发回写（10 goroutine 0 重复写，testcontainers-go） |
 | 集成测试 | `tests/integration_test.go` | 端到端任务提交→K8s→回写 |
 | 集成测试 | `tests/inference_test.go` | 推理网关流式/SSE/TTFT/TPOT |
 | 集成测试 | `tests/pipeline_test.go` | 流水线四步驱动 |
 | 集成测试 | `tests/training_test.go` | 训练 DDP/续训/MLflow |
 | 集成测试 | `tests/redis_test.go` | Redis 队列/限流/幂等 |
+| 压测脚本 | `tests/benchmark_gateway.sh` | hey 压测网关（QPS/P99/错误率/Prometheus 指标） |
+| Mock 上游 | `tests/mock_upstream.py` | 轻量 OpenAI 兼容 mock（Python 标准库，无依赖） |
 
 **验证命令**：
 ```bash
 gofmt -w ./internal/ ./cmd/
 go build ./...
 go vet ./...
+go test -race ./internal/...
 go test -race ./internal/...
 ```
