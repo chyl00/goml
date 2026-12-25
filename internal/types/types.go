@@ -274,6 +274,15 @@ type TrainingJobResp struct {
 	Submitter          string            `json:"submitter,omitempty"`
 	CreatedAt          time.Time         `json:"createdAt"`
 	UpdatedAt          time.Time         `json:"updatedAt"`
+	// 错误自动诊断（phase=Failed 时填充）
+	Diagnosis *TrainingDiagnosis `json:"diagnosis,omitempty"`
+}
+
+// TrainingDiagnosis 错误自动诊断结果
+type TrainingDiagnosis struct {
+	LikelyCause     string   `json:"likelyCause"`     // 最可能原因
+	Suggestion      string   `json:"suggestion"`      // 修复建议
+	MatchedKeywords []string `json:"matchedKeywords"` // 命中的关键词
 }
 
 // RegisterModelReq POST /api/v1/models/register —— 从训练 Run 注册模型版本

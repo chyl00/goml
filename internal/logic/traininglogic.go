@@ -185,7 +185,56 @@ func (l *TrainingLogic) GetTrainingJob(id string) (*types.TrainingJobResp, error
 	if err != nil {
 		return nil, err
 	}
-	return convertTrainingJob(t), nil
+	resp := convertTrainingJob(t)
+	// 错误自动诊断：phase=Failed 时解析 message 匹配诊断规则
+	if t.Phase == "Failed" && t.Message != "" {
+		resp.Diagnosis = diagnoseTrainingError(t.Message, t.Config)
+	}
+	return resp, nil
+}
+
+// diagnoseTrainingError 从失败 message + config 匹配诊断规则
+func diagnoseTrainingError(message, config string) *types.TrainingDiagnosis {
+	d := &types.TrainingDiagnosis{}
+	msg := strings.ToLower(message)
+
+	// GPU OOM
+	if strings.Contains(msg, "out of memory") || strings.Contains(msg, "oom") ||
+		strings.Contains(msg, "cuda error") {
+		d.LikelyCause = "GPU memory exceeded (OOM)"
+		d.Suggestion = "Reduce batch_size, reduce model hidden size, or enable gradient checkpointing"
+		d.MatchedKeywords = []string{"oom", "out of memory", "cuda error"}
+		return d
+	}
+	// NCCL timeout
+	if strings.Contains(msg, "nccl") || strings.Contains(msg, "timeout") ||
+		strings.Contains(msg, "connection refused") {
+		d.LikelyCause = "NCCL communication timeout (DDP worker 间通信失败)"
+		d.Suggestion = "Check worker Pod network; ensure podAffinity keeps workers on same node; verify MASTER_ADDR is reachable"
+		d.MatchedKeywords = []string{"nccl", "timeout", "connection refused"}
+		return d
+	}
+	// 数据加载失败
+	if strings.Contains(msg, "no such file") || strings.Contains(msg, "not found") ||
+		strings.Contains(msg, "dataset") {
+		d.LikelyCause = "Dataset not found or corrupted"
+		d.Suggestion = "Verify data_prepare step completed; check MinIO bucket/key path in config"
+		d.MatchedKeywords = []string{"no such file", "not found", "dataset"}
+		return d
+	}
+	// 配置错误
+	if strings.Contains(msg, "config") || strings.Contains(msg, "yaml") ||
+		strings.Contains(msg, "parse") {
+		d.LikelyCause = "Training config YAML parse error"
+		d.Suggestion = "Check config syntax; validate lr/epochs/batch_size ranges before submit"
+		d.MatchedKeywords = []string{"config", "yaml", "parse"}
+		return d
+	}
+	// 默认
+	d.LikelyCause = "Unknown failure"
+	d.Suggestion = "Check K8s Job logs for detailed error: kubectl logs <pod-name>"
+	d.MatchedKeywords = []string{message}
+	return d
 }
 
 // ListTrainingJobs 分页列表（phase 过滤）
