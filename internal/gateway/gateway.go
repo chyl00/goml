@@ -655,6 +655,18 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 			APIKeyID:  ident.APIKeyID,
 			Project:   ident.Project,
 		}
+		// 漂移监控采样：从请求体计算输入文本字符数
+		if msgs, ok := payload["messages"].([]any); ok {
+			totalChars := 0
+			for _, m := range msgs {
+				if mm, ok := m.(map[string]any); ok {
+					if content, ok := mm["content"].(string); ok {
+						totalChars += len(content)
+					}
+				}
+			}
+			rec.PromptLength = totalChars
+		}
 		start := time.Now()
 		var (
 			ttftMs         float64

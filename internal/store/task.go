@@ -144,6 +144,7 @@ type Store interface {
 	DeleteInferenceService(ctx context.Context, id string) error
 	LogInferenceRequest(ctx context.Context, l *model.InferenceRequestLog) error
 	ListInferenceRequestLogs(ctx context.Context, modelName string, limit int) ([]*model.InferenceRequestLog, error)
+	PromptLengthDistribution(ctx context.Context, minutes int) ([]PromptLengthDistribution, error)
 	// ---- 阶段 C 优化：网关治理（API Key / Usage / 评测）----
 	CreateInferenceAPIKey(ctx context.Context, k *model.InferenceAPIKey) error
 	GetInferenceAPIKey(ctx context.Context, id string) (*model.InferenceAPIKey, error)

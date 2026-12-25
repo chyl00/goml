@@ -84,6 +84,7 @@ type InferenceRequestLog struct {
 	PromptTokens     int       `json:"promptTokens"`
 	CompletionTokens int       `json:"completionTokens"`
 	CachedTokens     int       `json:"cachedTokens,omitempty"`
+	PromptLength     int       `json:"promptLength,omitempty"` // 输入文本字符数（漂移监控采样）
 	TTFTMs           float64   `json:"ttftMs"`
 	TPOTMs           float64   `json:"tpotMs"`
 	LatencyMs        float64   `json:"latencyMs"`

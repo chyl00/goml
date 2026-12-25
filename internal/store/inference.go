@@ -229,11 +229,11 @@ func (s *pgStore) LogInferenceRequest(ctx context.Context, l *model.InferenceReq
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO inference_request_log (request_id, model, service_id, provider, model_version,
 			api_key_id, project, is_canary, status, stream, prompt_tokens, completion_tokens,
-			cached_tokens, ttft_ms, tpot_ms, latency_ms, total_cost, client_ip, error)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+			cached_tokens, prompt_length, ttft_ms, tpot_ms, latency_ms, total_cost, client_ip, error)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
 		l.RequestID, l.Model, l.ServiceID, l.Provider, l.ModelVersion, l.APIKeyID, l.Project,
 		l.IsCanary, l.Status, l.Stream, l.PromptTokens, l.CompletionTokens, l.CachedTokens,
-		l.TTFTMs, l.TPOTMs, l.LatencyMs, l.TotalCost, l.ClientIP, l.Error)
+		l.PromptLength, l.TTFTMs, l.TPOTMs, l.LatencyMs, l.TotalCost, l.ClientIP, l.Error)
 	return err
 }
 
@@ -242,7 +242,7 @@ func (s *pgStore) ListInferenceRequestLogs(ctx context.Context, modelName string
 		limit = DefaultListLimit
 	}
 	q := `SELECT id, request_id, model, service_id, provider, model_version, api_key_id, project,
-		is_canary, status, stream, prompt_tokens, completion_tokens, cached_tokens, ttft_ms, tpot_ms,
+		is_canary, status, stream, prompt_tokens, completion_tokens, cached_tokens, prompt_length, ttft_ms, tpot_ms,
 		latency_ms, total_cost, client_ip, error, created_at
 		FROM inference_request_log`
 	args := []any{}
@@ -261,11 +261,49 @@ func (s *pgStore) ListInferenceRequestLogs(ctx context.Context, modelName string
 		var l model.InferenceRequestLog
 		if err := rows.Scan(&l.ID, &l.RequestID, &l.Model, &l.ServiceID, &l.Provider, &l.ModelVersion,
 			&l.APIKeyID, &l.Project, &l.IsCanary, &l.Status, &l.Stream, &l.PromptTokens,
-			&l.CompletionTokens, &l.CachedTokens, &l.TTFTMs, &l.TPOTMs, &l.LatencyMs,
+			&l.CompletionTokens, &l.CachedTokens, &l.PromptLength, &l.TTFTMs, &l.TPOTMs, &l.LatencyMs,
 			&l.TotalCost, &l.ClientIP, &l.Error, &l.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, &l)
+	}
+	return out, rows.Err()
+}
+
+// PromptLengthDistribution 返回最近 N 分钟内各模型的 prompt_length 分布统计
+// 用于漂移检测：对比线上分布与训练基线
+type PromptLengthDistribution struct {
+	Model       string
+	SampleCount int
+	AvgLength   float64
+	P50         float64
+	P95         float64
+	MaxLength   int
+}
+
+func (s *pgStore) PromptLengthDistribution(ctx context.Context, minutes int) ([]PromptLengthDistribution, error) {
+	if minutes <= 0 {
+		minutes = 60
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT model, count(*) as cnt, avg(prompt_length) as avg_len,
+			percentile_cont(0.5) within group (order by prompt_length) as p50,
+			percentile_cont(0.95) within group (order by prompt_length) as p95,
+			max(prompt_length) as max_len
+		FROM inference_request_log
+		WHERE prompt_length > 0 AND created_at > now() - ($1 || ' minutes')::interval
+		GROUP BY model`, minutes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PromptLengthDistribution
+	for rows.Next() {
+		var d PromptLengthDistribution
+		if err := rows.Scan(&d.Model, &d.SampleCount, &d.AvgLength, &d.P50, &d.P95, &d.MaxLength); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
 	}
 	return out, rows.Err()
 }
