@@ -1011,3 +1011,139 @@ type ExportJobResp struct {
 	CreatedAt  time.Time `json:"createdAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
 }
+
+// ---- IDE：工作空间 ----
+
+// CreateWorkspaceReq POST /api/v1/workspaces
+type CreateWorkspaceReq struct {
+	ID          string `json:"id"`          // 必填：工作空间 ID（幂等键）
+	Name        string `json:"name"`        // 必填：名称
+	Description string `json:"description"` // 可选：描述
+	Config      any    `json:"config"`      // 可选：环境配置（JSON）
+}
+
+// WorkspaceResp 工作空间详情/列表响应
+type WorkspaceResp struct {
+	ID          string    `json:"id"`
+	UserID      string    `json:"userId"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Config      any       `json:"config"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// ---- IDE：仓库 ----
+
+// CreateRepositoryReq POST /api/v1/workspaces/:id/repos
+type CreateRepositoryReq struct {
+	ID          string `json:"id"`          // 必填：仓库 ID（幂等键）
+	Name        string `json:"name"`        // 必填：仓库名
+	Description string `json:"description"` // 可选：描述
+	Language    string `json:"language"`    // 可选：主语言
+	Config      any    `json:"config"`      // 可选：依赖环境/配置参数（JSON）
+}
+
+// RepositoryResp 仓库详情/列表响应
+type RepositoryResp struct {
+	ID          string    `json:"id"`
+	WorkspaceID string    `json:"workspaceId"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Language    string    `json:"language"`
+	Config      any       `json:"config"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// ---- IDE：文件 ----
+
+// SaveRepoFileReq PUT /api/v1/repos/:id/files/:path
+type SaveRepoFileReq struct {
+	Content string `json:"content"` // 文件内容
+}
+
+// ---- IDE：版本控制 ----
+
+// CreateCommitReq POST /api/v1/repos/:id/commits
+type CreateCommitReq struct {
+	Message string       `json:"message"` // 必填：提交说明
+	Files   []CommitFile `json:"files"`   // 必填：变更文件列表
+}
+
+// CommitFile commit 中的单个文件变更
+type CommitFile struct {
+	Path   string `json:"path"`   // 文件路径
+	Action string `json:"action"` // added | modified | deleted
+}
+
+// CommitResp commit 详情响应
+type CommitResp struct {
+	ID         int64     `json:"id"`
+	RepoID     string    `json:"repoId"`
+	Hash       string    `json:"hash"`
+	ParentHash string    `json:"parentHash"`
+	Message    string    `json:"message"`
+	Author     string    `json:"author"`
+	Files      any       `json:"files"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+// DiffResp commit diff 响应
+type DiffResp struct {
+	Hash  string     `json:"hash"`
+	Files []DiffFile `json:"files"`
+}
+
+// DiffFile diff 中的单个文件差异
+type DiffFile struct {
+	Path    string `json:"path"`
+	Action  string `json:"action"`
+	OldLine int    `json:"oldLine"`
+	NewLine int    `json:"newLine"`
+}
+
+// ---- IDE：实验运行 ----
+
+// CreateExperimentRunReq POST /api/v1/repos/:id/experiment-runs
+type CreateExperimentRunReq struct {
+	ID          string `json:"id"`          // 必填：运行 ID（幂等键）
+	Type        string `json:"type"`        // 必填：training | inference
+	CommitHash  string `json:"commitHash"`  // 可选：基于哪个 commit
+	ModelWeight string `json:"modelWeight"` // 可选：指定模型权重路径
+	Params      any    `json:"params"`      // 可选：运行参数（JSON）
+	EnvConfig   any    `json:"envConfig"`   // 可选：环境配置（JSON）
+}
+
+// ExperimentRunResp 实验运行详情/列表响应
+type ExperimentRunResp struct {
+	ID            string    `json:"id"`
+	RepoID        string    `json:"repoId"`
+	CommitHash    string    `json:"commitHash"`
+	Type          string    `json:"type"`
+	ModelWeight   string    `json:"modelWeight"`
+	Params        any       `json:"params"`
+	EnvConfig     any       `json:"envConfig"`
+	TrainingJobID string    `json:"trainingJobId"`
+	Status        string    `json:"status"`
+	Result        any       `json:"result"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
+}
+
+// ---- IDE：AI 辅助 ----
+
+// AIAssistReq POST /api/v1/ai/assist
+type AIAssistReq struct {
+	Action   string `json:"action"`   // 必填：complete | fix | generate | explain
+	Code     string `json:"code"`     // 必填：当前代码
+	Language string `json:"language"` // 可选：代码语言
+	Context  string `json:"context"`  // 可选：上下文（如光标位置/错误信息）
+	Prompt   string `json:"prompt"`   // 可选：生成提示（generate 时）
+}
+
+// AIAssistResp AI 辅助响应
+type AIAssistResp struct {
+	Suggestion  string `json:"suggestion"`  // AI 建议代码
+	Explanation string `json:"explanation"` // 解释说明
+}

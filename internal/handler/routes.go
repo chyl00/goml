@@ -136,6 +136,30 @@ var RoleTable = auth.RoleTable{
 	// ---- M3：导出工具集 ----
 	"POST /api/v1/exports": {"submit"},
 	"GET /api/v1/exports":  {"viewer"},
+	// ---- IDE：工作空间 ----
+	"POST /api/v1/workspaces":       {"submit"},
+	"GET /api/v1/workspaces":        {"viewer"},
+	"GET /api/v1/workspaces/:id":    {"viewer"},
+	"DELETE /api/v1/workspaces/:id": {"admin"},
+	// ---- IDE：仓库 ----
+	"POST /api/v1/workspaces/:id/repos": {"submit"},
+	"GET /api/v1/workspaces/:id/repos":  {"viewer"},
+	"GET /api/v1/repos/:id":             {"viewer"},
+	"DELETE /api/v1/repos/:id":          {"admin"},
+	// ---- IDE：文件 ----
+	"PUT /api/v1/repos/:id/files/:path":    {"submit"},
+	"GET /api/v1/repos/:id/files/:path":    {"viewer"},
+	"GET /api/v1/repos/:id/files":          {"viewer"},
+	"DELETE /api/v1/repos/:id/files/:path": {"submit"},
+	// ---- IDE：版本控制 ----
+	"POST /api/v1/repos/:id/commits":           {"submit"},
+	"GET /api/v1/repos/:id/commits":            {"viewer"},
+	"GET /api/v1/repos/:id/commits/:hash/diff": {"viewer"},
+	// ---- IDE：实验运行 ----
+	"POST /api/v1/repos/:id/experiment-runs": {"submit"},
+	"GET /api/v1/repos/:id/experiment-runs":  {"viewer"},
+	// ---- IDE：AI 辅助 ----
+	"POST /api/v1/ai/assist": {"submit"},
 }
 
 // RegisterRoutes 注册全部路由到 go-zero rest.Server。
@@ -326,6 +350,30 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		// ---- M3：导出工具集 ----
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/exports", Handler: ExportCreateHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/exports", Handler: ExportListHandler(svcCtx)},
+		// ---- IDE：工作空间 ----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/workspaces", Handler: WorkspaceCreateHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/workspaces", Handler: WorkspaceListHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/workspaces/:id", Handler: WorkspaceGetHandler(svcCtx)},
+		{Method: http.MethodDelete, Path: constants.APIPrefix + "/workspaces/:id", Handler: WorkspaceDeleteHandler(svcCtx)},
+		// ---- IDE：仓库 ----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/workspaces/:id/repos", Handler: RepoCreateHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/workspaces/:id/repos", Handler: RepoListHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/repos/:id", Handler: RepoGetHandler(svcCtx)},
+		{Method: http.MethodDelete, Path: constants.APIPrefix + "/repos/:id", Handler: RepoDeleteHandler(svcCtx)},
+		// ---- IDE：文件 ----
+		{Method: http.MethodPut, Path: constants.APIPrefix + "/repos/:id/files/:path", Handler: RepoSaveFileHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/repos/:id/files/:path", Handler: RepoGetFileHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/repos/:id/files", Handler: RepoListFilesHandler(svcCtx)},
+		{Method: http.MethodDelete, Path: constants.APIPrefix + "/repos/:id/files/:path", Handler: RepoDeleteFileHandler(svcCtx)},
+		// ---- IDE：版本控制 ----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/repos/:id/commits", Handler: CommitCreateHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/repos/:id/commits", Handler: CommitListHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/repos/:id/commits/:hash/diff", Handler: CommitDiffHandler(svcCtx)},
+		// ---- IDE：实验运行 ----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/repos/:id/experiment-runs", Handler: ExperimentRunCreateHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/repos/:id/experiment-runs", Handler: ExperimentRunListHandler(svcCtx)},
+		// ---- IDE：AI 辅助 ----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/ai/assist", Handler: AIAssistHandler(svcCtx)},
 	}
 
 	// ratelimit 中间件：按路由配置 TPS 上限（对标 AWS Batch 50 TPS）

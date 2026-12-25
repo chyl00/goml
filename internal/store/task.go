@@ -195,6 +195,32 @@ type Store interface {
 	SaveExportJob(ctx context.Context, ej *model.ExportJob) error
 	GetExportJob(ctx context.Context, id string) (*model.ExportJob, error)
 	ListExportJobs(ctx context.Context, limit, offset int) ([]*model.ExportJob, error)
+	// ---- IDE：工作空间 ----
+	CreateWorkspace(ctx context.Context, w *model.Workspace) error
+	GetWorkspace(ctx context.Context, id string) (*model.Workspace, error)
+	ListWorkspaces(ctx context.Context, userID string, limit, offset int) ([]*model.Workspace, error)
+	UpdateWorkspace(ctx context.Context, w *model.Workspace) error
+	DeleteWorkspace(ctx context.Context, id string) error
+	// ---- IDE：仓库 ----
+	CreateRepository(ctx context.Context, r *model.Repository) error
+	GetRepository(ctx context.Context, id string) (*model.Repository, error)
+	ListRepositories(ctx context.Context, workspaceID string, limit, offset int) ([]*model.Repository, error)
+	DeleteRepository(ctx context.Context, id string) error
+	// ---- IDE：文件 ----
+	SaveRepoFile(ctx context.Context, repoID, path, content string, isDir bool) error
+	GetRepoFile(ctx context.Context, repoID, path string) (*model.RepoFile, error)
+	ListRepoFiles(ctx context.Context, repoID string) ([]*model.RepoFile, error)
+	DeleteRepoFile(ctx context.Context, repoID, path string) error
+	// ---- IDE：版本控制 ----
+	CreateCommit(ctx context.Context, repoID, message, author string, filesChanged []map[string]any) (*model.RepoCommit, error)
+	GetCommit(ctx context.Context, repoID, hash string) (*model.RepoCommit, error)
+	ListCommits(ctx context.Context, repoID string, limit, offset int) ([]*model.RepoCommit, error)
+	GetCommitDiff(ctx context.Context, repoID, hash string) ([]map[string]any, error)
+	// ---- IDE：实验运行 ----
+	SaveExperimentRun(ctx context.Context, er *model.ExperimentRun) error
+	GetExperimentRun(ctx context.Context, id string) (*model.ExperimentRun, error)
+	ListExperimentRuns(ctx context.Context, repoID string, limit, offset int) ([]*model.ExperimentRun, error)
+	UpdateExperimentRunStatus(ctx context.Context, id, status string, result any) error
 }
 
 // pgStore 是 Store 的 PG 实现

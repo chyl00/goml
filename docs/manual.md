@@ -225,6 +225,43 @@ curl -X POST http://localhost:8080/api/v1/exports \
 curl 'http://localhost:8080/api/v1/exports?id=export-001'
 ```
 
+### 3.7 在线 IDE 工作空间
+
+完整说明见 [IDE 工作空间模块](ide-workspace.md)。
+
+```bash
+# 创建工作空间
+curl -X POST http://localhost:8080/api/v1/workspaces \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"id":"ws-001","name":"my-lab"}'
+
+# 创建代码仓库
+curl -X POST http://localhost:8080/api/v1/workspaces/ws-001/repos \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"id":"repo-001","name":"train-project","language":"python"}'
+
+# 保存代码文件
+curl -X PUT http://localhost:8080/api/v1/repos/repo-001/files/train.py \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"content":"import torch\nmodel = torch.nn.Linear(10, 2)\n"}'
+
+# 提交版本
+curl -X POST http://localhost:8080/api/v1/repos/repo-001/commits \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"message":"initial commit","files":[{"path":"train.py","action":"added"}]}'
+
+# 一键触发实验运行
+curl -X POST http://localhost:8080/api/v1/repos/repo-001/experiment-runs \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"id":"run-001","type":"training","modelWeight":"s3://models/v1/model.pt",
+       "params":{"lr":0.001},"envConfig":{"gpu":"A100"}}'
+
+# AI 辅助：代码补全
+curl -X POST http://localhost:8080/api/v1/ai/assist \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"action":"complete","code":"import torch.nn as nn\nclass M(nn.Module):","language":"python"}'
+```
+
 ## 1.4 常见问题排查
 
 | 现象 | 排查入口 | 处理 |

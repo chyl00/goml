@@ -1,5 +1,50 @@
 # Changelog
 
+## [Unreleased] — 在线 IDE 代码工作空间模块（0.6.0 → 0.7.0）
+
+### 工作空间管理
+- `internal/model/ide.go`：Workspace 实体（多工作空间隔离）
+- `migrations/029_ide_workspace.sql`：workspace 表（user_id 索引）
+- `internal/store/ide.go`：CreateWorkspace / GetWorkspace / ListWorkspaces / UpdateWorkspace / DeleteWorkspace
+- `internal/logic/ideworkspacelogic.go`：工作空间 CRUD
+- `internal/handler/ideworkspacehandler.go`：POST/GET/DELETE /api/v1/workspaces
+
+### 代码仓库管理
+- `internal/model/ide.go`：Repository 实体（仓库隔离 + 依赖环境）
+- `migrations/030_ide_repository.sql`：repository 表（UNIQUE(workspace_id, name)）
+- `internal/store/ide.go`：CreateRepository / GetRepository / ListRepositories / DeleteRepository
+- `internal/handler/iderepositoryhandler.go`：POST/GET/DELETE /api/v1/workspaces/:id/repos + /api/v1/repos/:id
+
+### 文件系统
+- `internal/model/ide.go`：RepoFile 实体（path + content）
+- `migrations/031_ide_file.sql`：repo_file 表（UNIQUE(repo_id, path)）
+- `internal/store/ide.go`：SaveRepoFile (ON CONFLICT UPDATE) / GetRepoFile / ListRepoFiles / DeleteRepoFile
+- `internal/handler/iderepositoryhandler.go`：PUT/GET/DELETE /api/v1/repos/:id/files/:path + GET /files
+
+### 版本控制
+- `internal/model/ide.go`：RepoCommit 实体（hash + parent_hash 链）
+- `migrations/032_ide_commit.sql`：repo_commit 表（UNIQUE(repo_id, hash)）
+- `internal/store/ide.go`：CreateCommit (sha256 hash) / GetCommit / ListCommits / GetCommitDiff
+- `internal/handler/iderepositoryhandler.go`：POST/GET /api/v1/repos/:id/commits + GET /commits/:hash/diff
+
+### 实验运行
+- `internal/model/ide.go`：ExperimentRun 实体（type/weight/params/env）
+- `migrations/033_ide_experiment_run.sql`：experiment_run 表
+- `internal/store/ide.go`：SaveExperimentRun / GetExperimentRun / ListExperimentRuns / UpdateExperimentRunStatus
+- `internal/logic/iderepositorylogic.go`：CreateExperimentRun + 异步触发
+- `internal/handler/iderepositoryhandler.go`：POST/GET /api/v1/repos/:id/experiment-runs
+
+### AI 辅助编辑
+- `internal/model/ide.go`：AIAssistReq/Resp 类型
+- `internal/logic/aiassistlogic.go`：complete/fix/generate/explain 四类 AI 辅助
+- `internal/handler/aiassisthandler.go`：POST /api/v1/ai/assist
+
+### 测试
+- `internal/store/ide_test.go`：WorkspaceCRUD / RepoCRUD / RepoFileCRUD / CommitCRUD / ExperimentRunCRUD（testcontainers PG，race 全绿）
+
+### 文档
+- `docs/ide-workspace.md`：完整使用说明（7 步上手 + API 端点表 + 数据模型 + 架构图）
+
 ## [Unreleased] — 机器学习实验与模型管理模块（0.5.0 → 0.6.0）
 
 ### M1 模型版本管理（消融实验/变量控制）
