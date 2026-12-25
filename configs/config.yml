@@ -96,8 +96,20 @@ gateway:
       baseUrl: https://ark.cn-beijing.volces.com/api/v3
       apiKeyEnv: ARK_API_KEY
       timeoutSeconds: 120
+    - name: mock-local
+      type: openai_compatible # 本地 mock 上游（压测用）
+      baseUrl: http://localhost:9999
+      timeoutSeconds: 5
   # 模型别名目录：bindings 顺序即 fallback 顺序；Weight 用于灰度/Canary 加权
   models:
+    - alias: mock-model
+      capabilities: [chat, completion]
+      contextWindow: 32768
+      bindings:
+        - provider: mock-local
+          weight: 100
+          inputPricePerMillion: 0
+          outputPricePerMillion: 0
     - alias: qwen2.5-0.5b-instruct
       capabilities: [chat, completion]
       contextWindow: 32768
