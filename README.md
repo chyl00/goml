@@ -27,6 +27,18 @@
 | 📈 **实验追踪（B）** | MLflow Tracking Server（PostgreSQL backend + MinIO artifact store），训练过程自动记录参数/指标/产物，支持实验对比与指标历史曲线 |
 | 🗂️ **模型资产管理（B）** | MLflow Model Registry 注册/版本查询/Staging→Production 生命周期；MinIO 统一存储数据集、Checkpoint、模型与 MLflow artifacts |
 | 🛠️ **工程化** | gofmt 门禁 + 集成测试（PG/Redis service 容器）+ Docker 多阶段构建 + Helm Chart |
+| 🎮 **推理 Playground** | 在线试模型，不部署服务直接路由 provider，含延迟 + token 用量 |
+| 🚀 **Quick Start** | 首次引导，3 步跑通第一个任务（echo → 训练 → 推理） |
+| 📊 **实时进度流** | 结构化 SSE 推送 progress/loss/epoch/eta，进度条 + loss 曲线 |
+| 🖼️ **模板画廊** | 预置场景一键部署（训练/推理/数据处理） |
+| 📦 **批量推理** | 异步批量推理 API，一次提交 N 条，单次配额扣减 |
+| 💰 **成本预估** | 训练前预估 GPU 时长 × 单价 = 总成本 |
+| 🔄 **版本对比** | 模型版本评测分数并排对比 |
+| 🔔 **预算告警** | 80% 阈值预警（飞书 webhook），避免超限后服务中断 |
+| 📈 **自定义仪表盘** | 按自己关注的指标组合仪表盘 |
+| 🔐 **Key 作用域** | API Key 模型级/项目级白名单 |
+| 📋 **Webhook 模板** | 预置通知模板（飞书/PagerDuty/Slack） |
+| ⭐ **收藏** | 常用模型/模板/任务 spec 一键复用 |
 
 ---
 

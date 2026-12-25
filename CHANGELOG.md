@@ -1,5 +1,30 @@
 # Changelog
 
+## [Unreleased] — 12 项用户体验增强（0.4.0 → 0.5.0）
+
+### 核心体验优化（P0）
+- F1 推理 Playground：`POST /api/v1/inference/playground` — 在线试模型，不部署服务直接路由 provider
+- F2 Quick Start 向导：`GET /api/v1/quickstart` — 首次引导，3 步跑通第一个任务
+- F3 实时进度流：`GET /api/v1/tasks/:id/progress` — 结构化 SSE（progress/loss/epoch/eta）
+- F4 模板画廊：`GET /api/v1/templates/gallery` — 预置场景一键部署
+
+### 高频场景增强（P1）
+- F5 批量推理：`POST /v1/chat/completions/batch` + `GET /v1/batch/:id` — 异步批量推理
+- F6 成本预估：`GET /api/v1/training/cost-estimate` — GPU 时长 × 单价
+- F7 版本对比：`GET /api/v1/models/:name/versions/compare` — 评测分数并排
+- F8 预算告警：PrometheusRule 80% 预警 + 飞书 webhook
+- F10 Key 作用域：`allowedModels`/`allowedProjects` — store 层已有，API 暴露
+
+### 个性化增值（P2-P3）
+- F9 自定义仪表盘：`POST/GET /api/v1/dashboards` — 面板配置存储
+- F11 Webhook 模板：`GET/POST /api/v1/webhook-templates` — 预置通知模板
+- F12 收藏：`POST/GET/DELETE /api/v1/favorites` — 常用资源快捷访问
+
+### 新增文件
+- logic：playgroundlogic / quickstartlogic / templategallerylogic / batchinferencelogic / costestimatelogic / modellogic / dashboardlogic / webhooktemplatelogic / favoritelogic
+- handler：playgroundhandler / quickstarthandler / progresshandler / templategalleryhandler / batchhandler / costestimatehandler / modelcomparehandler / dashboardhandler / webhooktemplatehandler / favoritehandler
+- migration：021_batch_inference / 022_dashboard / 023_api_key_scopes / 024_webhook_template / 025_favorites
+
 ## [Unreleased] — 多租户命名空间隔离（0.3.0 → 0.4.0）
 
 ### 多租户隔离

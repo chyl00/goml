@@ -22,12 +22,12 @@ internal/
   constants/    常量（APIPrefix 等）
   errcode/      错误码枚举 + HTTP 映射（唯一错误出口）
   types/        HTTP 契约（请求/响应 DTO，无逻辑）
-  model/        领域模型（Task/TrainingJob/InferenceService，无 IO）
-  store/        仓储层（唯一写 SQL 的地方，返回 model.*）
-  logic/        业务逻辑（编排 store + 校验，返回哨兵错误）
-  handler/      HTTP 适配（参数绑定 → logic → errcode 写响应）
+  model/        领域模型（Task/TrainingJob/InferenceService/Project/Dashboard/Favorite，无 IO）
+  store/        仓储层（唯一写 SQL 的地方，返回 model.*；按资源分文件：task/training/inference/governance/pipeline/project）
+  logic/        业务逻辑（编排 store + 校验，返回哨兵错误；含 playground/quickstart/templategallery/batch/costestimate/modelcompare/dashboard/webhooktemplate/favorite/projectlogic）
+  handler/      HTTP 适配（参数绑定 → logic → errcode 写响应；routes.go 集中注册 + RoleTable RBAC）
   gateway/      推理网关（独立鉴权体系，不依赖 logic 层）
-  k8s/          K8s 控制器（CRD 类型 + reconcile）
+  k8s/          K8s 控制器（CRD 类型 + reconcile；含 namespace.go 多租户 namespace provision）
   scheduler/    调度对账（事件驱动 + 定时兜底）
   auth/ ratelimit/ metrics/ tracing/ migration/ mlflow/ provider/
   webhook/ eventbus/ queue/ cache/ limiter/ redisx/ svc/ cron/
@@ -85,3 +85,35 @@ config ← 任意层（读配置）
 4. **错误出口唯一**：业务错误一律经 `errcode` + logic 哨兵错误，handler 只调 `WriteLogicError`，禁止散落 switch
 5. **版本规则**：公共模块（util/errcode/types）变更走 semver minor；Chart 版本与功能里程碑同步（CHANGELOG.md 登记）
 6. **每季度架构盘点**：按本方案第二节分层图核对依赖方向，清理违规引用
+
+## 六、0.4.0+ 新增模块（多租户 + 用户体验增强）
+
+### 多租户命名空间隔离（0.4.0）
+
+```
+model.Project ──> store/project.go ──> logic/projectlogic.go ──> handler/projecthandler.go
+                                       └──> k8s/namespace.go（EnsureNamespace + ResourceQuota）
+```
+
+- 创建项目时自动 provision K8s namespace + ResourceQuota（CPU/GPU 配额），删除项目级联清理
+- API Key / Usage 查询强制 project 过滤（空 project 返回空，不泄露全表）
+
+### 用户体验增强（0.5.0，12 项）
+
+| 功能 | logic 文件 | 数据源 |
+|---|---|---|
+| F1 Playground | playgroundlogic.go | gateway.PlaygroundCall（不部署服务直连 provider） |
+| F2 Quick Start | quickstartlogic.go | 静态步骤定义（3 步上手） |
+| F3 进度流 | tasklogic.go StreamProgress | task_event 表增量推送（结构化 SSE） |
+| F4 模板画廊 | templategallerylogic.go | 静态预置模板（llm/vision/training/data/batch） |
+| F5 批量推理 | batchinferencelogic.go | batch_inference 表（异步处理 + 单次配额扣减） |
+| F6 成本预估 | costestimatelogic.go | GPU 时长 × 单价（纯计算，无 IO） |
+| F7 版本对比 | modellogic.go | model_version_eval 评测表并排 |
+| F8 预算告警 | —（Helm PrometheusRule） | budget.enabled + warningRatio 配置 |
+| F9 仪表盘 | dashboardlogic.go | dashboard 表（JSONB 配置，多租户 userId 隔离） |
+| F10 Key 作用域 | —（store 层校验） | api_key.allowedModels/allowedProjects |
+| F11 Webhook 模板 | webhooktemplatelogic.go | webhook_template 表（预置 + 自定义） |
+| F12 收藏 | favoritelogic.go | favorite 表（userId 多租户隔离） |
+
+**分层约束**：新增 logic 文件均遵循 `logic → store → model` 单向依赖；F5 批量推理经 gateway
+复用 Playground 路由（不绕过网关鉴权）；F9/F12 按 userId 过滤实现多租户数据隔离。

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Mini Compute Platform API
-  version: 0.2.0
+  version: 0.5.0
   description: |
     通用计算平台（任务提交 / 训练平台 / MaaS 推理网关）REST API。
     鉴权：平台 JWT（Bearer，除 /auth/login 与 /v1/* 外）；
@@ -24,6 +24,8 @@ tags:
   - name: Inference
   - name: Gateway
   - name: Governance
+  - name: Projects
+  - name: UX
 
 paths:
   /api/v1/auth/login:
@@ -95,6 +97,14 @@ paths:
       responses:
         '200': {description: text/event-stream}
 
+  /api/v1/tasks/{id}/progress:
+    get:
+      tags: [Tasks, UX]
+      summary: F3 实时进度流（结构化 SSE：progress/loss/epoch/eta）
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: text/event-stream}
+
   /api/v1/tasks/{id}/dag:
     get:
       tags: [Tasks]
@@ -102,6 +112,112 @@ paths:
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses:
         '200': {description: DAG 图, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/stats:
+    get:
+      tags: [Tasks]
+      summary: 平台统计（各 phase 任务计数 + 各并发分组 running 数）
+      responses:
+        '200': {description: 统计数据, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/cron:
+    post:
+      tags: [Tasks]
+      summary: 创建 Cron 定时任务（表达式如 "0 2 * * *"）
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/CronReq'}}}
+      responses:
+        '201': {$ref: '#/components/responses/TaskOK'}
+    get:
+      tags: [Tasks]
+      summary: Cron 定时任务列表
+      responses:
+        '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/cron/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      tags: [Tasks]
+      summary: Cron 定时任务详情（含上次触发时间 lastRunAt）
+      responses:
+        '200': {description: 详情, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+    delete:
+      tags: [Tasks]
+      summary: 删除 Cron 定时任务（admin 专属）
+      responses:
+        '200': {description: 删除结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/templates:
+    post:
+      tags: [Tasks]
+      summary: 创建任务模板（预定义镜像/命令/超时，提交时引用）
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/TemplateReq'}}}
+      responses:
+        '201': {$ref: '#/components/responses/TaskOK'}
+    get:
+      tags: [Tasks]
+      summary: 任务模板列表
+      responses:
+        '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/templates/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      tags: [Tasks]
+      summary: 模板详情
+      responses:
+        '200': {description: 详情, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+    delete:
+      tags: [Tasks]
+      summary: 删除模板（admin 专属）
+      responses:
+        '200': {description: 删除结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/templates/gallery:
+    get:
+      tags: [UX]
+      summary: F4 模板画廊（预置场景一键部署）
+      parameters:
+        - {in: query, name: category, schema: {type: string, description: 分类过滤（llm/vision/training/data/batch）}}
+      responses:
+        '200': {description: 画廊列表, content: {application/json: {schema: {$ref: '#/components/schemas/TemplateGalleryResp'}}}}
+
+  /api/v1/audit:
+    get:
+      tags: [Governance]
+      summary: 审计日志（admin 专属，query 参数 resource/resourceId/limit）
+      parameters:
+        - {in: query, name: resource, schema: {type: string}}
+        - {in: query, name: resourceId, schema: {type: string}}
+        - {in: query, name: limit, schema: {type: integer, default: 50}}
+      responses:
+        '200': {description: 审计日志, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/clusters:
+    post:
+      tags: [Governance]
+      summary: 注册集群（admin 专属）
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/ClusterReq'}}}
+      responses:
+        '201': {$ref: '#/components/responses/TaskOK'}
+    get:
+      tags: [Governance]
+      summary: 已注册集群列表
+      responses:
+        '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/clusters/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    delete:
+      tags: [Governance]
+      summary: 注销集群（admin 专属）
+      responses:
+        '200': {description: 注销结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
 
   /api/v1/training-jobs:
     post:
@@ -118,13 +234,161 @@ paths:
       responses:
         '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
 
+  /api/v1/training-jobs/clone:
+    post:
+      tags: [Training]
+      summary: 克隆训练任务（基于已有任务快速复制提交）
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/CloneTrainingReq'}}}
+      responses:
+        '201': {$ref: '#/components/responses/TaskOK'}
+
+  /api/v1/training-jobs/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      tags: [Training]
+      summary: 训练任务详情（phase/attempt/checkpointS3Uri/modelVersion）
+      responses:
+        '200': {description: 详情, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+    put:
+      tags: [Training]
+      summary: 更新训练任务（暂停/恢复等）
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/UpdateTrainingReq'}}}
+      responses:
+        '200': {description: 更新结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/training-jobs/{id}/cancel:
+    post:
+      tags: [Training]
+      summary: 取消训练任务
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: 取消结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
   /api/v1/training-jobs/{id}/retry:
     post:
       tags: [Training]
-      summary: 重试训练任务
+      summary: 重试训练任务（按退避策略）
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses:
         '200': {description: 重试结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/training-jobs/{id}/logs:
+    get:
+      tags: [Training]
+      summary: 训练日志（SSE，?rank=0 指定 rank）
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - {in: query, name: rank, schema: {type: integer, default: 0}}
+      responses:
+        '200': {description: text/event-stream}
+
+  /api/v1/training/cost-estimate:
+    get:
+      tags: [UX]
+      summary: F6 训练成本预估（GPU 时长 × 单价）
+      parameters:
+        - {in: query, name: workers, required: true, schema: {type: integer}}
+        - {in: query, name: gpuPerWorker, required: true, schema: {type: integer}}
+        - {in: query, name: timeoutSeconds, required: true, schema: {type: integer}}
+      responses:
+        '200': {description: 预估结果, content: {application/json: {schema: {$ref: '#/components/schemas/CostEstimateResp'}}}}
+
+  /api/v1/experiments:
+    get:
+      tags: [MLflow]
+      summary: MLflow 实验列表
+      responses:
+        '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/experiments/{id}/runs:
+    get:
+      tags: [MLflow]
+      summary: 实验下 Run 列表
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/experiments/{id}/compare:
+    get:
+      tags: [MLflow]
+      summary: 实验 Run 对比（指标并排）
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: 对比结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/runs/{runId}:
+    get:
+      tags: [MLflow]
+      summary: Run 详情（参数/指标/产物）
+      parameters:
+        - {in: path, name: runId, required: true, schema: {type: string}}
+      responses:
+        '200': {description: Run 详情, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/models/register:
+    post:
+      tags: [MLflow]
+      summary: 注册模型（MLflow Registry）
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/ModelRegisterReq'}}}
+      responses:
+        '201': {$ref: '#/components/responses/TaskOK'}
+
+  /api/v1/models:
+    get:
+      tags: [MLflow]
+      summary: 已注册模型列表
+      responses:
+        '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/models/{name}/versions:
+    get:
+      tags: [MLflow]
+      summary: 模型版本列表
+      parameters:
+        - {in: path, name: name, required: true, schema: {type: string}}
+      responses:
+        '200': {description: 版本列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/models/{name}/versions/compare:
+    get:
+      tags: [UX]
+      summary: F7 模型版本对比（评测分数并排）
+      parameters:
+        - {in: path, name: name, required: true, schema: {type: string}}
+        - {in: query, name: v1, required: true, schema: {type: string}}
+        - {in: query, name: v2, required: true, schema: {type: string}}
+      responses:
+        '200': {description: 对比结果, content: {application/json: {schema: {$ref: '#/components/schemas/ModelVersionCompareResp'}}}}
+
+  /api/v1/models/{name}/versions/{version}/stage:
+    post:
+      tags: [MLflow]
+      summary: 版本生命周期迁移（Staging → Production，admin 专属）
+      parameters:
+        - {in: path, name: name, required: true, schema: {type: string}}
+        - {in: path, name: version, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/StageTransitionReq'}}}
+      responses:
+        '200': {description: 迁移结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/models/{name}/versions/{version}/deploy:
+    post:
+      tags: [Inference]
+      summary: 一键部署模型版本到推理服务
+      parameters:
+        - {in: path, name: name, required: true, schema: {type: string}}
+        - {in: path, name: version, required: true, schema: {type: string}}
+      responses:
+        '200': {description: 部署结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
 
   /api/v1/pipelines:
     post:
@@ -135,6 +399,27 @@ paths:
         content: {application/json: {schema: {$ref: '#/components/schemas/PipelineReq'}}}
       responses:
         '201': {$ref: '#/components/responses/TaskOK'}
+    get:
+      tags: [Pipelines]
+      summary: 流水线列表
+      responses:
+        '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/pipelines/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      tags: [Pipelines]
+      summary: 流水线详情（含各步骤时间线）
+      responses:
+        '200': {description: 详情, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/pipelines/{id}/retry:
+    post:
+      tags: [Pipelines]
+      summary: 重试整条流水线
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: 重试结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
 
   /api/v1/inference-services:
     post:
@@ -151,6 +436,29 @@ paths:
       summary: 推理服务列表
       responses:
         '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/inference-services/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      tags: [Inference]
+      summary: 推理服务详情
+      responses:
+        '200': {description: 详情, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+    put:
+      tags: [Inference]
+      summary: 更新推理服务（副本/镜像/参数）
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/UpdateInferenceReq'}}}
+      responses:
+        '200': {description: 更新结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+    delete:
+      tags: [Inference]
+      summary: 删除推理服务（admin 专属）
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: 删除结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
 
   /api/v1/inference-services/{id}/scale:
     post:
@@ -191,6 +499,89 @@ paths:
       responses:
         '200': {description: 血缘, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
 
+  /api/v1/inference/stats:
+    get:
+      tags: [Inference]
+      summary: 推理服务统计（副本/延迟/吞吐）
+      responses:
+        '200': {description: 统计, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/inference/requests:
+    get:
+      tags: [Inference]
+      summary: 推理请求台账（provider/model/延迟/token/成本）
+      responses:
+        '200': {description: 台账, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/inference/playground:
+    post:
+      tags: [UX]
+      summary: F1 推理 Playground（在线试模型，不部署服务直接路由 provider）
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/PlaygroundReq'}}}
+      responses:
+        '200': {description: 试模型结果, content: {application/json: {schema: {$ref: '#/components/schemas/PlaygroundResp'}}}}
+
+  /api/v1/quickstart:
+    get:
+      tags: [UX]
+      summary: F2 Quick Start 向导（3 步跑通第一个任务）
+      parameters:
+        - {in: query, name: action, schema: {type: string, description: create-task | training | inference（空 = 全部）}}
+      responses:
+        '200': {description: 向导步骤, content: {application/json: {schema: {$ref: '#/components/schemas/QuickStartResp'}}}}
+
+  /api/v1/llm/providers:
+    get:
+      tags: [Governance]
+      summary: 厂商目录（脱敏 Provider 信息）
+      responses:
+        '200': {description: 厂商列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/llm/models:
+    get:
+      tags: [Governance]
+      summary: 模型目录（本地推理服务 + 云厂商绑定）
+      responses:
+        '200': {description: 模型列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/inference/api-keys:
+    post:
+      tags: [Governance]
+      summary: 创建 API Key（仅创建时返回明文，存储只留哈希；支持模型/项目白名单 + RPM/TPM/预算）
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/APIKeyCreateReq'}}}
+      responses:
+        '201': {description: 创建结果, content: {application/json: {schema: {$ref: '#/components/schemas/APIKeyCreatedResp'}}}}
+
+  /api/v1/inference/api-keys:
+    get:
+      tags: [Governance]
+      summary: API Key 列表（脱敏）
+      responses:
+        '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/inference/api-keys/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    delete:
+      tags: [Governance]
+      summary: 吊销 API Key（admin 专属）
+      responses:
+        '200': {description: 吊销结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/inference/usage:
+    get:
+      tags: [Governance]
+      summary: Token 成本台账（query 参数 project/apiKey/model）
+      parameters:
+        - {in: query, name: project, schema: {type: string}}
+        - {in: query, name: apiKey, schema: {type: string}}
+        - {in: query, name: model, schema: {type: string}}
+      responses:
+        '200': {description: 台账, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
   /api/v1/inference/usage/summary:
     get:
       tags: [Governance]
@@ -209,6 +600,124 @@ paths:
         - {in: query, name: provider, schema: {type: string}}
       responses:
         '200': {description: 窗口统计, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/inference/evaluations:
+    post:
+      tags: [Governance]
+      summary: 提交评测（真实路由执行 Golden Set，质量/延迟/成本 + 门禁判定）
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/CreateInferenceEvaluationReq'}}}
+      responses:
+        '201': {$ref: '#/components/responses/TaskOK'}
+    get:
+      tags: [Governance]
+      summary: 评测列表
+      responses:
+        '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/inference/evaluations/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      tags: [Governance]
+      summary: 评测详情（含门禁判定）
+      responses:
+        '200': {description: 详情, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/dashboards:
+    post:
+      tags: [UX]
+      summary: F9 创建自定义仪表盘（面板配置存储）
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/DashboardReq'}}}
+      responses:
+        '201': {$ref: '#/components/responses/TaskOK'}
+    get:
+      tags: [UX]
+      summary: 自定义仪表盘列表
+      responses:
+        '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/DashboardResp'}}}}
+
+  /api/v1/webhook-templates:
+    get:
+      tags: [UX]
+      summary: F11 Webhook 模板列表（预置 + 自定义）
+      responses:
+        '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/WebhookTemplateResp'}}}}
+
+  /api/v1/webhook-templates:
+    post:
+      tags: [UX]
+      summary: F11 创建 Webhook 模板（URL/payload 含 {{字段}} 占位符）
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/WebhookTemplateReq'}}}
+      responses:
+        '201': {$ref: '#/components/responses/TaskOK'}
+
+  /api/v1/favorites:
+    post:
+      tags: [UX]
+      summary: F12 添加收藏（常用资源快捷访问）
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/FavoriteReq'}}}
+      responses:
+        '201': {$ref: '#/components/responses/TaskOK'}
+    get:
+      tags: [UX]
+      summary: F12 收藏列表
+      responses:
+        '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/FavoriteResp'}}}}
+
+  /api/v1/favorites/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    delete:
+      tags: [UX]
+      summary: F12 取消收藏
+      responses:
+        '200': {description: 删除结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/projects:
+    post:
+      tags: [Projects]
+      summary: 创建项目（自动 provision K8s namespace + ResourceQuota）
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/CreateProjectReq'}}}
+      responses:
+        '201': {$ref: '#/components/responses/TaskOK'}
+    get:
+      tags: [Projects]
+      summary: 项目列表
+      responses:
+        '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/ProjectResp'}}}}
+
+  /api/v1/projects/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      tags: [Projects]
+      summary: 项目详情
+      responses:
+        '200': {description: 详情, content: {application/json: {schema: {$ref: '#/components/schemas/ProjectResp'}}}}
+
+  /api/v1/projects/{id}:
+    put:
+      tags: [Projects]
+      summary: 更新项目（配额/负责人）
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/UpdateProjectReq'}}}
+      responses:
+        '200': {description: 更新结果, content: {application/json: {schema: {$ref: '#/components/schemas/ProjectResp'}}}}
+    delete:
+      tags: [Projects]
+      summary: 删除项目（级联删除 K8s namespace + 全部资源，admin 专属）
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: 删除结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
 
   /v1/chat/completions:
     post:
@@ -235,6 +744,26 @@ paths:
             X-Cache: {schema: {type: string, enum: [HIT, MISS]}}
         '429': {$ref: '#/components/responses/RateLimited'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /v1/chat/completions/batch:
+    post:
+      tags: [Gateway, UX]
+      summary: F5 批量推理（异步批量，一次提交 N 条，单次配额扣减）
+      security: []
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/BatchInferenceReq'}}}
+      responses:
+        '202': {description: 已受理, content: {application/json: {schema: {$ref: '#/components/schemas/BatchInferenceResp'}}}}
+
+  /v1/batch/{id}:
+    get:
+      tags: [Gateway, UX]
+      summary: F5 批量推理任务状态
+      security: []
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: 批量状态, content: {application/json: {schema: {$ref: '#/components/schemas/BatchInferenceStatus'}}}}
 
   /v1/models:
     get:
@@ -325,6 +854,38 @@ components:
         spot: {type: boolean}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
+    CronReq:
+      type: object
+      required: [id, schedule, image]
+      properties:
+        id: {type: string}
+        schedule: {type: string, description: Cron 表达式（如 "0 2 * * *"）}
+        image: {type: string}
+        command: {type: array, items: {type: string}}
+        timeoutSeconds: {type: integer}
+        backoffLimit: {type: integer}
+        concurrencyGroup: {type: string}
+        labels: {type: object, additionalProperties: {type: string}}
+    TemplateReq:
+      type: object
+      required: [id, name, image]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        image: {type: string}
+        command: {type: array, items: {type: string}}
+        timeoutSeconds: {type: integer}
+        backoffLimit: {type: integer}
+        concurrencyGroup: {type: string}
+        labels: {type: object, additionalProperties: {type: string}}
+    ClusterReq:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        endpoint: {type: string, description: K8s API Server 地址}
+        namespace: {type: string}
     SubmitTrainingReq:
       type: object
       required: [id]
@@ -340,6 +901,30 @@ components:
         experimentName: {type: string}
         modelName: {type: string, description: 训练成功后注册模型名}
         backoffLimit: {type: integer}
+    CloneTrainingReq:
+      type: object
+      required: [sourceId, id]
+      properties:
+        sourceId: {type: string, description: 源训练任务 ID}
+        id: {type: string, description: 新任务 ID（幂等键）}
+        overrides: {type: object, additionalProperties: {type: string}, description: 覆盖字段（workers/gpuPerWorker/config 等）}
+    UpdateTrainingReq:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        backoffLimit: {type: integer}
+    ModelRegisterReq:
+      type: object
+      required: [name, runId]
+      properties:
+        name: {type: string, description: 模型名（MLflow Registry）}
+        runId: {type: string, description: 来源 MLflow Run ID}
+        description: {type: string}
+    StageTransitionReq:
+      type: object
+      required: [stage]
+      properties:
+        stage: {type: string, enum: [Staging, Production, Archived]}
     PipelineReq:
       type: object
       required: [id, modelName]
@@ -366,6 +951,13 @@ components:
         gpuPerReplica: {type: integer}
         maxConcurrency: {type: integer}
         serviceType: {type: string, enum: [NodePort, ClusterIP]}
+    UpdateInferenceReq:
+      type: object
+      properties:
+        replicas: {type: integer, minimum: 1}
+        image: {type: string}
+        modelVersion: {type: string}
+        maxConcurrency: {type: integer}
     ChatCompletionReq:
       type: object
       required: [model, messages]
@@ -395,3 +987,241 @@ components:
               owned_by: {type: string}
               source: {type: string, enum: [local, catalog]}
               contextWindow: {type: integer}
+    APIKeyCreateReq:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        project: {type: string, description: 所属项目（多租户隔离）}
+        rpmLimit: {type: integer, description: RPM 限制（0 = 不限制）}
+        tpmLimit: {type: integer, description: TPM 限制}
+        tokenBudgetDaily: {type: integer, description: 日 token 预算（0 = 不限制）}
+        allowedModels: {type: array, items: {type: string}, description: F10 模型级白名单（空 = 全部模型）}
+        allowedProjects: {type: array, items: {type: string}, description: F10 项目级白名单（空 = 全部项目）}
+        expiresAt: {type: string, format: date-time}
+    APIKeyCreatedResp:
+      type: object
+      properties:
+        id: {type: string}
+        key: {type: string, description: 仅创建时返回一次明文（存储只留 SHA-256 哈希）}
+    CreateInferenceEvaluationReq:
+      type: object
+      required: [model, samples]
+      properties:
+        model: {type: string}
+        samples:
+          type: array
+          items:
+            type: object
+            properties:
+              input: {}
+              expected: {}
+        maxTokens: {type: integer}
+        temperature: {type: number}
+        passRateMin: {type: number, minimum: 0, maximum: 1, description: 质量门禁：通过率下限（如 0.8）}
+        avgLatencyMaxMs: {type: number, description: 延迟门禁上限（ms）}
+    # ---- 多租户 Project ----
+    CreateProjectReq:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string, description: 项目 ID（幂等键）}
+        name: {type: string, description: 项目名称（唯一 = K8s namespace 名）}
+        namespace: {type: string, description: 可选 K8s namespace（空 = 用 name）}
+        owner: {type: string, description: 项目负责人}
+        tokenBudgetDaily: {type: integer, description: 日 token 预算（0 = 不限制）}
+        tpmLimit: {type: integer, description: TPM 限制（0 = 不限制）}
+        cpuRequest: {type: integer, description: CPU 请求配额（millicores）}
+        gpuRequest: {type: integer, description: GPU 请求配额}
+        enabled: {type: boolean, default: true}
+    UpdateProjectReq:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        namespace: {type: string}
+        owner: {type: string}
+        tokenBudgetDaily: {type: integer}
+        tpmLimit: {type: integer}
+        cpuRequest: {type: integer}
+        gpuRequest: {type: integer}
+        enabled: {type: boolean}
+    ProjectResp:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        namespace: {type: string}
+        owner: {type: string}
+        tokenBudgetDaily: {type: integer}
+        tpmLimit: {type: integer}
+        cpuRequest: {type: integer}
+        gpuRequest: {type: integer}
+        enabled: {type: boolean}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    # ---- F1 Playground ----
+    PlaygroundReq:
+      type: object
+      required: [model, messages]
+      properties:
+        model: {type: string}
+        messages:
+          type: array
+          items:
+            type: object
+            properties:
+              role: {type: string}
+              content: {}
+        temperature: {type: number}
+        maxTokens: {type: integer}
+    PlaygroundResp:
+      type: object
+      properties:
+        content: {type: string, description: 模型输出}
+        model: {type: string, description: 实际路由的模型}
+        provider: {type: string, description: 实际路由的 provider}
+        latencyMs: {type: number}
+        promptTokens: {type: integer}
+        completionTokens: {type: integer}
+        totalCost: {type: number, description: 成本（USD）}
+    # ---- F2 Quick Start ----
+    QuickStartResp:
+      type: object
+      properties:
+        steps:
+          type: array
+          items:
+            type: object
+            properties:
+              action: {type: string, description: create-task | training | inference}
+              title: {type: string}
+              message: {type: string}
+              exampleSpec: {description: 该步骤示例 spec（JSON）}
+    # ---- F4 模板画廊 ----
+    TemplateGalleryItem:
+      type: object
+      properties:
+        name: {type: string}
+        category: {type: string, description: llm/vision/training/data/batch}
+        description: {type: string}
+        exampleSpec: {description: 示例 spec（JSON）}
+    TemplateGalleryResp:
+      type: object
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/TemplateGalleryItem'}
+    # ---- F5 批量推理 ----
+    BatchInferenceReq:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/PlaygroundReq'}
+    BatchInferenceResp:
+      type: object
+      properties:
+        batchId: {type: string}
+        count: {type: integer}
+    BatchInferenceStatus:
+      type: object
+      properties:
+        batchId: {type: string}
+        status: {type: string, enum: [pending, running, completed, failed]}
+        total: {type: integer}
+        completed: {type: integer}
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              index: {type: integer}
+              model: {type: string}
+              provider: {type: string}
+              content: {type: string}
+              status: {type: integer}
+              latencyMs: {type: number}
+              promptTokens: {type: integer}
+              completionTokens: {type: integer}
+              error: {type: string}
+        createdAt: {type: string, format: date-time}
+    # ---- F6 成本预估 ----
+    CostEstimateResp:
+      type: object
+      properties:
+        gpuHours: {type: number}
+        estimatedCost: {type: number, description: 预估成本（USD）}
+    # ---- F7 版本对比 ----
+    ModelVersionCompareItem:
+      type: object
+      properties:
+        version: {type: string}
+        runId: {type: string}
+        avgScore: {type: number}
+        avgLatencyMs: {type: number}
+        evalCount: {type: integer}
+    ModelVersionCompareResp:
+      type: object
+      properties:
+        model: {type: string}
+        v1: {$ref: '#/components/schemas/ModelVersionCompareItem'}
+        v2: {$ref: '#/components/schemas/ModelVersionCompareItem'}
+    # ---- F9 仪表盘 ----
+    DashboardReq:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string, description: 仪表盘 ID（幂等键）}
+        name: {type: string}
+        config: {description: 仪表盘配置（JSON：面板布局/指标等）}
+    DashboardResp:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        config: {description: 仪表盘配置（JSON）}
+        userId: {type: string}
+        createdAt: {type: string, format: date-time}
+    # ---- F11 Webhook 模板 ----
+    WebhookTemplateReq:
+      type: object
+      required: [name, eventType, urlTemplate, payloadTemplate]
+      properties:
+        name: {type: string}
+        eventType: {type: string, description: task.failed / inference.error / training.completed ...}
+        urlTemplate: {type: string, description: "URL 模板（含 {{事件字段}} 占位符）"}
+        payloadTemplate:
+          type: object
+          additionalProperties: true
+          description: payload 模板（JSON，含 {{占位符}}）
+    WebhookTemplateResp:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        eventType: {type: string}
+        urlTemplate: {type: string}
+        payloadTemplate:
+          type: object
+          additionalProperties: true
+        createdAt: {type: string, format: date-time}
+    # ---- F12 收藏 ----
+    FavoriteReq:
+      type: object
+      required: [id, type]
+      properties:
+        id: {type: string, description: 收藏 ID（幂等键）}
+        type: {type: string, description: project/task/inference ...}
+        spec: {description: 目标资源引用（JSON：id/name 等）}
+    FavoriteResp:
+      type: object
+      properties:
+        id: {type: string}
+        userId: {type: string}
+        type: {type: string}
+        spec: {description: 目标资源引用（JSON）}
+        createdAt: {type: string, format: date-time}

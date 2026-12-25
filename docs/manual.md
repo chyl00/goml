@@ -1,6 +1,6 @@
 # Mini Compute Platform 使用手册
 
-> 版本：0.2.0+ · 适用读者：终端用户（运营/算法工程师）与开发者（二次开发/维护）
+> 版本：0.5.0+ · 适用读者：终端用户（运营/算法工程师）与开发者（二次开发/维护）
 > 交叉引用：[架构方案](architecture.md) · [OpenAPI 契约](openapi.yaml) · [CHANGELOG](/CHANGELOG.md)
 
 **目录**
@@ -132,6 +132,63 @@ curl 'http://localhost:8080/api/v1/inference/canary/stats?model=qwen-plus&provid
 ```bash
 curl -X POST http://localhost:8080/api/v1/inference-services/svc-001/release   # 发布（保存上一可用版本快照）
 curl -X POST http://localhost:8080/api/v1/inference-services/svc-001/rollback # 一键回滚
+```
+
+### 3.5 用户体验增强（12 项）
+
+```bash
+# F1 推理 Playground——在线试模型（不部署服务）
+curl -X POST http://localhost:8080/api/v1/inference/playground \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"model":"qwen-plus","messages":[{"role":"user","content":"hello"}]}'
+
+# F2 Quick Start——首次引导（3 步跑通第一个任务）
+curl http://localhost:8080/api/v1/quickstart
+
+# F3 实时进度流——结构化 SSE（progress/loss/epoch/eta）
+curl -N http://localhost:8080/api/v1/tasks/task-001/progress
+
+# F4 模板画廊——预置场景一键部署
+curl http://localhost:8080/api/v1/templates/gallery
+
+# F5 批量推理——异步批量
+curl -X POST http://localhost:8080/v1/chat/completions/batch \
+  -H 'Authorization: Bearer sk-xxx' -H 'Content-Type: application/json' \
+  -d '{"items":[{"model":"qwen-plus","messages":[{"role":"user","content":"hi"}]},{"model":"qwen-turbo","messages":[{"role":"user","content":"hello"}]}]}'
+curl http://localhost:8080/v1/batch/batch-001
+
+# F6 训练成本预估
+curl 'http://localhost:8080/api/v1/training/cost-estimate?workers=4&gpuPerWorker=1&timeoutSeconds=3600'
+
+# F7 模型版本对比
+curl 'http://localhost:8080/api/v1/models/synthetic-digits-clf/versions/compare?v1=1&v2=2'
+
+# F8 预算告警——80% 阈值预警（PrometheusRule + 飞书 webhook）
+# helm/values.yaml: budget.enabled=true + budget.dailyPerProject + budget.warningRatio
+
+# F9 自定义仪表盘
+curl -X POST http://localhost:8080/api/v1/dashboards \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"my-dashboard","panels":[{"title":"任务成功率","query":"sum(rate(task_succeeded_total[5m]))"}]}'
+curl http://localhost:8080/api/v1/dashboards
+
+# F10 API Key 作用域（模型级/项目级白名单）
+curl -X POST http://localhost:8080/api/v1/inference/api-keys \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"id":"key-002","name":"scoped-key","project":"team-a","allowedModels":["qwen-plus"],"allowedProjects":["team-a"]}'
+
+# F11 Webhook 模板
+curl http://localhost:8080/api/v1/webhook-templates
+curl -X POST http://localhost:8080/api/v1/webhook-templates \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"train-done","eventType":"training.completed","urlTemplate":"https://feishu.cn/webhook/{{token}}","payloadTemplate":{"msg":"训练 {{jobId}} 完成"}}'
+
+# F12 收藏
+curl -X POST http://localhost:8080/api/v1/favorites \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"id":"fav-001","type":"template","spec":{"id":"mnist-train"}}'
+curl http://localhost:8080/api/v1/favorites
+curl -X DELETE http://localhost:8080/api/v1/favorites/fav-001
 ```
 
 ## 1.4 常见问题排查
