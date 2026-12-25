@@ -211,7 +211,9 @@ func (l *InferenceLogic) CreateEvaluation(req *types.CreateInferenceEvaluationRe
 	modelName := req.Model
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		// 异步评测：继承请求 ctx 的值但不继承取消信号（WithoutCancel），
+		// 请求完成后 goroutine 仍可运行 10 分钟；服务关闭时 write 失败会被日志捕获
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(l.ctx), 10*time.Minute)
 		defer cancel()
 		upd := &model.InferenceEvaluation{ID: evalID, Model: modelName, TotalSamples: len(samples), Status: "Failed"}
 		if l.svcCtx.Gateway == nil {
