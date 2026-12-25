@@ -90,6 +90,15 @@ func (l *TrainingLogic) Submit(req *types.SubmitTrainingReq) (*types.TrainingJob
 		req.GPUPerWorker = 0
 	}
 
+	// 租户配额检查：submitter 的 Running 训练任务数不超过配额
+	if l.svcCtx.Config.Quota.SubmitQuota != nil {
+		if limit, ok := l.svcCtx.Config.Quota.SubmitQuota[req.Submitter]; ok && limit > 0 {
+			if err := l.checkTrainingQuota(l.ctx, req.Submitter, limit); err != nil {
+				return nil, 429, fmt.Errorf("quota exceeded: %w", err)
+			}
+		}
+	}
+
 	// 提交前配置校验（dry-run）：解析 YAML config，校验关键字段范围
 	if req.Config != "" {
 		var cfg map[string]any
@@ -192,6 +201,24 @@ func (l *TrainingLogic) GetTrainingJob(id string) (*types.TrainingJobResp, error
 		resp.Diagnosis = diagnoseTrainingError(t.Message, t.Config)
 	}
 	return resp, nil
+}
+
+// checkTrainingQuota 检查 submitter 的 Running 训练任务数是否超过配额
+func (l *TrainingLogic) checkTrainingQuota(ctx context.Context, submitter string, limit int) error {
+	jobs, err := l.svcCtx.Store.ListTrainingJobs(ctx, "Running", 10000, 0)
+	if err != nil {
+		return err
+	}
+	count := 0
+	for _, j := range jobs {
+		if j.Submitter == submitter {
+			count++
+		}
+	}
+	if count >= limit {
+		return fmt.Errorf("submitter %s has %d running training jobs, quota limit is %d", submitter, count, limit)
+	}
+	return nil
 }
 
 // diagnoseTrainingError 从失败 message + config 匹配诊断规则
