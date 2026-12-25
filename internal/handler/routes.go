@@ -257,6 +257,21 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 	// metrics.Middleware: func(http.Handler) http.Handler（标准库签名）→ rest.ToMiddleware 转
 	routes = rest.WithMiddleware(rest.ToMiddleware(metrics.Middleware), routes...)
 
+	// 读操作审计中间件：GET 请求记录 actor + resource + timestamp（合规场景）
+	routes = rest.WithMiddleware(rest.ToMiddleware(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				actor := r.Header.Get("X-Submitter")
+				if actor == "" {
+					actor = "anonymous"
+				}
+				resource := r.URL.Path
+				_ = svcCtx.Store.CreateAuditLog(r.Context(), actor, "read", resource, "", nil)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}), routes...)
+
 	for _, r := range routes {
 		server.AddRoute(r)
 	}
