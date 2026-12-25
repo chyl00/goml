@@ -206,12 +206,17 @@ func (s *pgStore) RetryTrainingJob(ctx context.Context, id string) error {
 	if from != string(model.PhaseFailed) {
 		return ErrIllegalTransition
 	}
-	if _, err := tx.ExecContext(ctx, `
+	// 乐观锁：UPDATE 影响 0 行 = 并发已被其他操作改变
+	res, err := tx.ExecContext(ctx, `
 		UPDATE training_job
 		SET phase = 'Pending', job_name = NULL, attempt = 0, message = '',
 		    cancel_requested = FALSE, terminal_at = NULL, updated_at = now()
-		WHERE id = $1 AND phase = 'Failed'`, id); err != nil {
+		WHERE id = $1 AND phase = 'Failed'`, id)
+	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrIllegalTransition
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO training_job_event (job_id, from_phase, to_phase, reason)

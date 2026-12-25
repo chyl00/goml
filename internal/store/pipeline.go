@@ -98,6 +98,7 @@ func (s *pgStore) ListActivePipelines(ctx context.Context, limit int) ([]*model.
 }
 
 // UpdatePipeline 回写流水线可变状态（步骤推进/终态）
+// 注意：phase 是状态机字段，调用方在推进 phase前应先检查当前 phase（乐观锁由调用方保证）
 func (s *pgStore) UpdatePipeline(ctx context.Context, p *model.Pipeline) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE training_pipeline
@@ -133,19 +134,27 @@ func (s *pgStore) RetryPipeline(ctx context.Context, id string) error {
 	if phase != string(model.PhaseFailed) {
 		return ErrIllegalTransition
 	}
-	if _, err := tx.ExecContext(ctx, `
+	// 乐观锁：UPDATE 影响 0 行 = 并发已被其他操作改变
+	res, err := tx.ExecContext(ctx, `
 		UPDATE training_pipeline
 		SET phase = 'Pending', current_step = '', message = '',
 		    data_task_id = '', train_job_id = '', mlflow_run_id = '',
 		    model_version = '', eval_score = 0, attempt = attempt + 1,
 		    terminal_at = NULL, updated_at = now()
-		WHERE id = $1 AND phase = 'Failed'`, id); err != nil {
+		WHERE id = $1 AND phase = 'Failed'`, id)
+	if err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrIllegalTransition
+	}
+	// 事件记录入事务（与状态转移同事务原子）
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO pipeline_step (pipeline_id, step, phase, message)
+		VALUES ($1, 'pipeline', 'Pending', 'manual retry')`, id); err != nil {
 		return err
 	}
-	return s.AddPipelineStep(ctx, id, "pipeline", "Pending", "manual retry")
+	return tx.Commit()
 }
 
 // AddPipelineStep 追加步骤事件（Running/Succeeded/Failed 时间线）
