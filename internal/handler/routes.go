@@ -11,6 +11,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp" // /metrics 端点处理函数
 	"github.com/zeromicro/go-zero/rest"                       // rest.Route / rest.WithMiddleware / rest.ToMiddleware
+	otelhttp "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"base/internal/auth"      // JWT + RBAC 中间件
 	"base/internal/constants" // APIPrefix 等集中常量
@@ -274,6 +275,11 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 			}
 			next.ServeHTTP(w, r)
 		})
+	}), routes...)
+
+	// OTel 追踪中间件：每个请求创建 span（trace_id 贯穿网关 → 上游 provider）
+	routes = rest.WithMiddleware(rest.ToMiddleware(func(next http.Handler) http.Handler {
+		return otelhttp.NewHandler(next, "mini-compute-platform")
 	}), routes...)
 
 	for _, r := range routes {

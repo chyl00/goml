@@ -32,9 +32,11 @@ server:
     REDIS_ADDR: compute-redis:6379
     ADDR: ":8080"
 
-  # 额外环境变量（如 JWT secret）
+  # 额外环境变量（如 JWT secret / OTel 端点）
   extraEnv:
     AUTH_SECRET: ""
+    OTEL_EXPORTER_OTLP_ENDPOINT: "" # 追踪导出端点（tracing.enabled=true 时注入，如 http://otel-collector:4317）
+    OTEL_EXPORTER_OTLP_INSECURE: "true"
 
   service:
     type: ClusterIP

@@ -1,0 +1,73 @@
+{{- if .Values.serviceMonitor.enabled -}}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "mini-compute-platform.fullname" . }}-slo
+  labels:
+    {{- include "mini-compute-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+    release: prometheus
+spec:
+  groups:
+    # ---- SLO 燃尽告警（错误预算）----
+    # 基于 llm 请求错误率与延迟多窗燃尽：短窗快速告警 + 长窗防抖动
+    - name: mini-compute-platform.slo
+      rules:
+        # 错误预算燃尽（14.4 倍速：1h 窗口烧掉 2% 预算即告警）
+        - alert: HighInferenceErrorRate
+          expr: |
+            sum(rate(llm_requests_total{status=~"5.."}[1h])) by (model)
+            / sum(rate(llm_requests_total[1h])) by (model) > 0.02
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "推理错误率超预算（{{ $labels.model }}）"
+            description: "1h 窗口错误率 > 2%，错误预算燃尽 14.4 倍速"
+        # 长窗错误预算（6h 窗口 5% 燃尽）
+        - alert: HighInferenceErrorRateBurnRate
+          expr: |
+            sum(rate(llm_requests_total{status=~"5.."}[6h])) by (model)
+            / sum(rate(llm_requests_total[6h])) by (model) > 0.05
+          for: 30m
+          labels:
+            severity: critical
+          annotations:
+            summary: "推理错误率长窗燃尽（{{ $labels.model }}）"
+            description: "6h 窗口错误率 > 5%，需人工介入"
+        # 延迟预算：P99 超 2s
+        - alert: HighInferenceLatencyP99
+          expr: |
+            histogram_quantile(0.99, sum(rate(llm_request_duration_seconds_bucket[5m])) by (le, model)) > 2
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "推理 P99 延迟超预算（{{ $labels.model }}）"
+        # ---- 平台健康 ----
+        # 队列积压：深度超阈值持续 15m
+        - alert: QueueBacklog
+          expr: compute_queue_depth > {{ .Values.hpa.queueDepthTarget }} * 3
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "任务队列积压"
+            description: "队列深度 {{ $value }} 持续超 3× 目标值"
+        # 调度器对账失败
+        - alert: ReconcileErrors
+          expr: rate(reconcile_errors_total[10m]) > 0.1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "状态对账持续失败"
+        # Pod 频繁重启
+        - alert: PodCrashLooping
+          expr: rate(kube_pod_container_status_restarts_total[15m]) > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Server Pod 频繁重启（{{ $labels.pod }}）"
+{{- end -}}

@@ -136,3 +136,9 @@ gateway:
           inputPricePerMillion: 0.8
           outputPricePerMillion: 2.0
           cachedPricePerMillion: 0.2
+
+# 分布式追踪（OpenTelemetry）
+tracing:
+  enabled: false # 开启后需配置 OTEL_EXPORTER_OTLP_ENDPOINT（OTLP gRPC）或 exporter=stdout（本地调试）
+  exporter: "" # stdout | 空（OTLP）
+  sampleRatio: 1.0 # 采样率（生产建议 0.1~1.0）

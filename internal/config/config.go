@@ -171,6 +171,15 @@ type QuotaConfig struct {
 	SubmitQuota map[string]int `yaml:"submitQuota" json:"submitQuota"`
 }
 
+// TracingConfig 分布式追踪配置（OpenTelemetry）
+type TracingConfig struct {
+	// Enabled 是否启用追踪（未配置导出端点时自动降级 noop）
+	Enabled bool `yaml:"enabled" json:"enabled"`
+	// Exporter 导出通道：stdout（本地调试）或空（OTLP，读 OTEL_EXPORTER_OTLP_ENDPOINT 环境变量）
+	Exporter    string  `yaml:"exporter" json:"exporter"`
+	SampleRatio float64 `yaml:"sampleRatio" json:"sampleRatio"` // 采样率 0-1，默认全采
+}
+
 // RateLimitConfig API 限流配置（对标 AWS Batch 50 TPS / 腾讯云 20/s）
 type RateLimitConfig struct {
 	// Rules 限流规则："METHOD path:tps,METHOD path:tps"
@@ -196,6 +205,7 @@ type Config struct {
 	Minio     MinioConfig     `yaml:"minio" json:"minio"`
 	Training  TrainingConfig  `yaml:"training" json:"training"`
 	Gateway   GatewayConfig   `yaml:"gateway" json:"gateway"`
+	Tracing   TracingConfig   `yaml:"tracing" json:"tracing"`
 }
 
 // DSN 拼接 pgx 可用的连接串
@@ -258,6 +268,9 @@ func Load() (*Config, error) {
 	viper.SetDefault("gateway.canaryMaxErrorRate", 0.5)
 	viper.SetDefault("gateway.canaryMaxAvgLatencyMs", 0)
 	viper.SetDefault("gateway.canaryCooldownSeconds", 60)
+	viper.SetDefault("tracing.enabled", false) // 默认关闭（noop 零开销）
+	viper.SetDefault("tracing.exporter", "")
+	viper.SetDefault("tracing.sampleRatio", 1.0)
 
 	// ---- 环境变量绑定 ----
 	viper.BindEnv("database.host", "DB_HOST")

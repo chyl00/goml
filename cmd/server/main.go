@@ -44,6 +44,7 @@ import (
 	"base/internal/scheduler"
 	"base/internal/store"
 	"base/internal/svc" // 依赖容器（go-zero 约定）
+	"base/internal/tracing"
 )
 
 // concurrencyLimit 单个并发分组允许同时运行的任务数上限
@@ -55,6 +56,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}
+
+	// ---- 分布式追踪（noop 零开销；OTLP 端点由 OTEL_EXPORTER_OTLP_ENDPOINT 注入）----
+	tracing.Init(cfg.Tracing.Enabled, cfg.Tracing.Exporter, cfg.Tracing.SampleRatio)
 
 	// ---- 信号监听 ----
 	// signal.NotifyContext：收到 SIGINT/SIGTERM 时 ctx.Done() 关闭，
