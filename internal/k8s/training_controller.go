@@ -372,6 +372,7 @@ func (c *Client) aggregateTrainingStatus(ctx context.Context, namespace, id stri
 	}
 
 	// Gang 失败清理：保留失败/超时的 worker Job（便于看日志），删除其余仍在跑的 worker
+	// 同时清理 ConfigMap 和全部 worker headless Service（防超重试上限后永久泄漏）
 	if phase == "Failed" || phase == "TimedOut" {
 		background := metav1.DeletePropagationBackground
 		for i := range jobs.Items {
@@ -380,6 +381,12 @@ func (c *Client) aggregateTrainingStatus(ctx context.Context, namespace, id stri
 				continue
 			}
 			_ = c.clientset.BatchV1().Jobs(namespace).Delete(ctx, j.Name, metav1.DeleteOptions{PropagationPolicy: &background})
+		}
+		// 清理 ConfigMap
+		_ = c.clientset.CoreV1().ConfigMaps(namespace).Delete(ctx, trainingConfigMapName(id), metav1.DeleteOptions{PropagationPolicy: &background})
+		// 清理全部 worker headless Service
+		for rank := 0; rank < workers; rank++ {
+			_ = c.clientset.CoreV1().Services(namespace).Delete(ctx, trainingWorkerServiceName(id, rank), metav1.DeleteOptions{PropagationPolicy: &background})
 		}
 	}
 

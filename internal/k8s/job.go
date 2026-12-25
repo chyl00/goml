@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"                   // corev1.Pod/PodTemplateSpec/PodSpec/Container（typed）
 	"k8s.io/apimachinery/pkg/api/resource"        // resource.Quantity：K8s 资源量（如 "1", "500m", "2Gi"）
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1" // ObjectMeta/ListOptions/CreateOptions（元数据）
+	"k8s.io/apimachinery/pkg/types"               // types.UID：ownerReferences UID 类型
 )
 
 // labelTaskID 是 Job 上关联 PG task.id 的 label key
@@ -47,9 +48,11 @@ type JobStatus struct {
 //	backoffLimit   → 重试次数（失败 Pod 数达此值后 Job 标记 Failed）
 //	spot           → 是否 Spot 抢占式实例
 //	resources      → GPU/CPU 资源声明（map，如 nvidia.com/gpu=1）
+//	ownerCRDName  → 关联的 CRD 名（用于 ownerReferences，CRD 删除时级联清理 Job）
+//	ownerCRDUID   → 关联的 CRD UID
 //
 // 返回：(string, error) → Job 名或错误
-func (c *Client) SubmitTask(ctx context.Context, namespace string, taskID string, image string, command []string, timeoutSeconds int32, backoffLimit int32, spot bool, resources map[string]string) (string, error) {
+func (c *Client) SubmitTask(ctx context.Context, namespace string, taskID string, image string, command []string, timeoutSeconds int32, backoffLimit int32, spot bool, resources map[string]string, ownerCRDName string, ownerCRDUID string) (string, error) {
 	jobName := jobNameFor(taskID)
 
 	// 幂等：Job 已存在直接返回（并发下两个请求同时创建，冲突方走这里）
@@ -67,6 +70,15 @@ func (c *Client) SubmitTask(ctx context.Context, namespace string, taskID string
 			Labels: map[string]string{
 				"app":       "compute-task", // 平台标记（ListJobs 据此过滤）
 				labelTaskID: taskID,         // 关联 PG task.id（反查用）
+			},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: "compute.io/v1alpha1",
+					Kind:       "Task",
+					Name:       ownerCRDName,
+					UID:        types.UID(ownerCRDUID),
+					Controller: &[]bool{true}[0],
+				},
 			},
 		},
 		Spec: batchv1.JobSpec{

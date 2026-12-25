@@ -79,7 +79,7 @@ func ensureJob(ctx context.Context, c *Client, namespace string, task *Task) err
 
 	// Job 不存在 → 根据 CRD spec 创建底层 Job
 	spec := &task.Spec
-	jobName, err := c.submitJobFromSpec(ctx, namespace, task.Labels[labelTaskID], spec)
+	jobName, err := c.submitJobFromSpec(ctx, namespace, task.Labels[labelTaskID], spec, task.Name, string(task.UID))
 	if err != nil {
 		return err
 	}
@@ -159,8 +159,8 @@ func syncStatus(ctx context.Context, c *Client, namespace string, task *Task) er
 //
 // 【三层关系】Task CRD（平台语义）→ batchv1.Job（K8s 执行）→ Pod（容器运行）
 // Controller 负责 CRD → Job 的翻译（spec → JobSpec）
-func (c *Client) submitJobFromSpec(ctx context.Context, namespace string, taskID string, spec *TaskSpec) (string, error) {
+func (c *Client) submitJobFromSpec(ctx context.Context, namespace string, taskID string, spec *TaskSpec, crdName string, crdUID string) (string, error) {
 	return c.SubmitTask(ctx, namespace, taskID,
 		spec.Image, spec.Command, spec.TimeoutSeconds, spec.BackoffLimit,
-		spec.Spot, spec.Resources)
+		spec.Spot, spec.Resources, crdName, crdUID)
 }
