@@ -727,13 +727,30 @@ func (s *pgStore) CleanupTerminal(ctx context.Context, ttlHours int) (int, error
 	if ttlHours <= 0 {
 		ttlHours = 24 // 默认 24h
 	}
-	res, err := s.db.ExecContext(ctx, `
+	// 先删 task_event（FK 约束），再删 task，避免 FK 违规
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("cleanup terminal: begin tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck //nolint:errcheck
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM task_event WHERE task_id IN (
+			SELECT id FROM task
+			WHERE phase IN ('Succeeded','Failed','Cancelled','TimedOut')
+			  AND terminal_at < now() - make_interval(hours => $1)
+		)`, ttlHours); err != nil {
+		return 0, fmt.Errorf("cleanup terminal: delete events: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, `
 		DELETE FROM task
 		WHERE phase IN ('Succeeded','Failed','Cancelled','TimedOut')
 		  AND terminal_at < now() - make_interval(hours => $1)`,
 		ttlHours)
 	if err != nil {
 		return 0, fmt.Errorf("cleanup terminal: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("cleanup terminal: commit: %w", err)
 	}
 	n, _ := res.RowsAffected()
 	return int(n), nil
