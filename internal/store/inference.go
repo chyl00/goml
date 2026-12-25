@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 
 	"base/internal/model"
 	"base/internal/util"
@@ -37,19 +38,29 @@ func scanInferenceService(sc interface{ Scan(...any) error }) (*model.InferenceS
 	}
 	s.CRDName = crdName.String
 	if len(cmdJSON) > 0 {
-		_ = json.Unmarshal(cmdJSON, &s.Command)
+		if err := json.Unmarshal(cmdJSON, &s.Command); err != nil {
+			log.Printf("unmarshal command: %v", err)
+		}
 	}
 	if len(argsJSON) > 0 {
-		_ = json.Unmarshal(argsJSON, &s.Args)
+		if err := json.Unmarshal(argsJSON, &s.Args); err != nil {
+			log.Printf("unmarshal args: %v", err)
+		}
 	}
 	if len(resourcesJSON) > 0 {
-		_ = json.Unmarshal(resourcesJSON, &s.Resources)
+		if err := json.Unmarshal(resourcesJSON, &s.Resources); err != nil {
+			log.Printf("unmarshal resources: %v", err)
+		}
 	}
 	if len(envJSON) > 0 {
-		_ = json.Unmarshal(envJSON, &s.Env)
+		if err := json.Unmarshal(envJSON, &s.Env); err != nil {
+			log.Printf("unmarshal env: %v", err)
+		}
 	}
 	if len(autoscalingJSON) > 0 {
-		_ = json.Unmarshal(autoscalingJSON, &s.Autoscaling)
+		if err := json.Unmarshal(autoscalingJSON, &s.Autoscaling); err != nil {
+			log.Printf("unmarshal autoscaling: %v", err)
+		}
 	}
 	return &s, nil
 }

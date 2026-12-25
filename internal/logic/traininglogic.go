@@ -65,6 +65,9 @@ func (l *TrainingLogic) Submit(req *types.SubmitTrainingReq) (*types.TrainingJob
 	if req.Workers <= 0 {
 		req.Workers = 1
 	}
+	if req.Workers > 100 {
+		return nil, 422, fmt.Errorf("%w: workers must be <= 100", ErrInvalidArgument)
+	}
 	if req.TimeoutSeconds == 0 {
 		req.TimeoutSeconds = l.svcCtx.Config.Training.TimeoutSeconds
 		if req.TimeoutSeconds == 0 {

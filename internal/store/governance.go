@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 
 	"base/internal/model"
 	"base/internal/util"
@@ -45,8 +46,12 @@ func scanInferenceAPIKey(sc interface{ Scan(...any) error }) (*model.InferenceAP
 	}
 	// 清空哈希：model 对象在 logic 层流转时不应携带 key_hash（防日志/序列化泄露）
 	k.KeyHash = ""
-	_ = json.Unmarshal(scopesJSON, &k.Scopes)
-	_ = json.Unmarshal(allowedJSON, &k.AllowedModels)
+	if err := json.Unmarshal(scopesJSON, &k.Scopes); err != nil {
+		log.Printf("unmarshal scopes: %v", err)
+	}
+	if err := json.Unmarshal(allowedJSON, &k.AllowedModels); err != nil {
+		log.Printf("unmarshal allowed models: %v", err)
+	}
 	return &k, nil
 }
 

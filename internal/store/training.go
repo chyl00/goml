@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 
 	"base/internal/model"
 	"base/internal/util"
@@ -33,10 +34,14 @@ func scanTrainingJob(sc interface{ Scan(...any) error }) (*model.TrainingJob, er
 	}
 	t.JobName = jobName.String
 	if len(cmdJSON) > 0 {
-		_ = json.Unmarshal(cmdJSON, &t.Command)
+		if err := json.Unmarshal(cmdJSON, &t.Command); err != nil {
+			log.Printf("unmarshal command: %v", err)
+		}
 	}
 	if len(resourcesJSON) > 0 {
-		_ = json.Unmarshal(resourcesJSON, &t.Resources)
+		if err := json.Unmarshal(resourcesJSON, &t.Resources); err != nil {
+			log.Printf("unmarshal resources: %v", err)
+		}
 	}
 	return &t, nil
 }

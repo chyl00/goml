@@ -173,6 +173,12 @@ func (l *InferenceLogic) Submit(req *types.SubmitInferenceServiceReq) (*types.In
 	if svc.Replicas > svc.MaxReplicas {
 		svc.Replicas = svc.MaxReplicas
 	}
+	if svc.Replicas > 100 {
+		return nil, 422, fmt.Errorf("%w: replicas must be <= 100", ErrInvalidArgument)
+	}
+	if svc.NodePort != 0 && (svc.NodePort < 30000 || svc.NodePort > 32767) {
+		return nil, 422, fmt.Errorf("%w: nodePort must be in [30000, 32767]", ErrInvalidArgument)
+	}
 	if err := l.svcCtx.Store.CreateInferenceService(l.ctx, svc); err != nil {
 		return nil, 500, err
 	}

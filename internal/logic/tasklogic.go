@@ -53,6 +53,9 @@ func (l *TaskLogic) Submit(req *types.SubmitReq) (*types.TaskResp, int, error) {
 	if req.BackoffLimit == 0 {
 		req.BackoffLimit = 2
 	}
+	if req.BackoffLimit < 0 {
+		return nil, 422, fmt.Errorf("%w: backoffLimit must be >= 0", ErrInvalidArgument)
+	}
 	if req.Priority < 0 {
 		return nil, 422, errors.New("priority must be >= 0")
 	}

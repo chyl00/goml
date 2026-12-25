@@ -119,3 +119,25 @@ func (b *Breaker) State(provider, model string) BreakerState {
 	}
 	return e.state
 }
+
+// StartJanitor 启动后台清理 goroutine：每 5 分钟清理 idle（closed 且无探测在途）的条目
+func (b *Breaker) StartJanitor() {
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			b.janitor()
+		}
+	}()
+}
+
+// janitor 清理 idle 条目：closed 状态且无探测在途的熔断记录可安全删除
+func (b *Breaker) janitor() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for k, e := range b.entries {
+		if e.state == BreakerClosed && !e.probeInFlight {
+			delete(b.entries, k)
+		}
+	}
+}

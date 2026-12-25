@@ -209,16 +209,24 @@ func (s *pgStore) rowToTask(sc interface{ Scan(...any) error }) (*model.Task, er
 	}
 	// JSONB → Go 结构体（空数组跳过，避免 Unmarshal 空 []byte 报错）
 	if len(cmd) > 0 {
-		_ = json.Unmarshal(cmd, &t.Command)
+		if err := json.Unmarshal(cmd, &t.Command); err != nil {
+			log.Printf("unmarshal command: %v", err)
+		}
 	}
 	if len(deps) > 0 {
-		_ = json.Unmarshal(deps, &t.DependsOn)
+		if err := json.Unmarshal(deps, &t.DependsOn); err != nil {
+			log.Printf("unmarshal depends_on: %v", err)
+		}
 	}
 	if len(labelsJSON) > 0 {
-		_ = json.Unmarshal(labelsJSON, &t.Labels)
+		if err := json.Unmarshal(labelsJSON, &t.Labels); err != nil {
+			log.Printf("unmarshal labels: %v", err)
+		}
 	}
 	if len(resourcesJSON) > 0 {
-		_ = json.Unmarshal(resourcesJSON, &t.Resources)
+		if err := json.Unmarshal(resourcesJSON, &t.Resources); err != nil {
+			log.Printf("unmarshal resources: %v", err)
+		}
 	}
 	return &t, nil
 }

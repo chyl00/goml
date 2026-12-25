@@ -39,7 +39,30 @@ type Stats struct {
 }
 
 func NewStats() *Stats {
-	return &Stats{models: map[string]*modelStat{}}
+	s := &Stats{models: map[string]*modelStat{}}
+	go s.janitorLoop()
+	return s
+}
+
+// janitorLoop 定期触发清理（每 5 分钟）
+func (s *Stats) janitorLoop() {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		s.janitor()
+	}
+}
+
+// janitor 清理 idle 模型条目：inflight/queueDepth 均为 0 且超过 5 分钟无请求
+func (s *Stats) janitor() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for model, m := range s.models {
+		if m.inflight == 0 && m.queueDepth == 0 && m.lastRequestAt.Before(now.Add(-5*time.Minute)) {
+			delete(s.models, model)
+		}
+	}
 }
 
 func (s *Stats) get(model string) *modelStat {

@@ -106,6 +106,7 @@ func New(cfg config.GatewayConfig, st Store) *Gateway {
 	if g.cfg.DefaultMaxConcurrency <= 0 {
 		g.cfg.DefaultMaxConcurrency = 8
 	}
+	g.breaker.StartJanitor()
 	return g
 }
 
