@@ -48,6 +48,7 @@ type Gateway struct {
 	breaker  *provider.Breaker
 	canary   *canaryGuard
 	quota    *quotaManager
+	semCache *SemanticCache // 语义缓存（nil = 关闭）
 	client   *http.Client
 
 	limMu   sync.Mutex
@@ -76,7 +77,7 @@ func New(cfg config.GatewayConfig, st Store) *Gateway {
 		registry: provider.NewRegistry(cfg),
 		breaker:  provider.NewBreaker(cfg.CircuitBreakerFailureThreshold, cfg.CircuitBreakerOpenSeconds),
 		canary:   newCanaryGuard(cfg),
-		quota:    newQuotaManager(),
+		quota:    newQuotaManager(cfg.ProjectQuota),
 		client: &http.Client{
 			Transport: &http.Transport{
 				MaxIdleConns:        100,
@@ -109,6 +110,9 @@ func New(cfg config.GatewayConfig, st Store) *Gateway {
 
 // Stats 获取网关统计器（供自定义 HPA 使用）
 func (g *Gateway) Stats() *Stats { return g.stats }
+
+// SetSemanticCache 注入语义缓存（main 在 Redis 可用时创建；nil = 关闭）
+func (g *Gateway) SetSemanticCache(c *SemanticCache) { g.semCache = c }
 
 // Traffic 返回单模型流量快照（供 main 适配为 k8s.TrafficStatsProvider）
 func (g *Gateway) Traffic(modelName string) (Snapshot, bool) { return g.stats.Snapshot(modelName) }
@@ -739,6 +743,20 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 		}
 		defer finish()
 
+		// 语义缓存：仅非流式请求，命中直接返回缓存响应（X-Cache: HIT）
+		if !stream && g.semCache != nil {
+			if body, ok := g.semCache.Get(r.Context(), modelName, payload); ok {
+				rec.Status = http.StatusOK
+				rec.Provider = "cache"
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Cache", "HIT")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(body)
+				finish()
+				return
+			}
+		}
+
 		routes, localSvc, notReady, _ := g.resolveRoutes(r.Context(), modelName)
 		if len(routes) == 0 {
 			status := http.StatusNotFound
@@ -1051,8 +1069,15 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 					finish()
 					return
 				}
+				if g.semCache != nil {
+					w.Header().Set("X-Cache", "MISS")
+				}
 				w.WriteHeader(finalResp.StatusCode)
 				_, _ = w.Write(respBody)
+				// 语义缓存：成功后写入（仅非流式）
+				if g.semCache != nil {
+					g.semCache.Set(r.Context(), modelName, payload, respBody)
+				}
 				rec.Status = finalResp.StatusCode
 				var parsed struct {
 					Usage   *chatUsageJSON `json:"usage"`

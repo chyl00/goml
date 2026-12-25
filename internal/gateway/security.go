@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"base/internal/config"
 	"base/internal/model"
 	"base/internal/store"
 )
@@ -148,15 +149,25 @@ type quotaState struct {
 	tokensUsed int64
 	costUsed   float64
 	lastSeen   time.Time
+	project    string // 项目级配额聚合用
+}
+
+// projectQuotaState 项目级配额状态（日 token 预算按天重置 + TPM 窗口）
+type projectQuotaState struct {
+	day       string
+	tokens    int64
+	tpmEvents []tokenEvent
 }
 
 type quotaManager struct {
-	mu     sync.Mutex
-	states map[string]*quotaState
+	mu       sync.Mutex
+	states   map[string]*quotaState
+	projects map[string]*projectQuotaState
+	limits   map[string]config.ProjectQuotaConfig
 }
 
-func newQuotaManager() *quotaManager {
-	return &quotaManager{states: map[string]*quotaState{}}
+func newQuotaManager(limits map[string]config.ProjectQuotaConfig) *quotaManager {
+	return &quotaManager{states: map[string]*quotaState{}, projects: map[string]*projectQuotaState{}, limits: limits}
 }
 
 func (q *quotaManager) state(id string) *quotaState {
@@ -183,6 +194,10 @@ func (q *quotaManager) Check(id string, ident Identity, now time.Time) (int, str
 	}
 	st := q.state(id)
 	st.lastSeen = now
+	st.project = ident.Project
+	if status, msg := q.checkProjectQuota(ident, now); status != 0 {
+		return status, msg
+	}
 	cutoff := now.Add(-time.Minute)
 	// 清理过期窗口
 	rpm := st.rpmEvents[:0]
@@ -217,7 +232,42 @@ func (q *quotaManager) Check(id string, ident Identity, now time.Time) (int, str
 	return 0, ""
 }
 
-// Record 记录一次请求的 token/成本占用，并记入 RPM/TPM 窗口
+// checkProjectQuota 项目级配额检查（日 token 预算按天重置 + TPM 窗口）
+func (q *quotaManager) checkProjectQuota(ident Identity, now time.Time) (int, string) {
+	limit, ok := q.limits[ident.Project]
+	if !ok || (limit.TokenBudgetDaily <= 0 && limit.TPMLimit <= 0) {
+		return 0, ""
+	}
+	day := now.Format("2006-01-02")
+	ps := q.projects[ident.Project]
+	if ps == nil || ps.day != day {
+		ps = &projectQuotaState{day: day}
+		q.projects[ident.Project] = ps
+	}
+	if limit.TokenBudgetDaily > 0 && ps.tokens >= limit.TokenBudgetDaily {
+		return http.StatusTooManyRequests, "project " + ident.Project + " daily token budget exhausted"
+	}
+	if limit.TPMLimit > 0 {
+		cutoff := now.Add(-time.Minute)
+		tpm := ps.tpmEvents[:0]
+		for _, e := range ps.tpmEvents {
+			if e.at.After(cutoff) {
+				tpm = append(tpm, e)
+			}
+		}
+		ps.tpmEvents = tpm
+		used := 0
+		for _, e := range ps.tpmEvents {
+			used += e.tokens
+		}
+		if used >= limit.TPMLimit {
+			return http.StatusTooManyRequests, "project " + ident.Project + " tpm limit exceeded"
+		}
+	}
+	return 0, ""
+}
+
+// Record 记录一次请求的 token/成本占用，并记入 RPM/TPM 窗口与项目级日预算
 func (q *quotaManager) Record(id string, promptTokens, completionTokens int, cost float64, now time.Time) {
 	if id == "" || id == "env-static" || id == "dev" {
 		return
@@ -232,6 +282,15 @@ func (q *quotaManager) Record(id string, promptTokens, completionTokens int, cos
 		st.tpmEvents = append(st.tpmEvents, tokenEvent{at: now, tokens: total})
 	}
 	st.lastSeen = now
+	// 项目级日预算累计（Check 时已记录 st.project）
+	if st.project != "" {
+		if ps := q.projects[st.project]; ps != nil {
+			ps.tokens += int64(total)
+			if total > 0 {
+				ps.tpmEvents = append(ps.tpmEvents, tokenEvent{at: now, tokens: total})
+			}
+		}
+	}
 }
 
 // AllowRequest 预留请求配额（先记录 RPM 时间戳，token 完成后再记账）

@@ -140,6 +140,12 @@ func main() {
 	gw := gateway.New(cfg.Gateway, st)
 	svcCtx.Gateway = gw
 
+	// 语义缓存：Redis 可用时多实例共享（相同语义请求直接命中缓存，降本降延迟）
+	if rdb != nil {
+		gw.SetSemanticCache(gateway.NewSemanticCache(rdb, 10*time.Minute))
+		log.Println("semantic cache enabled (redis backend)")
+	}
+
 	// ---- go-zero REST Server（Config 内嵌 RestConf，直接用）----
 	server := rest.MustNewServer(cfg.RestConf)
 	defer server.Stop()

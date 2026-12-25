@@ -89,6 +89,14 @@ type GatewayConfig struct {
 	CanaryMaxAvgLatencyMs float64 `yaml:"canaryMaxAvgLatencyMs" json:"canaryMaxAvgLatencyMs"`
 	// CanaryCooldownSeconds Canary 自动回滚后冷却时间（秒，期间不向该 Canary 分流）
 	CanaryCooldownSeconds int `yaml:"canaryCooldownSeconds" json:"canaryCooldownSeconds"`
+	// ProjectQuota 项目级多租户配额（key=project，聚合该 project 全部 API Key 用量）
+	ProjectQuota map[string]ProjectQuotaConfig `yaml:"projectQuota" json:"projectQuota"`
+}
+
+// ProjectQuotaConfig 单个项目的配额（日 token 预算 + TPM 上限）
+type ProjectQuotaConfig struct {
+	TokenBudgetDaily int64 `yaml:"tokenBudgetDaily" json:"tokenBudgetDaily"` // 每日 token 预算（0=不限）
+	TPMLimit         int   `yaml:"tpmLimit" json:"tpmLimit"`                 // 每分钟 token 上限（0=不限）
 }
 
 // ProviderConfig 单个模型厂商/推理后端接入配置
@@ -268,6 +276,7 @@ func Load() (*Config, error) {
 	viper.SetDefault("gateway.canaryMaxErrorRate", 0.5)
 	viper.SetDefault("gateway.canaryMaxAvgLatencyMs", 0)
 	viper.SetDefault("gateway.canaryCooldownSeconds", 60)
+	viper.SetDefault("gateway.projectQuota", map[string]ProjectQuotaConfig{})
 	viper.SetDefault("tracing.enabled", false) // 默认关闭（noop 零开销）
 	viper.SetDefault("tracing.exporter", "")
 	viper.SetDefault("tracing.sampleRatio", 1.0)

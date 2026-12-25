@@ -86,6 +86,11 @@ gateway:
   canaryMaxErrorRate: 0.5 # 错误率阈值（0-1）
   canaryMaxAvgLatencyMs: 0 # 平均延迟阈值（0=关闭延迟门禁）
   canaryCooldownSeconds: 60 # 自动回滚冷却时间（秒）
+  # 项目级多租户配额（key=project，聚合该项目全部 API Key 用量）
+  projectQuota:
+    team-a:
+      tokenBudgetDaily: 5000000 # 每日 500 万 token 预算（0=不限）
+      tpmLimit: 1000000         # 每分钟 100 万 token 上限（0=不限）
   providers:
     - name: bailian
       type: bailian # 阿里云百炼 DashScope OpenAI 兼容模式
