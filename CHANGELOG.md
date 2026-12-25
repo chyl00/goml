@@ -1,5 +1,29 @@
 # Changelog
 
+## [Unreleased] — Web UI 技术栈重构（Vue 3 + Vite 6，0.8.0 → 0.9.0）
+
+### 技术栈升级（vanilla JS → Vue 3 工程化体系）
+- 框架：Vue 3.5（Composition API + `<script setup>`）+ TypeScript 5.9（显式锁定，规避 vue-tsc 与 TS 7.x 不兼容）
+- 构建：Vite 6.3（base=/web/，manualChunks 拆分 vue/antd/app 三包）
+- 组件库：Ant Design Vue 4.2（中后台主流范式）；状态管理 Pinia 3；路由 Vue Router 4
+- 旧 vanilla 实现归档至 `deployments/web/legacy/`，不参与构建
+- 交付文档：`docs/web-ui-rewrite.md`（选型依据/实施步骤/验收标准/测试用例）
+
+### 工程化规范
+- 标准化目录：api / router / stores / layouts / composables / views / styles
+- 路由级懒加载：18 个页面各自独立 chunk（1.8–5.7 kB），首屏按需加载
+- API 层统一：client.ts（envelope 解析、Bearer 认证、401 自动登出）+ endpoints.ts 端点清单
+- useCrud 组合式函数：useList（loading/error/toast）、useConfirm（高危二次确认）、withSubmit（提交包装）
+
+### 静态资源服务
+- `deployments/web/embed.go`：`//go:embed all:dist` + `DistFS()`（fs.Sub 修正 embed 根路径）
+- `cmd/server/main.go`：手写 /web 路由循环替换为 `rest.WithFileServer("/web", http.FS(web.DistFS()))`；保留 /web → /web/ 302
+- 构建顺序：`cd deployments/web && npm run build` → `go build ./cmd/server`
+
+### 响应式与无障碍
+- 断点：1920/1440/1366 全菜单 → 1024 侧边栏折叠图标 → 768 抽屉式（遮罩+菜单按钮）
+- WCAG：skip-link 跳转主内容、图标按钮 aria-label、Modal 焦点管理、label 显式关联
+
 ## [Unreleased] — Web UI 控制台（0.7.0 → 0.8.0）
 
 ### 设计体系

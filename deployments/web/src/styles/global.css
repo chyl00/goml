@@ -1,0 +1,79 @@
+/* 设计体系：与项目既有 CSS 变量保持同源（primary #2563eb / sidebar #0f172a / 4px 间距栅格） */
+:root {
+  --mcp-primary: #2563eb;
+  --mcp-sidebar: #0f172a;
+  --mcp-sidebar-hover: #1e293b;
+  --mcp-bg: #f5f7fa;
+  --mcp-border: #e5e7eb;
+  --mcp-text: #1f2937;
+  --mcp-text-secondary: #6b7280;
+  --mcp-success: #16a34a;
+  --mcp-warning: #d97706;
+  --mcp-danger: #dc2626;
+  --mcp-code-bg: #1e293b;
+  --mcp-radius: 8px;
+  --mcp-sidebar-w: 220px;
+  --mcp-sidebar-w-collapsed: 64px;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #app { height: 100%; margin: 0; }
+
+body {
+  font-family: 'Inter', -apple-system, 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+  background: var(--mcp-bg);
+  color: var(--mcp-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 可访问性：可见焦点环 + 跳转链接 */
+a:focus-visible, button:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--mcp-primary);
+  outline-offset: 2px;
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  background: var(--mcp-primary);
+  color: #fff;
+  padding: 8px 16px;
+  border-radius: 0 0 var(--mcp-radius) 0;
+  z-index: 2000;
+}
+.skip-link:focus { left: 0; }
+
+/* 等宽字体（代码、日志、ID） */
+code, .mono {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
+  font-size: 12px;
+}
+
+/* 页面通用容器 */
+.page { padding: 16px 24px; max-width: 1600px; margin: 0 auto; }
+@media (max-width: 768px) { .page { padding: 12px; } }
+
+/* 代码编辑器深色块 */
+.code-block {
+  background: var(--mcp-code-bg);
+  color: #e2e8f0;
+  border-radius: var(--mcp-radius);
+  padding: 12px 16px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow: auto;
+  max-height: 480px;
+  white-space: pre-wrap;
+}
+
+/* 骨架屏 */
+.skeleton-row { height: 32px; border-radius: 6px; background: linear-gradient(90deg, #eef1f5 25%, #f7f9fb 50%, #eef1f5 75%); background-size: 200% 100%; animation: shimmer 1.2s infinite; margin-bottom: 8px; }
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+/* 响应式：平板折叠侧边栏由布局组件控制，此处仅兜底 */
+@media (max-width: 1024px) {
+  .page { padding: 12px 16px; }
+}

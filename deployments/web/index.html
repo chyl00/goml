@@ -1,62 +1,13 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Mini Compute Platform</title>
-  <link rel="stylesheet" href="/web/css/style.css">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-</head>
-<body>
-  <div class="app-shell">
-    <!-- Sidebar -->
-    <aside class="sidebar" id="sidebar">
-      <div class="sidebar-brand">
-        <div class="sidebar-brand-icon">M</div>
-        <span class="sidebar-brand-text">Mini Compute</span>
-      </div>
-      <nav class="sidebar-nav" id="sidebarNav"></nav>
-      <div class="sidebar-footer">
-        <div class="sidebar-toggle" id="sidebarToggle">
-          <span style="font-size:1.25rem">◀</span>
-          <span class="nav-item-text">收起</span>
-        </div>
-        <div class="sidebar-user" id="sidebarUser" style="margin-top:8px">
-          <div class="sidebar-user-avatar" id="userAvatar">?</div>
-          <span id="userName">未登录</span>
-        </div>
-      </div>
-    </aside>
-    <div class="sidebar-overlay" id="sidebarOverlay"></div>
-
-    <!-- Main -->
-    <div class="main-area">
-      <header class="topbar">
-        <button class="mobile-menu-btn" id="mobileMenuBtn">☰</button>
-        <span class="topbar-title" id="pageTitle">仪表盘</span>
-        <div class="topbar-actions">
-          <button class="btn btn-ghost btn-sm" id="refreshBtn" title="刷新">↻</button>
-          <button class="btn btn-ghost btn-sm" id="logoutBtn" title="退出登录">退出</button>
-        </div>
-      </header>
-      <main class="content" id="pageContent">
-        <div class="loading"><div class="spinner"></div></div>
-      </main>
-    </div>
-  </div>
-
-  <!-- Toast Container -->
-  <div class="toast-container" id="toastContainer"></div>
-
-  <!-- Modal Container -->
-  <div id="modalContainer"></div>
-
-  <!-- Scripts -->
-  <script src="/web/js/api.js"></script>
-  <script src="/web/js/ui.js"></script>
-  <script src="/web/js/app.js"></script>
-  <script src="/web/js/views.js"></script>
-  <script src="/web/js/views-ml.js"></script>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Mini Compute Platform — MaaS 训练/推理/治理一体化控制台" />
+    <title>Mini Compute Platform</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
 </html>

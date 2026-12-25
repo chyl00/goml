@@ -44,7 +44,7 @@
 | 📦 **导出工具集** | 批量/单独导出模型权重 + 实验数据，自动附带元数据说明文件，自定义格式路径 |
 | 💻 **在线 IDE** | 工作空间 + 多仓库隔离 + 文件系统 + 版本控制（commit/diff）+ 一键实验运行 |
 | 🤖 **AI 辅助编辑** | 代码补全 + 错误修复 + 逻辑生成 + 代码解释 |
-| 🌐 **Web UI 控制台** | 单二进制内嵌前端（go:embed），18 个页面覆盖全部业务模块，前后端分离，仅通过 `/api/v1` 交互 |
+| 🌐 **Web UI 控制台** | Vue 3 + Vite 6 + TS + Ant Design Vue 4 工程化前端，18 个页面覆盖全部业务模块，响应式（1920→768）+ WCAG 无障碍，单二进制内嵌（go:embed），仅通过 `/api/v1` 交互 |
 
 ---
 
@@ -285,7 +285,15 @@ go run ./cmd/server          # 需先执行 migrations/*.sql
 go test ./tests/ -v -count=1 # 集成测试（需本地 PG/Redis）
 ```
 
-启动后浏览器访问 **http://localhost:8080/web** 即可打开 Web UI 控制台（前端已 go:embed 内嵌，无需额外部署）。
+Web UI（Vue 3 + Vite 6 + TS + Ant Design Vue 4）：
+
+```bash
+cd deployments/web && npm install
+npm run build          # 产物输出至 dist/，随后随 Go 二进制 go:embed 内嵌
+cd ../.. && go build ./cmd/server
+```
+
+启动后浏览器访问 **http://localhost:8080/web** 即可打开 Web UI 控制台（前端已 go:embed 内嵌，无需额外部署）。开发模式可用 `npm run dev`（vite dev server，代理 /api/v1 与 /web）。
 
 ### 集群部署（Helm）
 
