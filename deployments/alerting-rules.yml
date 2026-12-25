@@ -1,0 +1,50 @@
+# Prometheus 告警规则：推理网关 TTFT/错误率/漂移告警
+groups:
+  - name: llm-inference-alerts
+    rules:
+      # TTFT P99 超过历史 P50 的 2 倍（5 分钟窗口 vs 1 小时基线）
+      - alert: HighTTFTP99
+        expr: |
+          histogram_quantile(0.99, sum by (le, model) (rate(llm_ttft_seconds_bucket[5m])))
+          >
+          2 * histogram_quantile(0.5, sum by (le, model) (rate(llm_ttft_seconds_bucket[1h])))
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "TTFT P99 exceeds 2x historical P50 for model {{ $labels.model }}"
+          description: "Model {{ $labels.model }} TTFT P99 is {{ $value }}s, more than 2x the 1h P50 baseline. Check upstream provider latency or GPU saturation."
+
+      # 错误率 > 5%（5 分钟窗口）
+      - alert: HighInferenceErrorRate
+        expr: |
+          sum(rate(llm_inference_requests_total{status=~"5.."}[5m])) by (model)
+          /
+          sum(rate(llm_inference_requests_total[5m])) by (model)
+          > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Inference error rate > 5% for model {{ $labels.model }}"
+          description: "Model {{ $labels.model }} has {{ $value | humanizePercentage }} error rate over 5 minutes. Check upstream provider health or circuit breaker state."
+
+      # 熔断器打开
+      - alert: CircuitBreakerOpen
+        expr: llm_circuit_state == 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Circuit breaker open for {{ $labels.model }} / {{ $labels.provider }}"
+          description: "Provider {{ $labels.provider }} for model {{ $labels.model }} is in half-open/open state. Fallback routing may be active."
+
+      # 并发槽满（排队超时 429）
+      - alert: ConcurrencySlotFull
+        expr: llm_inflight_requests > 0 and rate(llm_inference_requests_total{status="429"}[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Concurrency slots full — 429 rate rising for {{ $labels.model }}"
+          description: "Model {{ $labels.model }} is rejecting requests due to concurrency limits. Consider scaling replicas or increasing defaultMaxConcurrency."

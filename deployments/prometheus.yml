@@ -2,6 +2,14 @@
 global:
   scrape_interval: 30s # 学习项目 30s 粒度足够，生产常用 15s
 
+rule_files:
+  - alerting-rules.yml # 告警规则（TTFT P99 / 错误率 / 熔断器 / 并发槽满）
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: [] # 可选：接入 Alertmanager（飞书/钉钉/PagerDuty）
+
 scrape_configs:
   - job_name: compute-server
     static_configs:
