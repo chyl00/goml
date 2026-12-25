@@ -159,6 +159,13 @@ type Store interface {
 	UpdateInferenceEvaluation(ctx context.Context, e *model.InferenceEvaluation) error
 	GetInferenceEvaluation(ctx context.Context, id string) (*model.InferenceEvaluation, error)
 	ListInferenceEvaluations(ctx context.Context, modelName string, limit int) ([]*model.InferenceEvaluation, error)
+	// ---- 多租户命名空间隔离 ----
+	CreateProject(ctx context.Context, p *model.Project) error
+	GetProject(ctx context.Context, id string) (*model.Project, error)
+	GetProjectByName(ctx context.Context, name string) (*model.Project, error)
+	ListProjects(ctx context.Context, limit, offset int) ([]*model.Project, error)
+	UpdateProject(ctx context.Context, p *model.Project) error
+	DeleteProject(ctx context.Context, id string) error
 }
 
 // pgStore 是 Store 的 PG 实现

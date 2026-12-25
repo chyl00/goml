@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased] — 多租户命名空间隔离（0.3.0 → 0.4.0）
+
+### 多租户隔离
+- `internal/model/project.go`：Project 实体模型（ID/Name/Namespace/Owner/配额）
+- `migrations/020_project.sql`：project 表（name 唯一 + namespace 关联）
+- `internal/store/project.go`：Project CRUD（Create/Get/List/Update/Delete）
+- `internal/k8s/namespace.go`：K8s namespace 自动创建 + ResourceQuota（CPU/GPU 配额）
+- `internal/logic/projectlogic.go`：创建项目时自动 provision K8s namespace + ResourceQuota
+- `internal/handler/projecthandler.go`：5 个 REST 端点（POST/GET/PUT/DELETE /api/v1/projects）
+- 删除项目时级联删除 K8s namespace（全部资源级联清理）
+
 ## [Unreleased] — 生产加固迭代（0.2.0 → 0.3.0）
 
 ### 部署链修复

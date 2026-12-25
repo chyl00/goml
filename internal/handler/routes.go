@@ -97,6 +97,12 @@ var RoleTable = auth.RoleTable{
 	"POST /api/v1/inference-services/:id/release":        {"submit"},
 	"POST /api/v1/inference-services/:id/rollback":       {"submit"},
 	"POST /api/v1/models/:name/versions/:version/deploy": {"submit"},
+	// ---- 多租户命名空间隔离 ----
+	"POST /api/v1/projects":       {"admin"},
+	"GET /api/v1/projects":        {"viewer"},
+	"GET /api/v1/projects/:id":    {"viewer"},
+	"PUT /api/v1/projects/:id":    {"admin"},
+	"DELETE /api/v1/projects/:id": {"admin"},
 }
 
 // RegisterRoutes 注册全部路由到 go-zero rest.Server。
@@ -241,6 +247,12 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference-services/:id/release", Handler: InferenceReleaseHandler(svcCtx)},
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference-services/:id/rollback", Handler: InferenceRollbackHandler(svcCtx)},
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/models/:name/versions/:version/deploy", Handler: ModelDeployHandler(svcCtx)},
+		// ---- 多租户命名空间隔离 ----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/projects", Handler: ProjectCreateHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/projects", Handler: ProjectListHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/projects/:id", Handler: ProjectGetHandler(svcCtx)},
+		{Method: http.MethodPut, Path: constants.APIPrefix + "/projects/:id", Handler: ProjectUpdateHandler(svcCtx)},
+		{Method: http.MethodDelete, Path: constants.APIPrefix + "/projects/:id", Handler: ProjectDeleteHandler(svcCtx)},
 	}
 
 	// ratelimit 中间件：按路由配置 TPS 上限（对标 AWS Batch 50 TPS）

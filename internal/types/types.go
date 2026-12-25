@@ -630,6 +630,37 @@ type InferenceEvalSampleReq struct {
 	Expected string `json:"expected,optional"`
 }
 
+// ---- 多租户命名空间隔离 ----
+
+// ProjectReq 创建/更新项目请求
+type ProjectReq struct {
+	ID          string `json:"id"`                        // 必填：项目 ID（幂等键）
+	Name        string `json:"name"`                      // 必填：项目名称（K8s namespace 名）
+	Namespace   string `json:"namespace,optional"`        // 可选：K8s namespace（空 = 用 name）
+	Owner       string `json:"owner,optional"`            // 可选：项目负责人
+	TokenBudget int64  `json:"tokenBudgetDaily,optional"` // 可选：日 token 预算（0 = 不限制）
+	TPMLimit    int    `json:"tpmLimit,optional"`         // 可选：TPM 限制（0 = 不限制）
+	CPURequest  int64  `json:"cpuRequest,optional"`       // 可选：CPU 请求配额（millicores）
+	GPURequest  int64  `json:"gpuRequest,optional"`       // 可选：GPU 请求配额
+	Enabled     bool   `json:"enabled,optional"`          // 可选：是否启用，默认 true
+}
+
+// CreateProjectReq 创建项目请求
+type CreateProjectReq = ProjectReq
+
+// UpdateProjectReq 更新项目请求（ID 必填，其余可选）
+type UpdateProjectReq struct {
+	ID          string `json:"id"`                        // 必填：项目 ID
+	Name        string `json:"name,optional"`             // 可选：项目名称
+	Namespace   string `json:"namespace,optional"`        // 可选：K8s namespace
+	Owner       string `json:"owner,optional"`            // 可选：项目负责人
+	TokenBudget int64  `json:"tokenBudgetDaily,optional"` // 可选：日 token 预算
+	TPMLimit    int    `json:"tpmLimit,optional"`         // 可选：TPM 限制
+	CPURequest  int64  `json:"cpuRequest,optional"`       // 可选：CPU 请求配额
+	GPURequest  int64  `json:"gpuRequest,optional"`       // 可选：GPU 请求配额
+	Enabled     bool   `json:"enabled,optional"`          // 可选：是否启用
+}
+
 // CreateInferenceEvaluationReq POST /api/v1/inference/evaluations
 type CreateInferenceEvaluationReq struct {
 	Model           string                   `json:"model"`
