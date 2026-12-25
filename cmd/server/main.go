@@ -623,6 +623,23 @@ func drivePipeline(ctx context.Context, st store.Store, cfg *config.Config, ml *
 			failPipeline(ctx, st, p, p.CurrentStep, "mlflow unavailable")
 			return
 		}
+		// 幂等检查：若该 Run 已注册过模型版本（并发对账重跑），直接复用
+		if existing, searchErr := ml.SearchModelVersions(ctx,
+			fmt.Sprintf("run_id='%s'", p.MLflowRunID), 10); searchErr == nil {
+			for _, v := range existing {
+				if v.Name == p.ModelName {
+					p.ModelVersion = v.Version
+					p.Phase = model.PhaseSucceeded
+					p.Message = fmt.Sprintf("model %s version %s already registered (reused, val_accuracy=%.4f)",
+						p.ModelName, v.Version, p.EvalScore)
+					if err := st.AdvancePipelineStep(ctx, p, p.CurrentStep, "Succeeded", p.Message); err != nil {
+						log.Printf("pipeline %s: finish (reuse): %v", p.ID, err)
+					}
+					log.Printf("pipeline %s succeeded (reused existing version): %s", p.ID, p.Message)
+					return
+				}
+			}
+		}
 		mv, err := ml.CreateModelVersion(ctx, p.ModelName, p.MLflowRunID, "",
 			fmt.Sprintf("pipeline %s eval val_accuracy=%.4f", p.ID, p.EvalScore))
 		if err != nil {

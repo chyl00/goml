@@ -248,14 +248,21 @@ func (s *pgStore) ResetTrainingJobForAutoRetry(ctx context.Context, id string) e
 
 // UpdateTrainingJobArtifacts 成功时回填 checkpoint URI / 模型注册信息
 func (s *pgStore) UpdateTrainingJobArtifacts(ctx context.Context, id, checkpointURI, modelName, modelVersion string) error {
-	_, err := s.db.ExecContext(ctx, `
+	// 乐观锁：仅 Running 态可回填 artifacts，防止并发 reconcile 重复覆盖
+	res, err := s.db.ExecContext(ctx, `
 		UPDATE training_job
 		SET checkpoint_s3_uri = CASE WHEN $2 <> '' THEN $2 ELSE checkpoint_s3_uri END,
 		    model_name = CASE WHEN $3 <> '' THEN $3 ELSE model_name END,
 		    model_version = CASE WHEN $4 <> '' THEN $4 ELSE model_version END,
 		    updated_at = now()
-		WHERE id = $1`, id, checkpointURI, modelName, modelVersion)
-	return err
+		WHERE id = $1 AND phase = 'Running'`, id, checkpointURI, modelName, modelVersion)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrIllegalTransition
+	}
+	return nil
 }
 
 // CountTrainingJobsByPhase 按阶段聚合训练任务数（监控指标采样）

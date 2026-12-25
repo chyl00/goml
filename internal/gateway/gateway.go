@@ -666,57 +666,61 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 			startedReq     = false
 			promptEstimate = estimatePromptTokens(body)
 		)
+		var finishOnce sync.Once
 		finish := func() {
-			latency := time.Since(start)
-			rec.LatencyMs = float64(latency.Microseconds()) / 1000
-			if rec.TTFTMs == 0 && ttftMs > 0 {
-				rec.TTFTMs = ttftMs
-			}
-			if rec.TPOTMs == 0 && tpotMs > 0 {
-				rec.TPOTMs = tpotMs
-			}
-			latencySec := latency.Seconds()
-			metrics.ObserveInferenceRequest(rec.Model, rec.Status, latencySec, rec.TTFTMs/1000, rec.TPOTMs/1000,
-				rec.PromptTokens, rec.CompletionTokens, rec.Stream)
-			if rec.Provider != "" {
-				statusLabel := strconv.Itoa(rec.Status)
-				metrics.ObserveInferenceProvider(rec.Provider, rec.Model, rec.ModelVersion, statusLabel, rec.Stream,
-					latencySec, rec.PromptTokens, rec.CompletionTokens,
-					rec.CachedTokens, rec.TotalCost)
-			}
-			if began {
-				inflight := g.stats.Finish(rec.Model, rec.LatencyMs, rec.TTFTMs, rec.TPOTMs, rec.Status, rec.PromptTokens, rec.CompletionTokens)
-				metrics.SetInferenceInflight(rec.Model, inflight)
-			}
-			g.recordCanaryOutcome(rec)
-			if startedReq {
-				g.quota.Record(rec.APIKeyID, rec.PromptTokens, rec.CompletionTokens, rec.TotalCost, time.Now())
-			}
-			if g.st != nil {
-				logCopy := *rec
-				usage := &model.InferenceUsage{
-					RequestID: rec.RequestID, Provider: rec.Provider, Model: rec.Model,
-					ModelVersion: rec.ModelVersion, ServiceID: rec.ServiceID, APIKeyID: rec.APIKeyID,
-					Project: rec.Project, PromptTokens: rec.PromptTokens, CompletionTokens: rec.CompletionTokens,
-					CachedTokens: rec.CachedTokens, InputCost: inputCost, OutputCost: outputCost,
-					TotalCost: rec.TotalCost, LatencyMs: rec.LatencyMs, TTFTMs: rec.TTFTMs,
-					TPOTMs: rec.TPOTMs, Status: rec.Status, Stream: rec.Stream, IsCanary: rec.IsCanary,
-					FallbackFrom: fallbackFrom, Error: rec.Error,
+			finishOnce.Do(func() {
+				latency := time.Since(start)
+				rec.LatencyMs = float64(latency.Microseconds()) / 1000
+				if rec.TTFTMs == 0 && ttftMs > 0 {
+					rec.TTFTMs = ttftMs
 				}
-				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-					defer cancel()
-					if err := g.st.LogInferenceRequest(ctx, &logCopy); err != nil {
-						log.Printf("gateway: log inference request failed: %v", err)
+				if rec.TPOTMs == 0 && tpotMs > 0 {
+					rec.TPOTMs = tpotMs
+				}
+				latencySec := latency.Seconds()
+				metrics.ObserveInferenceRequest(rec.Model, rec.Status, latencySec, rec.TTFTMs/1000, rec.TPOTMs/1000,
+					rec.PromptTokens, rec.CompletionTokens, rec.Stream)
+				if rec.Provider != "" {
+					statusLabel := strconv.Itoa(rec.Status)
+					metrics.ObserveInferenceProvider(rec.Provider, rec.Model, rec.ModelVersion, statusLabel, rec.Stream,
+						latencySec, rec.PromptTokens, rec.CompletionTokens,
+						rec.CachedTokens, rec.TotalCost)
+				}
+				if began {
+					inflight := g.stats.Finish(rec.Model, rec.LatencyMs, rec.TTFTMs, rec.TPOTMs, rec.Status, rec.PromptTokens, rec.CompletionTokens)
+					metrics.SetInferenceInflight(rec.Model, inflight)
+				}
+				g.recordCanaryOutcome(rec)
+				if startedReq {
+					g.quota.Record(rec.APIKeyID, rec.PromptTokens, rec.CompletionTokens, rec.TotalCost, time.Now())
+				}
+				if g.st != nil {
+					logCopy := *rec
+					usage := &model.InferenceUsage{
+						RequestID: rec.RequestID, Provider: rec.Provider, Model: rec.Model,
+						ModelVersion: rec.ModelVersion, ServiceID: rec.ServiceID, APIKeyID: rec.APIKeyID,
+						Project: rec.Project, PromptTokens: rec.PromptTokens, CompletionTokens: rec.CompletionTokens,
+						CachedTokens: rec.CachedTokens, InputCost: inputCost, OutputCost: outputCost,
+						TotalCost: rec.TotalCost, LatencyMs: rec.LatencyMs, TTFTMs: rec.TTFTMs,
+						TPOTMs: rec.TPOTMs, Status: rec.Status, Stream: rec.Stream, IsCanary: rec.IsCanary,
+						FallbackFrom: fallbackFrom, Error: rec.Error,
 					}
-					if rec.Provider != "" || rec.Status == http.StatusOK {
-						if err := g.st.SaveInferenceUsage(ctx, usage); err != nil {
-							log.Printf("gateway: save inference usage failed: %v", err)
+					go func() {
+						ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+						defer cancel()
+						if err := g.st.LogInferenceRequest(ctx, &logCopy); err != nil {
+							log.Printf("gateway: log inference request failed: %v", err)
 						}
-					}
-				}()
-			}
+						if rec.Provider != "" || rec.Status == http.StatusOK {
+							if err := g.st.SaveInferenceUsage(ctx, usage); err != nil {
+								log.Printf("gateway: save inference usage failed: %v", err)
+							}
+						}
+					}()
+				}
+			})
 		}
+		defer finish()
 
 		routes, localSvc, notReady, _ := g.resolveRoutes(r.Context(), modelName)
 		if len(routes) == 0 {
