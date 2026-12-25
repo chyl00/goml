@@ -1,5 +1,31 @@
 # Changelog
 
+## [Unreleased] — Web UI 控制台（0.7.0 → 0.8.0）
+
+### 设计体系
+- `deployments/web/css/style.css`：纯 CSS 变量设计系统（配色/字体/间距/阴影/动效），无任何外部框架依赖
+- 组件库：按钮（primary/secondary/danger/success/ghost × sm/lg）、卡片、表格、表单、徽章、Toast、Modal、加载骨架屏、代码编辑器、AI 面板
+- 响应式断点：1280px（grid-4 → 2 列）、1024px（侧边栏折叠为图标）、768px（侧边栏抽屉式 + 移动端菜单）
+
+### 前端架构（前后端分离）
+- `deployments/web/index.html`：应用外壳（侧边栏 + 顶栏 + 内容区）
+- `deployments/web/js/api.js`：fetch 封装（Bearer 认证、统一 envelope 解析、401 自动登出）
+- `deployments/web/js/ui.js`：toast / modal / confirm / loading / empty 反馈组件
+- `deployments/web/js/app.js`：路由注册 + 侧边栏渲染 + 全局事件（18 个页面）
+- `deployments/web/js/views.js`：核心页面（仪表盘/快速上手/任务/训练/流水线/推理/网关/Playground）
+- `deployments/web/js/views-ml.js`：ML 与治理页面（模型版本/实验数据/导出/工作空间/仓库/IDE/AI 辅助/项目/API Key/审计）
+- 页面渲染器通过 `App.page()` 注册、动作通过 `App.action()` 注册，`App.run()` 分发 onclick，可扩展
+
+### 静态资源服务
+- `deployments/web/embed.go`：go:embed 内嵌全部静态资源（单二进制部署）
+- `cmd/server/main.go`：注册 `/web` 静态路由 + `/` 重定向；前端仅通过 `/api/v1` 与后端交互
+- `internal/migration/migration.go`：修复 embed 迁移读取路径（`fs.ReadDir(FS, ".")`），`-migrate` CLI 此前无法执行
+
+### 交互反馈
+- 异步操作全局部 loading + 全局 toast（成功/失败/警告/信息四类，3s 自动消失）
+- 删除/取消等高危操作二次确认弹窗（danger 样式）
+- 表单提交前校验（必填/数值范围），错误即时提示
+
 ## [Unreleased] — 在线 IDE 代码工作空间模块（0.6.0 → 0.7.0）
 
 ### 工作空间管理

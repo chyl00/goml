@@ -28,6 +28,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib" // pgx 通过 stdlib 注册 database/sql 驱动
 
+	"base/deployments/web" // Web UI 静态资源（go:embed 内嵌）
 	"base/internal/auth"
 	"base/internal/cache"
 	"base/internal/config"
@@ -157,6 +158,42 @@ func main() {
 
 	// 注册路由（ratelimit → auth → metrics 中间件在 handler.RegisterRoutes 内部包裹）
 	handler.RegisterRoutes(server, svcCtx, authSvc, apiLimiter)
+
+	// Web UI（前后端分离：静态资源由 embed 提供，仅通过 /api/v1 与后端交互）
+	// 直接读文件写出，规避 net/http 对 index.html 的目录重定向逻辑
+	serve := func(name string) rest.Route {
+		return rest.Route{
+			Method: http.MethodGet,
+			Path:   "/web/" + name,
+			Handler: func(w http.ResponseWriter, r *http.Request) {
+				data, err := web.FS.ReadFile(name)
+				if err != nil {
+					http.NotFound(w, r)
+					return
+				}
+				switch name {
+				case "index.html":
+					w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				case "css/style.css":
+					w.Header().Set("Content-Type", "text/css; charset=utf-8")
+				default:
+					w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+				}
+				w.Header().Set("Cache-Control", "no-cache")
+				w.Write(data)
+			},
+		}
+	}
+	server.AddRoute(rest.Route{
+		Method: http.MethodGet,
+		Path:   "/web",
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			http.RedirectHandler("/web/index.html", http.StatusFound).ServeHTTP(w, r)
+		},
+	})
+	for _, p := range []string{"index.html", "css/style.css", "js/api.js", "js/ui.js", "js/app.js", "js/views.js", "js/views-ml.js"} {
+		server.AddRoute(serve(p))
+	}
 
 	// ---- 调度器：ticker 驱动，轮询 Queued/Blocked + Simulator ----
 	go scheduler.Run(ctx, cfg, st)

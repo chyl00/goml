@@ -14,7 +14,7 @@ import (
 
 // Apply 按文件名顺序应用全部迁移（migrations/*.sql）
 func Apply(db *sql.DB) error {
-	entries, err := fs.ReadDir(migrations.FS, "migrations")
+	entries, err := fs.ReadDir(migrations.FS, ".")
 	if err != nil {
 		return fmt.Errorf("read embedded migrations: %w", err)
 	}
@@ -26,7 +26,7 @@ func Apply(db *sql.DB) error {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		content, err := migrations.FS.ReadFile("migrations/" + name)
+		content, err := migrations.FS.ReadFile(name)
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", name, err)
 		}
