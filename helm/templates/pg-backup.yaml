@@ -27,7 +27,10 @@ spec:
               image: postgres:17
               env:
                 - name: PGPASSWORD
-                  value: {{ .Values.postgresql.password | quote }}
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "mini-compute-platform.fullname" . }}-secret
+                      key: db-password
               command:
                 - sh
                 - -c
@@ -35,7 +38,7 @@ spec:
                   set -e
                   STAMP=$(date +%Y%m%d-%H%M%S)
                   OUT=/backup/"${STAMP}".dump
-                  pg_dump -h compute-postgres -U postgres -d {{ .Values.postgresql.dbname }} -Fc > "${OUT}"
+                  pg_dump -h {{ include "mini-compute-platform.fullname" . }}-postgres -U postgres -d {{ .Values.postgresql.dbname }} -Fc > "${OUT}"
                   # 滚动清理：只保留最近 retention 份
                   ls -1t /backup/*.dump | tail -n +{{ add .Values.postgresql.backup.retention 1 }} | xargs -r rm -f
                   echo "backup done: ${OUT}"

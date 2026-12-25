@@ -1,5 +1,5 @@
 # Mini Compute Platform — Helm 默认值
-# 用法：helm install compute-platform ./helm --set auth.secret=mysecret
+# 用法：helm install compute-platform ./helm --set server.extraEnv.AUTH_SECRET=mysecret
 
 # ---- 全局 ----
 fullnameOverride: ""
@@ -21,15 +21,15 @@ server:
       cpu: 500m
       memory: 512Mi
 
-  # 环境变量（覆盖 config.yml 默认值）
+  # 环境变量（空值 = 使用模板默认：<release>-postgres / <release>-redis）
   env:
-    DB_HOST: compute-postgres
+    DB_HOST: ""        # 空 → 模板用 {{ fullname }}-postgres
     DB_PORT: "5432"
     DB_USER: postgres
     DB_PASSWORD: postgres
     DB_NAME: compute
     DB_SSLMODE: disable
-    REDIS_ADDR: compute-redis:6379
+    REDIS_ADDR: ""    # 空 → 模板用 {{ fullname }}-redis:6379
     ADDR: ":8080"
 
   # 额外环境变量（如 JWT secret / OTel 端点）
@@ -118,6 +118,10 @@ alertmanager:
   feishuWebhook: ""
   # PagerDuty routing key（可选）
   pagerdutyRoutingKey: ""
+
+# ---- PrometheusRule（SLO 告警规则，与 ServiceMonitor 解耦）----
+prometheusRule:
+  enabled: false
 
 # ---- ServiceMonitor（Prometheus Operator）----
 serviceMonitor:

@@ -1,6 +1,7 @@
 {{- if .Values.migrate.enabled -}}
-# 迁移 Job：pre-install / pre-upgrade hook，helm upgrade 前按序应用内嵌 SQL 迁移
-# （server -migrate 子命令读取 DB_* 环境变量，幂等执行后退出）
+# 迁移 Job：post-install / pre-upgrade hook
+# post-install：全新 install 时所有资源（含 postgres）已创建，migrate 等 postgres ready 后执行
+# pre-upgrade：upgrade 时 postgres 已存在，迁移先行
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -9,7 +10,7 @@ metadata:
     {{- include "mini-compute-platform.labels" . | nindent 4 }}
     app.kubernetes.io/component: migrate
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook": post-install,pre-upgrade
     "helm.sh/hook-weight": "-5"
     "helm.sh/hook-delete-policy": before-hook-creation
 spec:
@@ -20,7 +21,20 @@ spec:
         {{- include "mini-compute-platform.server.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: migrate
     spec:
+      serviceAccountName: {{ include "mini-compute-platform.fullname" . }}-server
       restartPolicy: OnFailure
+      initContainers:
+        # 等 postgres 就绪（post-install hook 在资源创建后执行，但 pod 可能尚未 ready）
+        - name: wait-postgres
+          image: postgres:17
+          command:
+            - sh
+            - -c
+            - |
+              until pg_isready -h {{ include "mini-compute-platform.fullname" . }}-postgres -U postgres; do
+                echo "waiting for postgres..."
+                sleep 2
+              done
       containers:
         - name: migrate
           image: "{{ .Values.server.image.repository }}:{{ .Values.server.image.tag | default .Chart.AppVersion }}"
@@ -34,7 +48,10 @@ spec:
             - name: DB_USER
               value: postgres
             - name: DB_PASSWORD
-              value: {{ .Values.postgresql.password | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "mini-compute-platform.fullname" . }}-secret
+                  key: db-password
             - name: DB_NAME
               value: {{ .Values.postgresql.dbname | quote }}
             - name: DB_SSLMODE

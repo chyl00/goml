@@ -6,7 +6,9 @@ metadata:
     {{- include "mini-compute-platform.labels" . | nindent 4 }}
     app.kubernetes.io/component: server
 spec:
+  {{- if not .Values.hpa.enabled }}
   replicas: {{ .Values.server.replicaCount }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "mini-compute-platform.server.selectorLabels" . | nindent 6 }}
@@ -17,9 +19,10 @@ spec:
         {{- include "mini-compute-platform.server.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: server
     spec:
+      serviceAccountName: {{ include "mini-compute-platform.fullname" . }}-server
       containers:
         - name: server
-          image: "{{ .Values.server.image.repository }}:{{ .Values.server.image.tag }}"
+          image: "{{ .Values.server.image.repository }}:{{ .Values.server.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.server.image.pullPolicy }}
           ports:
             - containerPort: 8080
@@ -29,7 +32,7 @@ spec:
             - name: CONFIG_PATH
               value: /configs/config.yml
             - name: DB_HOST
-              value: {{ .Values.server.env.DB_HOST | quote }}
+              value: {{ .Values.server.env.DB_HOST | default (printf "%s-postgres" (include "mini-compute-platform.fullname" .)) | quote }}
             - name: DB_PORT
               value: {{ .Values.server.env.DB_PORT | quote }}
             - name: DB_USER
@@ -44,7 +47,7 @@ spec:
             - name: DB_SSLMODE
               value: {{ .Values.server.env.DB_SSLMODE | quote }}
             - name: REDIS_ADDR
-              value: {{ .Values.server.env.REDIS_ADDR | quote }}
+              value: {{ .Values.server.env.REDIS_ADDR | default (printf "%s-redis:6379" (include "mini-compute-platform.fullname" .)) | quote }}
             - name: ADDR
               value: {{ .Values.server.env.ADDR | quote }}
             - name: AUTH_SECRET

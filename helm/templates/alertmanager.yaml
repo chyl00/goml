@@ -28,11 +28,21 @@ data:
         webhook_configs:
           - url: {{ .Values.alertmanager.feishuWebhook }}
             send_resolved: true
+        {{- else }}
+        # 未配置飞书 webhook 时用空 webhook 占位（Alertmanager 至少需要一个通知配置）
+        webhook_configs:
+          - url: "http://localhost:9093/-/debug/lastError"
+            send_resolved: false
         {{- end }}
       # critical 告警：PagerDuty
       - name: pagerduty
         {{- if .Values.alertmanager.pagerdutyRoutingKey }}
         pagerduty_configs:
           - routing_key: {{ .Values.alertmanager.pagerdutyRoutingKey }}
+        {{- else }}
+        # 未配置 PagerDuty 时回退到 default（飞书）
+        webhook_configs:
+          - url: {{ .Values.alertmanager.feishuWebhook | default "http://localhost:9093/-/debug/lastError" }}
+            send_resolved: true
         {{- end }}
 {{- end -}}

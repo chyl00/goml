@@ -8,7 +8,11 @@ metadata:
     {{- include "mini-compute-platform.labels" . | nindent 4 }}
     app.kubernetes.io/component: server
 spec:
+  {{- if gt (int .Values.server.replicaCount) 1 }}
   minAvailable: 1
+  {{- else }}
+  maxUnavailable: 1
+  {{- end }}
   selector:
     matchLabels:
       {{- include "mini-compute-platform.server.selectorLabels" . | nindent 6 }}
