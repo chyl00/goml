@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"base/internal/model"
+	"base/internal/util"
 )
 
 const inferenceServiceColumns = `id, name, model_name, model_version, engine, backend, image,
@@ -53,21 +54,13 @@ func scanInferenceService(sc interface{ Scan(...any) error }) (*model.InferenceS
 	return &s, nil
 }
 
-func mustJSON(v any, fallback string) []byte {
-	b, err := json.Marshal(v)
-	if err != nil || len(b) == 0 {
-		return []byte(fallback)
-	}
-	return b
-}
-
 // CreateInferenceService 幂等创建（ON CONFLICT (id) DO NOTHING）
 func (s *pgStore) CreateInferenceService(ctx context.Context, svc *model.InferenceService) error {
-	cmd := mustJSON(svc.Command, "[]")
-	args := mustJSON(svc.Args, "[]")
-	resources := mustJSON(svc.Resources, "{}")
-	env := mustJSON(svc.Env, "{}")
-	autoscaling := mustJSON(svc.Autoscaling, "{}")
+	cmd := util.MarshalJSON(svc.Command, "[]")
+	args := util.MarshalJSON(svc.Args, "[]")
+	resources := util.MarshalJSON(svc.Resources, "{}")
+	env := util.MarshalJSON(svc.Env, "{}")
+	autoscaling := util.MarshalJSON(svc.Autoscaling, "{}")
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO inference_service (id, name, model_name, model_version, engine, backend, image,
 			command, args, port, replicas, min_replicas, max_replicas, gpu_per_replica, resources, env,
@@ -107,9 +100,7 @@ func (s *pgStore) GetInferenceServiceByModel(ctx context.Context, modelName stri
 }
 
 func (s *pgStore) ListInferenceServices(ctx context.Context, phase string, limit, offset int) ([]*model.InferenceService, error) {
-	if limit <= 0 || limit > MaxListLimit {
-		limit = DefaultListLimit
-	}
+	limit = util.NormalizeListLimit(limit)
 	if offset < 0 {
 		offset = 0
 	}
@@ -177,11 +168,11 @@ func (s *pgStore) ListPendingInferenceServices(ctx context.Context, limit int) (
 
 // UpdateInferenceServiceSpec 更新服务期望配置（PUT / scale 后调用）
 func (s *pgStore) UpdateInferenceServiceSpec(ctx context.Context, svc *model.InferenceService) error {
-	cmd := mustJSON(svc.Command, "[]")
-	args := mustJSON(svc.Args, "[]")
-	resources := mustJSON(svc.Resources, "{}")
-	env := mustJSON(svc.Env, "{}")
-	autoscaling := mustJSON(svc.Autoscaling, "{}")
+	cmd := util.MarshalJSON(svc.Command, "[]")
+	args := util.MarshalJSON(svc.Args, "[]")
+	resources := util.MarshalJSON(svc.Resources, "{}")
+	env := util.MarshalJSON(svc.Env, "{}")
+	autoscaling := util.MarshalJSON(svc.Autoscaling, "{}")
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE inference_service SET name=$2, model_name=$3, model_version=$4, engine=$5, backend=$6,
 			image=$7, command=$8, args=$9, port=$10, replicas=$11, min_replicas=$12, max_replicas=$13,
@@ -239,9 +230,7 @@ func (s *pgStore) LogInferenceRequest(ctx context.Context, l *model.InferenceReq
 }
 
 func (s *pgStore) ListInferenceRequestLogs(ctx context.Context, modelName string, limit int) ([]*model.InferenceRequestLog, error) {
-	if limit <= 0 || limit > MaxListLimit {
-		limit = DefaultListLimit
-	}
+	limit = util.NormalizeListLimit(limit)
 	q := `SELECT id, request_id, model, service_id, provider, model_version, api_key_id, project,
 		is_canary, status, stream, prompt_tokens, completion_tokens, cached_tokens, prompt_length, ttft_ms, tpot_ms,
 		latency_ms, total_cost, client_ip, error, created_at

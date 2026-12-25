@@ -24,7 +24,7 @@ func PipelineSubmitHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		resp, status, err := l.Submit(&req)
 		if err != nil {
 			if status == 422 {
-				writeMLPlatformError(w, err, "invalid pipeline request")
+				WriteLogicError(w, err, "invalid pipeline request", "pipeline logic")
 				return
 			}
 			errcode.WriteError(w, mapHTTPStatusToErrCode(status), err.Error())
@@ -41,7 +41,7 @@ func PipelineListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewPipelineLogic(r.Context(), svcCtx)
 		resp, err := l.ListPipelines(q.Get("limit"), q.Get("offset"))
 		if err != nil {
-			writeMLPlatformError(w, err, "list pipelines failed")
+			WriteLogicError(w, err, "list pipelines failed", "pipeline logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -59,7 +59,7 @@ func PipelineGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewPipelineLogic(r.Context(), svcCtx)
 		resp, err := l.GetPipeline(req.ID)
 		if err != nil {
-			writeMLPlatformError(w, err, "get pipeline failed")
+			WriteLogicError(w, err, "get pipeline failed", "pipeline logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -77,7 +77,7 @@ func PipelineRetryHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewPipelineLogic(r.Context(), svcCtx)
 		resp, err := l.RetryPipeline(req.ID)
 		if err != nil {
-			writeMLPlatformError(w, err, "retry pipeline failed")
+			WriteLogicError(w, err, "retry pipeline failed", "pipeline logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)

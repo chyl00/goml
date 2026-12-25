@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"base/internal/model"
+	"base/internal/util"
 )
 
 // trainingColumns SELECT 列清单（顺序与 scanTrainingJob 严格对应）
@@ -74,9 +75,7 @@ func (s *pgStore) GetTrainingJob(ctx context.Context, id string) (*model.Trainin
 
 // ListTrainingJobs 分页查询训练任务（phase 为空不过滤，按创建时间倒序）
 func (s *pgStore) ListTrainingJobs(ctx context.Context, phase string, limit, offset int) ([]*model.TrainingJob, error) {
-	if limit <= 0 || limit > MaxListLimit {
-		limit = DefaultListLimit
-	}
+	limit = util.NormalizeListLimit(limit)
 	if offset < 0 {
 		offset = 0
 	}

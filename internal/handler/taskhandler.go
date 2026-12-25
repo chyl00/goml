@@ -58,21 +58,6 @@ func mapHTTPStatusToErrCode(status int) errcode.ErrCode {
 	}
 }
 
-// writeTaskLogicError 把 logic 层哨兵错误映射为错误码（校验失败 422 / 冲突 409 / 未找到 404 / 其他 500）
-func writeTaskLogicError(w http.ResponseWriter, err error, defaultMsg string) {
-	switch {
-	case errors.Is(err, logic.ErrInvalidArgument):
-		errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
-	case errors.Is(err, store.ErrNotFound):
-		errcode.WriteError(w, errcode.ErrNotFound, defaultMsg)
-	case errors.Is(err, store.ErrIllegalTransition):
-		errcode.WriteError(w, errcode.ErrConflict, err.Error())
-	default:
-		log.Printf("task logic: %v", err)
-		errcode.WriteError(w, errcode.ErrInternal, defaultMsg)
-	}
-}
-
 // TaskGetHandler GET /api/v1/tasks/:id —— 查详情
 func TaskGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +150,7 @@ func CronCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, err := l.CreateCron(&req)
 		if err != nil {
-			writeTaskLogicError(w, err, "create cron failed")
+			WriteLogicError(w, err, "create cron failed", "task logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusCreated, resp)
@@ -237,7 +222,7 @@ func TemplateCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, err := l.CreateTemplate(&req)
 		if err != nil {
-			writeTaskLogicError(w, err, "create template failed")
+			WriteLogicError(w, err, "create template failed", "task logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusCreated, resp)
@@ -391,7 +376,7 @@ func ClusterCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, err := l.CreateCluster(&req)
 		if err != nil {
-			writeTaskLogicError(w, err, "create cluster failed")
+			WriteLogicError(w, err, "create cluster failed", "task logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusCreated, resp)

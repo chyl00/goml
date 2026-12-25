@@ -8,12 +8,13 @@ import (
 	"fmt"
 
 	"base/internal/model"
+	"base/internal/util"
 )
 
 // CreateInferenceAPIKey 保存 API Key 元数据（仅存哈希）
 func (s *pgStore) CreateInferenceAPIKey(ctx context.Context, k *model.InferenceAPIKey) error {
-	scopes := mustJSON(k.Scopes, "[]")
-	allowed := mustJSON(k.AllowedModels, "[]")
+	scopes := util.MarshalJSON(k.Scopes, "[]")
+	allowed := util.MarshalJSON(k.AllowedModels, "[]")
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO inference_api_key (id, name, key_prefix, key_hash, project, scopes, allowed_models,
 			rpm_limit, tpm_limit, token_budget, enabled, expires_at, created_by)
@@ -68,9 +69,7 @@ func (s *pgStore) GetInferenceAPIKeyByHash(ctx context.Context, hash string) (*m
 }
 
 func (s *pgStore) ListInferenceAPIKeys(ctx context.Context, project string, limit int) ([]*model.InferenceAPIKey, error) {
-	if limit <= 0 || limit > MaxListLimit {
-		limit = DefaultListLimit
-	}
+	limit = util.NormalizeListLimit(limit)
 	// project 为空时返回空列表，不跨项目泄露数据
 	if project == "" {
 		return nil, nil
@@ -121,9 +120,7 @@ func (s *pgStore) SaveInferenceUsage(ctx context.Context, u *model.InferenceUsag
 }
 
 func (s *pgStore) ListInferenceUsage(ctx context.Context, modelName, project string, limit int) ([]*model.InferenceUsage, error) {
-	if limit <= 0 || limit > MaxListLimit {
-		limit = DefaultListLimit
-	}
+	limit = util.NormalizeListLimit(limit)
 	// project 为空时返回空列表，不跨项目泄露数据
 	if project == "" {
 		return nil, nil
@@ -245,9 +242,7 @@ func (s *pgStore) GetInferenceEvaluation(ctx context.Context, id string) (*model
 }
 
 func (s *pgStore) ListInferenceEvaluations(ctx context.Context, modelName string, limit int) ([]*model.InferenceEvaluation, error) {
-	if limit <= 0 || limit > MaxListLimit {
-		limit = DefaultListLimit
-	}
+	limit = util.NormalizeListLimit(limit)
 	q := `SELECT id, model, status, total_samples, passed_samples, pass_rate, avg_score,
 		avg_latency_ms, total_cost, result, error, created_at, updated_at FROM inference_evaluation`
 	args := []any{}

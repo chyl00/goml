@@ -17,6 +17,7 @@ import (
 	"base/internal/eventbus" // 事件发布器：状态变更后发布到 Redis Pub/Sub（对标 EventBridge）
 	"base/internal/model"    // 领域模型：Task/Phase（业务视角，不依赖 IO）
 	"base/internal/types"    // HTTP 契约：TemplateReq（请求体类型）
+	"base/internal/util"     // 公共工具：分页归一化
 )
 
 // ErrNotFound 查询未命中（handler 据此返回 404）
@@ -166,12 +167,6 @@ type pgStore struct {
 	publisher *eventbus.Publisher // 事件发布器（nil = 不发布，对标 EventBridge）
 }
 
-// 列表分页默认值（全项目统一）
-const (
-	DefaultListLimit = 50  // limit <= 0 或超上限时的默认值
-	MaxListLimit     = 200 // 列表 limit 上限
-)
-
 // New 创建 Store（db 需已执行 migrations/001_init.sql + 002_extensions.sql）
 func New(db *sql.DB) Store { return &pgStore{db: db} } // 返回接口：隐藏实现
 
@@ -266,9 +261,7 @@ func (s *pgStore) Get(ctx context.Context, id string) (*model.Task, error) {
 
 // List 分页查询：phase 非空时按状态过滤，按创建时间倒序
 func (s *pgStore) List(ctx context.Context, phase string, limit, offset int) ([]*model.Task, error) {
-	if limit <= 0 || limit > MaxListLimit {
-		limit = DefaultListLimit
-	}
+	limit = util.NormalizeListLimit(limit)
 	if offset < 0 {
 		offset = 0
 	}
@@ -1130,9 +1123,7 @@ func (s *pgStore) CreateAuditLog(ctx context.Context, actor, action, resource, r
 
 // ListAuditLogs 按资源查审计日志
 func (s *pgStore) ListAuditLogs(ctx context.Context, resource, resourceID string, limit int) ([]any, error) {
-	if limit <= 0 || limit > MaxListLimit {
-		limit = DefaultListLimit
-	}
+	limit = util.NormalizeListLimit(limit)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, actor, action, resource, resource_id, detail, ip_address, created_at
 		FROM audit_log

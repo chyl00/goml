@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased] — 架构治理（0.2.0 → 0.3.0 重构）
+
+### 公共模块抽离
+- `internal/util`：分页归一化（9 处）/ JSON 序列化（13 处）/ 请求 ID 生成
+- `handler.WriteLogicError`：logic 错误统一映射（41 调用点，删除 2 份重复 switch）
+- 分层依赖方向与治理规范见 [docs/architecture.md](docs/architecture.md)
+
 ## [0.2.0] — 生产级 MaaS / ML 平台
 
 ### 可观测性

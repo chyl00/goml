@@ -40,7 +40,7 @@ func InferenceListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.List(q.Get("phase"), q.Get("limit"), q.Get("offset"))
 		if err != nil {
-			writeMLPlatformError(w, err, "list inference services failed")
+			WriteLogicError(w, err, "list inference services failed", "inference logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -53,7 +53,7 @@ func InferenceGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.Get(pathvar.Vars(r)["id"])
 		if err != nil {
-			writeMLPlatformError(w, err, "get inference service failed")
+			WriteLogicError(w, err, "get inference service failed", "inference logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -71,7 +71,7 @@ func InferenceUpdateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.Update(pathvar.Vars(r)["id"], &req)
 		if err != nil {
-			writeMLPlatformError(w, err, "update inference service failed")
+			WriteLogicError(w, err, "update inference service failed", "inference logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -83,7 +83,7 @@ func InferenceDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		if err := l.Delete(pathvar.Vars(r)["id"]); err != nil {
-			writeMLPlatformError(w, err, "delete inference service failed")
+			WriteLogicError(w, err, "delete inference service failed", "inference logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, map[string]any{"deleted": true})
@@ -105,7 +105,7 @@ func InferenceScaleHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 				errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
 				return
 			}
-			writeMLPlatformError(w, err, "scale inference service failed")
+			WriteLogicError(w, err, "scale inference service failed", "inference logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -127,7 +127,7 @@ func InferenceRequestsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.Requests(q.Get("model"), q.Get("limit"))
 		if err != nil {
-			writeMLPlatformError(w, err, "list inference requests failed")
+			WriteLogicError(w, err, "list inference requests failed", "inference logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)

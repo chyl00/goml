@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"base/internal/model"
+	"base/internal/util"
 )
 
 // pipelineColumns SELECT 列清单（顺序与 scanPipeline 严格对应）
@@ -56,9 +57,7 @@ func (s *pgStore) GetPipeline(ctx context.Context, id string) (*model.Pipeline, 
 
 // ListPipelines 分页列表（按创建时间倒序）
 func (s *pgStore) ListPipelines(ctx context.Context, limit, offset int) ([]*model.Pipeline, error) {
-	if limit <= 0 || limit > MaxListLimit {
-		limit = DefaultListLimit
-	}
+	limit = util.NormalizeListLimit(limit)
 	if offset < 0 {
 		offset = 0
 	}

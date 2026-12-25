@@ -3,7 +3,6 @@ package handler
 
 import (
 	"encoding/json"
-	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -14,31 +13,9 @@ import (
 	"base/internal/errcode"
 	"base/internal/k8s"
 	"base/internal/logic"
-	"base/internal/mlflow"
-	"base/internal/store"
 	"base/internal/svc"
 	"base/internal/types"
 )
-
-// writeMLPlatformError 统一映射训练/MLflow 错误到错误码
-func writeMLPlatformError(w http.ResponseWriter, err error, defaultMsg string) {
-	var apiErr *mlflow.APIError
-	switch {
-	case errors.Is(err, logic.ErrInvalidArgument):
-		errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
-	case errors.Is(err, store.ErrNotFound):
-		errcode.WriteError(w, errcode.ErrNotFound, "not found")
-	case errors.Is(err, logic.ErrMLflowUnavailable):
-		errcode.WriteError(w, errcode.ErrServiceUnavailable, "mlflow unavailable")
-	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound:
-		errcode.WriteError(w, errcode.ErrNotFound, apiErr.Message)
-	case errors.Is(err, store.ErrIllegalTransition):
-		errcode.WriteError(w, errcode.ErrConflict, err.Error())
-	default:
-		log.Printf("ml platform: %v", err)
-		errcode.WriteError(w, errcode.ErrInternal, defaultMsg)
-	}
-}
 
 // TrainingSubmitHandler POST /api/v1/training-jobs —— 提交训练任务
 func TrainingSubmitHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
@@ -83,7 +60,7 @@ func TrainingListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
 		resp, err := l.ListTrainingJobs(q.Get("phase"), q.Get("limit"), q.Get("offset"))
 		if err != nil {
-			writeMLPlatformError(w, err, "list training jobs failed")
+			WriteLogicError(w, err, "list training jobs failed", "ml platform")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -101,7 +78,7 @@ func TrainingGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
 		resp, err := l.GetTrainingJob(req.ID)
 		if err != nil {
-			writeMLPlatformError(w, err, "get training job failed")
+			WriteLogicError(w, err, "get training job failed", "ml platform")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -119,7 +96,7 @@ func TrainingCancelHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
 		resp, err := l.CancelTrainingJob(req.ID)
 		if err != nil {
-			writeMLPlatformError(w, err, "cancel training job failed")
+			WriteLogicError(w, err, "cancel training job failed", "ml platform")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -137,7 +114,7 @@ func TrainingRetryHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
 		resp, err := l.RetryTrainingJob(req.ID)
 		if err != nil {
-			writeMLPlatformError(w, err, "retry training job failed")
+			WriteLogicError(w, err, "retry training job failed", "ml platform")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -159,7 +136,7 @@ func TrainingLogsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
 		job, err := l.GetTrainingJob(req.ID)
 		if err != nil {
-			writeMLPlatformError(w, err, "get training job failed")
+			WriteLogicError(w, err, "get training job failed", "ml platform")
 			return
 		}
 		if svcCtx.K8s == nil {
@@ -190,7 +167,7 @@ func ExperimentsListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
 		resp, err := l.ListExperiments()
 		if err != nil {
-			writeMLPlatformError(w, err, "list experiments failed")
+			WriteLogicError(w, err, "list experiments failed", "ml platform")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -208,7 +185,7 @@ func ExperimentRunsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
 		resp, err := l.ListRuns(req.ID, r.URL.Query().Get("limit"))
 		if err != nil {
-			writeMLPlatformError(w, err, "list runs failed")
+			WriteLogicError(w, err, "list runs failed", "ml platform")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -226,7 +203,7 @@ func ExperimentCompareHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
 		resp, err := l.CompareRuns(req.ID, r.URL.Query().Get("runIds"))
 		if err != nil {
-			writeMLPlatformError(w, err, "compare runs failed")
+			WriteLogicError(w, err, "compare runs failed", "ml platform")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -244,7 +221,7 @@ func RunGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
 		resp, err := l.GetRun(req.RunID)
 		if err != nil {
-			writeMLPlatformError(w, err, "get run failed")
+			WriteLogicError(w, err, "get run failed", "ml platform")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -264,7 +241,7 @@ func ModelRegisterHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
 		resp, err := l.RegisterModel(&req)
 		if err != nil {
-			writeMLPlatformError(w, err, "register model failed")
+			WriteLogicError(w, err, "register model failed", "ml platform")
 			return
 		}
 		errcode.WriteOK(w, http.StatusCreated, resp)
@@ -277,7 +254,7 @@ func ModelListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
 		resp, err := l.ListModels(r.URL.Query().Get("name"))
 		if err != nil {
-			writeMLPlatformError(w, err, "list models failed")
+			WriteLogicError(w, err, "list models failed", "ml platform")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -295,7 +272,7 @@ func ModelVersionsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
 		resp, err := l.ListModelVersions(req.Name, r.URL.Query().Get("stage"))
 		if err != nil {
-			writeMLPlatformError(w, err, "list model versions failed")
+			WriteLogicError(w, err, "list model versions failed", "ml platform")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -316,7 +293,7 @@ func ModelTransitionStageHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
 		resp, err := l.TransitionStage(name, version, &body)
 		if err != nil {
-			writeMLPlatformError(w, err, "transition model stage failed")
+			WriteLogicError(w, err, "transition model stage failed", "ml platform")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)

@@ -22,6 +22,7 @@ import (
 	"base/internal/model"
 	"base/internal/provider"
 	"base/internal/store"
+	"base/internal/util"
 )
 
 // Store 网关依赖的窄存储接口（便于无容器 httptest / fake store 单测）
@@ -655,7 +656,7 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 		}
 		stream, _ := payload["stream"].(bool)
 
-		reqID := fmt.Sprintf("req-%d-%04d", time.Now().UnixNano(), rand.Intn(10000))
+		reqID := util.NewRequestID("req")
 		rec := &model.InferenceRequestLog{
 			RequestID: reqID,
 			Model:     modelName,

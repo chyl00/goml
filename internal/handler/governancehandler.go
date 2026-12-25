@@ -56,7 +56,7 @@ func InferenceAPIKeyCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 				errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
 				return
 			}
-			writeMLPlatformError(w, err, "create inference api key failed")
+			WriteLogicError(w, err, "create inference api key failed", "governance logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusCreated, resp)
@@ -70,7 +70,7 @@ func InferenceAPIKeyListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.ListAPIKeys(q.Get("project"), q.Get("limit"))
 		if err != nil {
-			writeMLPlatformError(w, err, "list inference api keys failed")
+			WriteLogicError(w, err, "list inference api keys failed", "governance logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -82,7 +82,7 @@ func InferenceAPIKeyRevokeHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		if err := l.RevokeAPIKey(pathvar.Vars(r)["id"], actorFromRequest(r)); err != nil {
-			writeMLPlatformError(w, err, "revoke inference api key failed")
+			WriteLogicError(w, err, "revoke inference api key failed", "governance logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, map[string]any{"revoked": true})
@@ -96,7 +96,7 @@ func InferenceUsageHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.Usage(q.Get("model"), q.Get("project"), q.Get("limit"))
 		if err != nil {
-			writeMLPlatformError(w, err, "list inference usage failed")
+			WriteLogicError(w, err, "list inference usage failed", "governance logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -109,7 +109,7 @@ func InferenceUsageSummaryHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.SummarizeUsage(r.URL.Query().Get("project"))
 		if err != nil {
-			writeMLPlatformError(w, err, "summarize inference usage failed")
+			WriteLogicError(w, err, "summarize inference usage failed", "governance logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -122,7 +122,7 @@ func CanaryStatsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.CanaryStats(r.URL.Query().Get("model"), r.URL.Query().Get("provider"))
 		if err != nil {
-			writeMLPlatformError(w, err, "query canary stats failed")
+			WriteLogicError(w, err, "query canary stats failed", "governance logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -144,7 +144,7 @@ func InferenceEvaluationCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFu
 				errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
 				return
 			}
-			writeMLPlatformError(w, err, "create inference evaluation failed")
+			WriteLogicError(w, err, "create inference evaluation failed", "governance logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusAccepted, resp)
@@ -158,7 +158,7 @@ func InferenceEvaluationListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.ListEvaluations(q.Get("model"), q.Get("limit"))
 		if err != nil {
-			writeMLPlatformError(w, err, "list inference evaluations failed")
+			WriteLogicError(w, err, "list inference evaluations failed", "governance logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -171,7 +171,7 @@ func InferenceEvaluationGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc 
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.GetEvaluation(pathvar.Vars(r)["id"])
 		if err != nil {
-			writeMLPlatformError(w, err, "get inference evaluation failed")
+			WriteLogicError(w, err, "get inference evaluation failed", "governance logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -193,7 +193,7 @@ func InferenceReleaseHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 				errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
 				return
 			}
-			writeMLPlatformError(w, err, "release inference service failed")
+			WriteLogicError(w, err, "release inference service failed", "governance logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -210,7 +210,7 @@ func InferenceRollbackHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 				errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
 				return
 			}
-			writeMLPlatformError(w, err, "rollback inference service failed")
+			WriteLogicError(w, err, "rollback inference service failed", "governance logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -237,7 +237,7 @@ func ModelDeployHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 				errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
 				return
 			}
-			writeMLPlatformError(w, err, "deploy model version failed")
+			WriteLogicError(w, err, "deploy model version failed", "governance logic")
 			return
 		}
 		errcode.WriteOK(w, status, resp)
@@ -250,7 +250,7 @@ func InferenceLineageHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.Lineage(pathvar.Vars(r)["id"])
 		if err != nil {
-			writeMLPlatformError(w, err, "get inference service lineage failed")
+			WriteLogicError(w, err, "get inference service lineage failed", "governance logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
