@@ -180,15 +180,16 @@ func (q *quotaManager) state(id string) *quotaState {
 }
 
 // Check 请求前检查 RPM / TPM / Token 预算；返回状态码（0=通过，429=限流）与错误信息
+// 项目级日预算：Check 时预扣 1 token 预留（防并发突破），Record 时结算实际值
 func (q *quotaManager) Check(id string, ident Identity, now time.Time) (int, string) {
 	if ident.Static || id == "" {
 		return 0, ""
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	// lazy cleanup：5 分钟未访问的 state 直接删除，防止 states map 无限增长
+	// lazy cleanup：仅删除零用量状态（有累计用量的不删，防止日预算被重置绕过）
 	for k, st := range q.states {
-		if now.Sub(st.lastSeen) > 5*time.Minute {
+		if st.tokensUsed == 0 && st.costUsed == 0 && len(st.tpmEvents) == 0 && now.Sub(st.lastSeen) > 5*time.Minute {
 			delete(q.states, k)
 		}
 	}
@@ -233,6 +234,7 @@ func (q *quotaManager) Check(id string, ident Identity, now time.Time) (int, str
 }
 
 // checkProjectQuota 项目级配额检查（日 token 预算按天重置 + TPM 窗口）
+// Check 通过后预扣 1 token 预留（防并发突破），Record 时结算实际值
 func (q *quotaManager) checkProjectQuota(ident Identity, now time.Time) (int, string) {
 	limit, ok := q.limits[ident.Project]
 	if !ok || (limit.TokenBudgetDaily <= 0 && limit.TPMLimit <= 0) {
@@ -244,7 +246,7 @@ func (q *quotaManager) checkProjectQuota(ident Identity, now time.Time) (int, st
 		ps = &projectQuotaState{day: day}
 		q.projects[ident.Project] = ps
 	}
-	if limit.TokenBudgetDaily > 0 && ps.tokens >= limit.TokenBudgetDaily {
+	if limit.TokenBudgetDaily > 0 && ps.tokens+1 >= limit.TokenBudgetDaily {
 		return http.StatusTooManyRequests, "project " + ident.Project + " daily token budget exhausted"
 	}
 	if limit.TPMLimit > 0 {
@@ -264,10 +266,15 @@ func (q *quotaManager) checkProjectQuota(ident Identity, now time.Time) (int, st
 			return http.StatusTooManyRequests, "project " + ident.Project + " tpm limit exceeded"
 		}
 	}
+	// 预扣 1 token 预留（防并发突破日预算）
+	if limit.TokenBudgetDaily > 0 {
+		ps.tokens++
+	}
 	return 0, ""
 }
 
 // Record 记录一次请求的 token/成本占用，并记入 RPM/TPM 窗口与项目级日预算
+// 结算 Check 时预扣的 1 token 预留，改为实际值
 func (q *quotaManager) Record(id string, promptTokens, completionTokens int, cost float64, now time.Time) {
 	if id == "" || id == "env-static" || id == "dev" {
 		return
@@ -282,9 +289,10 @@ func (q *quotaManager) Record(id string, promptTokens, completionTokens int, cos
 		st.tpmEvents = append(st.tpmEvents, tokenEvent{at: now, tokens: total})
 	}
 	st.lastSeen = now
-	// 项目级日预算累计（Check 时已记录 st.project）
+	// 项目级日预算：Check 时预扣 1，Record 时结算（减去预留，加上实际）
 	if st.project != "" {
 		if ps := q.projects[st.project]; ps != nil {
+			ps.tokens-- // 结算预留
 			ps.tokens += int64(total)
 			if total > 0 {
 				ps.tpmEvents = append(ps.tpmEvents, tokenEvent{at: now, tokens: total})

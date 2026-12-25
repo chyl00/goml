@@ -856,8 +856,7 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 					select {
 					case <-time.After(backoff * time.Duration(try)):
 					case <-r.Context().Done():
-						g.breaker.RecordFailure(route.Provider, modelName)
-						g.updateCircuitMetric(route.Provider, modelName, g.breaker.State(route.Provider, modelName))
+						// 客户端断开不算上游失败，不记熔断
 						finalStatus = 499
 						lastProvider = route.Provider
 						lastErrMsg = "client canceled"
@@ -869,8 +868,7 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 				if sendErr != nil {
 					cancel()
 					if r.Context().Err() != nil {
-						g.breaker.RecordFailure(route.Provider, modelName)
-						g.updateCircuitMetric(route.Provider, modelName, g.breaker.State(route.Provider, modelName))
+						// 客户端断开不算上游失败，不记熔断
 						finalStatus = 499
 						lastProvider = route.Provider
 						lastErrMsg = "client canceled"

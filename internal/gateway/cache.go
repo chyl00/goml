@@ -40,14 +40,24 @@ func NewSemanticCache(rdb *redis.Client, ttl time.Duration) *SemanticCache {
 	return &SemanticCache{rdb: rdb, ttl: ttl, mem: map[string]cacheEntry{}}
 }
 
-// semanticCacheKey 计算语义缓存键（模型 + 消息内容 + 采样参数）
+// semanticCacheKey 计算语义缓存键（模型 + 消息内容 + 全部影响输出的采样参数）
+// 补全 seed/presence_penalty/frequency_penalty/stop/n/tools/user/response_format，
+// 防止不同语义请求碰撞返回错误内容
 func semanticCacheKey(model string, payload map[string]any) string {
 	probe := struct {
-		Model       string   `json:"model,omitempty"`
-		Messages    []any    `json:"messages,omitempty"`
-		Temperature *float64 `json:"temperature,omitempty"`
-		TopP        *float64 `json:"top_p,omitempty"`
-		MaxTokens   *int     `json:"max_tokens,omitempty"`
+		Model            string         `json:"model,omitempty"`
+		Messages         []any          `json:"messages,omitempty"`
+		Temperature      *float64       `json:"temperature,omitempty"`
+		TopP             *float64       `json:"top_p,omitempty"`
+		MaxTokens        *int           `json:"max_tokens,omitempty"`
+		Seed             *int64         `json:"seed,omitempty"`
+		PresencePenalty  *float64       `json:"presence_penalty,omitempty"`
+		FrequencyPenalty *float64       `json:"frequency_penalty,omitempty"`
+		Stop             []string       `json:"stop,omitempty"`
+		N                *int           `json:"n,omitempty"`
+		Tools            []any          `json:"tools,omitempty"`
+		User             string         `json:"user,omitempty"`
+		ResponseFormat   map[string]any `json:"response_format,omitempty"`
 	}{}
 	if model != "" {
 		probe.Model = model
@@ -64,6 +74,36 @@ func semanticCacheKey(model string, payload map[string]any) string {
 	if v, ok := payload["max_tokens"].(float64); ok {
 		n := int(v)
 		probe.MaxTokens = &n
+	}
+	if v, ok := payload["seed"].(float64); ok {
+		s := int64(v)
+		probe.Seed = &s
+	}
+	if v, ok := payload["presence_penalty"].(float64); ok {
+		probe.PresencePenalty = &v
+	}
+	if v, ok := payload["frequency_penalty"].(float64); ok {
+		probe.FrequencyPenalty = &v
+	}
+	if v, ok := payload["stop"].([]any); ok {
+		for _, s := range v {
+			if str, ok := s.(string); ok {
+				probe.Stop = append(probe.Stop, str)
+			}
+		}
+	}
+	if v, ok := payload["n"].(float64); ok {
+		n := int(v)
+		probe.N = &n
+	}
+	if v, ok := payload["tools"].([]any); ok {
+		probe.Tools = v
+	}
+	if v, ok := payload["user"].(string); ok {
+		probe.User = v
+	}
+	if v, ok := payload["response_format"].(map[string]any); ok {
+		probe.ResponseFormat = v
 	}
 	body, _ := json.Marshal(probe)
 	sum := sha256.Sum256(body)
@@ -91,7 +131,12 @@ func (c *SemanticCache) Get(ctx context.Context, model string, payload map[strin
 }
 
 // Set 写入缓存（TTL 过期；内存模式超 1000 条按插入顺序淘汰）
+// 仅缓存 temperature==0 的确定性响应（temperature>0 的随机输出被缓存后持续返回陈旧内容）
 func (c *SemanticCache) Set(ctx context.Context, model string, payload map[string]any, body []byte) {
+	// temperature > 0 = 非确定性输出，不缓存
+	if v, ok := payload["temperature"].(float64); ok && v > 0 {
+		return
+	}
 	key := semanticCacheKey(model, payload)
 	if c.rdb != nil {
 		_ = c.rdb.Set(ctx, key, body, c.ttl).Err()
