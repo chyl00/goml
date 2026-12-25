@@ -585,19 +585,31 @@ func (c *Client) applyInferenceAutoscaling(ctx context.Context, namespace string
 }
 
 // scrapeGPUCacheUsage 从推理引擎 /metrics 读取 vllm:gpu_cache_usage_perc（无指标返回 0）
+// NodePort 模式：节点 IP + NodePort 直连（集群内可访问）
+// ClusterIP 模式：Pod IP 直连（ClusterIP 不可经节点 IP 直连，需通过 Pod IP 访问）
 func scrapeGPUCacheUsage(ctx context.Context, deploy *appsv1.Deployment, namespace string, c *Client) float64 {
-	// 通过同 namespace 的 Service 名反查端点比较麻烦，这里直接基于 Pod IP 探测不可跨主机；
-	// 改用 Service NodePort + 节点 IP 构造 URL（controller 在集群内可访问节点 IP:NodePort）
 	svcName := deploy.Name
 	svc, err := c.clientset.CoreV1().Services(namespace).Get(ctx, svcName, metav1.GetOptions{})
 	if err != nil || len(svc.Spec.Ports) == 0 {
 		return 0
 	}
 	port := svc.Spec.Ports[0].Port
+
+	var host string
 	if svc.Spec.Type == corev1.ServiceTypeNodePort {
+		// NodePort：节点 IP + NodePort
 		port = svc.Spec.Ports[0].NodePort
+		host = firstNodeInternalIP(ctx, c)
+	} else {
+		// ClusterIP：通过 Pod IP 直连（ListPods 按 deployment label 反查）
+		pods, err := c.clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
+			LabelSelector: "app=" + deploy.Name,
+		})
+		if err != nil || len(pods.Items) == 0 {
+			return 0
+		}
+		host = pods.Items[0].Status.PodIP
 	}
-	host := firstNodeInternalIP(ctx, c)
 	if host == "" || port <= 0 {
 		return 0
 	}

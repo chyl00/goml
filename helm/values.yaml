@@ -86,6 +86,12 @@ crd:
 migrate:
   enabled: true
 
+# ---- 训练 Gang 调度 ----
+# DDP 多 worker（workers>1）时自动用 volcano 调度器，确保所有 worker 同时调度
+# 前置：集群需安装 volcano-scheduler（如未安装，多 worker 训练会永久 Pending）
+# gang:
+#   enabled: true  # 预留开关，当前代码级硬编码 workers>1 即启用
+
 # ---- ConfigMap（server 配置）----
 configmap:
   # scheduler 配置

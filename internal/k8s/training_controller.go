@@ -319,6 +319,12 @@ func (c *Client) trainingPodTemplate(namespace, id string, tj *TrainingJob, rank
 		}
 	}
 
+	// Gang 调度：DDP 多 worker 时用 volcano 调度器，确保所有 worker 同时调度
+	// （避免 GPU 不足时部分 worker 永久 Pending，DDP 初始化卡死）
+	if workers > 1 {
+		podSpec.SchedulerName = "volcano"
+	}
+
 	return corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: trainingLabels(id, rank)},
 		Spec:       podSpec,

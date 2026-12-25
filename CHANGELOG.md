@@ -1,5 +1,48 @@
 # Changelog
 
+## [Unreleased] — 生产加固迭代（0.2.0 → 0.3.0）
+
+### 部署链修复
+- migrate-job hook 改 post-install + wait-postgres initContainer（全新 install 必失败修复）
+- Helm Chart 补 TrainingJob + InferenceService CRD（原仅 Task）
+- server-deployment / pg-backup 服务名模板化（消除硬编码 `compute-postgres`/`compute-redis`）
+- 新增 RBAC（ServiceAccount + Role + RoleBinding）
+- PG 密码三处改 Secret 引用（postgresql/migrate-job/pg-backup）
+- PDB replicaCount=1 时改 maxUnavailable=1（防 drain 卡死）
+- prometheus-rule 解耦 serviceMonitor，新增 prometheusRule.enabled
+- alertmanager receiver 空配置时占位（防 Alertmanager 拒绝）
+
+### 安全加固
+- 审计中间件 actor 从 X-Submitter 头改为 JWT Subject（防伪造）
+- 上游错误响应统一脱敏（不透传原始 body，防泄露请求 ID/主机名）
+- auth.secret 空时强告警（醒目多行 WARNING）
+
+### 网关正确性
+- 语义缓存键补全 seed/presence_penalty/frequency_penalty/stop/n/tools/user/response_format
+- temperature>0 不缓存（非确定性输出不固化）
+- 客户端断开不算熔断失败（不计 RecordFailure）
+- 配额 Check 预扣 1 token 防并发突破日预算，Record 结算
+- 闲置清理仅删零用量状态（有累计用量不删，防预算重置绕过）
+
+### Store 原子性
+- RetryPipeline / RetryTrainingJob UPDATE 加 RowsAffected 判据（并发下影响 0 行返回 ErrIllegalTransition）
+- AddPipelineStep 事件移入事务（与状态转移原子）
+
+### 资源治理
+- Job 加 ownerReferences（Task CRD 为 owner，CRD 删除时级联清理 Job）
+- 训练 Failed/TimedOut 时补清 ConfigMap + 全部 worker headless Service
+
+### 卫生项
+- store 层 13 处 json.Unmarshal 吞错修复（检查错误并 log.Printf）
+- BackoffLimit 负数 / Workers >100 / Replicas >100 / NodePort 范围校验
+- breaker entries / stats models map 加 janitor（5min 清理 idle 条目）
+
+### 生产加固迭代
+- 训练 Gang 调度：DDP 多 worker（workers>1）自动用 volcano 调度器（防 GPU 不足时永久 Pending）
+- 推理弹性伸缩修复：ClusterIP 模式通过 Pod IP 直连 /metrics（原仅 NodePort 可采 GPU 指标）
+- 负载测试基线：k6 压测脚本（推理网关 + 任务提交，阶梯式负载，缓存命中率统计）
+- CI/CD workflow 完善（gofmt/vet/test/build/Docker PR 门禁）
+
 ## [Unreleased] — 架构治理（0.2.0 → 0.3.0 重构）
 
 ### 公共模块抽离
