@@ -907,3 +907,107 @@ type WebhookTemplateResp struct {
 	PayloadTemplate map[string]any `json:"payloadTemplate"`
 	CreatedAt       time.Time      `json:"createdAt"`
 }
+
+// ---- M1：模型版本管理（消融实验/变量控制）----
+
+// CreateModelVersionReq POST /api/v1/model-versions —— 创建模型版本
+type CreateModelVersionReq struct {
+	ID            string `json:"id"`            // 必填：版本 ID（幂等键）
+	ModelName     string `json:"modelName"`     // 必填：模型名
+	Version       string `json:"version"`       // 必填：版本标识
+	TrainingJobID string `json:"trainingJobId"` // 必填：关联训练任务 ID
+	WeightPath    string `json:"weightPath"`    // 必填：权重文件路径
+	Metrics       any    `json:"metrics"`       // 可选：评测指标（JSON）
+	Hyperparams   any    `json:"hyperparams"`   // 可选：超参数配置（JSON）
+	AblationGroup string `json:"ablationGroup"` // 可选：消融实验组名
+	AblationVars  any    `json:"ablationVars"`  // 可选：消融变量差异（JSON）
+	Experimenter  string `json:"experimenter"`  // 可选：实验人员
+	Description   string `json:"description"`   // 可选：版本说明
+}
+
+// ModelVersionResp 模型版本详情/列表响应
+type ModelVersionResp struct {
+	ID            string    `json:"id"`
+	ModelName     string    `json:"modelName"`
+	Version       string    `json:"version"`
+	TrainingJobID string    `json:"trainingJobId"`
+	WeightPath    string    `json:"weightPath"`
+	Metrics       any       `json:"metrics"`
+	Hyperparams   any       `json:"hyperparams"`
+	AblationGroup string    `json:"ablationGroup"`
+	AblationVars  any       `json:"ablationVars"`
+	Experimenter  string    `json:"experimenter"`
+	Description   string    `json:"description"`
+	CreatedAt     time.Time `json:"createdAt"`
+}
+
+// AblationCompareResp 消融实验组版本对比响应
+type AblationCompareResp struct {
+	Group    string              `json:"group"`    // 消融实验组名
+	Versions []*ModelVersionResp `json:"versions"` // 组下全部版本
+	Diffs    []ModelVersionDiff  `json:"diffs"`    // 变量差异矩阵
+}
+
+// ModelVersionDiff 两个版本的变量差异
+type ModelVersionDiff struct {
+	Field  string `json:"field"`  // 变量名
+	Value1 any    `json:"value1"` // 版本 1 的值
+	Value2 any    `json:"value2"` // 版本 2 的值
+	Diff   any    `json:"diff"`   // 差异说明
+}
+
+// ---- M2：实验数据全链路关联 ----
+
+// CreateExperimentDataReq POST /api/v1/experiment-data —— 创建实验数据记录
+type CreateExperimentDataReq struct {
+	ID             string `json:"id"`             // 必填：数据 ID（幂等键）
+	DataVersion    string `json:"dataVersion"`    // 必填：数据版本标识
+	SourceDataset  string `json:"sourceDataset"`  // 可选：来源数据集
+	ModelVersionID string `json:"modelVersionId"` // 可选：关联的模型版本 ID
+	WeightPath     string `json:"weightPath"`     // 可选：权重文件路径
+	Hyperparams    any    `json:"hyperparams"`    // 可选：超参数配置（JSON）
+	TrainingEnv    any    `json:"trainingEnv"`    // 可选：训练环境信息（JSON）
+	Experimenter   string `json:"experimenter"`   // 可选：实验人员
+	Metrics        any    `json:"metrics"`        // 可选：实验指标（JSON）
+	Description    string `json:"description"`    // 可选：说明
+}
+
+// ExperimentDataResp 实验数据详情/列表响应
+type ExperimentDataResp struct {
+	ID             string    `json:"id"`
+	DataVersion    string    `json:"dataVersion"`
+	SourceDataset  string    `json:"sourceDataset"`
+	ModelVersionID string    `json:"modelVersionId"`
+	WeightPath     string    `json:"weightPath"`
+	Hyperparams    any       `json:"hyperparams"`
+	TrainingEnv    any       `json:"trainingEnv"`
+	Experimenter   string    `json:"experimenter"`
+	Metrics        any       `json:"metrics"`
+	Description    string    `json:"description"`
+	CreatedAt      time.Time `json:"createdAt"`
+}
+
+// ---- M3：导出工具集 ----
+
+// CreateExportJobReq POST /api/v1/exports —— 创建导出任务
+type CreateExportJobReq struct {
+	ID        string   `json:"id"`        // 必填：导出任务 ID（幂等键）
+	Type      string   `json:"type"`      // 必填：model_version | experiment_data | batch
+	TargetIDs []string `json:"targetIds"` // 必填：导出目标 ID 列表
+	Format    string   `json:"format"`    // 可选：导出格式（zip/tar，默认 zip）
+	DestPath  string   `json:"destPath"`  // 可选：存储路径（默认 MinIO）
+}
+
+// ExportJobResp 导出任务详情/列表响应
+type ExportJobResp struct {
+	ID         string    `json:"id"`
+	Type       string    `json:"type"`
+	TargetIDs  []string  `json:"targetIds"`
+	Format     string    `json:"format"`
+	DestPath   string    `json:"destPath"`
+	Status     string    `json:"status"`
+	ResultPath string    `json:"resultPath"`
+	Error      string    `json:"error"`
+	CreatedAt  time.Time `json:"createdAt"`
+	UpdatedAt  time.Time `json:"updatedAt"`
+}

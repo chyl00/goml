@@ -1,5 +1,34 @@
 # Changelog
 
+## [Unreleased] — 机器学习实验与模型管理模块（0.5.0 → 0.6.0）
+
+### M1 模型版本管理（消融实验/变量控制）
+- `internal/model/experiment.go`：ModelVersion 实体（版本标识/权重路径/指标/超参数/消融组/变量差异）
+- `migrations/026_model_version.sql`：model_version 表（UNIQUE(model_name, version) + 消融组索引）
+- `internal/store/experiment.go`：CreateModelVersion / GetModelVersion / ListModelVersions / ListModelVersionsByAblationGroup
+- `internal/logic/modelversionlogic.go`：版本创建 + 消融组对比（自动计算变量差异矩阵）
+- `internal/handler/modelversionhandler.go`：POST/GET /api/v1/model-versions + GET /api/v1/model-versions/compare
+
+### M2 实验数据全链路关联管理
+- `internal/model/experiment.go`：ExperimentData 实体（数据版本/来源数据集/模型版本/权重/超参数/环境/人员）
+- `migrations/027_experiment_data.sql`：experiment_data 表（多维度索引）
+- `internal/store/experiment.go`：CreateExperimentData / GetExperimentData / ListExperimentData / FindExperimentDataByModelVersion
+- `internal/logic/experimentdatalogic.go`：数据创建 + 按模型版本/人员反向查询
+- `internal/handler/experimentdatahandler.go`：POST/GET /api/v1/experiment-data + GET /api/v1/experiment-data/by-model
+
+### M3 导出工具集
+- `internal/model/experiment.go`：ExportJob 实体（类型/目标列表/格式/路径/状态/结果）
+- `migrations/028_export_job.sql`：export_job 表
+- `internal/store/experiment.go`：SaveExportJob / GetExportJob / ListExportJobs
+- `internal/logic/exportlogic.go`：异步导出（收集元数据 → 写入 metadata.json → 自定义格式路径）
+- `internal/handler/exporthandler.go`：POST/GET /api/v1/exports
+
+### 测试
+- `internal/store/experiment_test.go`：ModelVersionCRUD / ExperimentDataCRUD / ExportJobCRUD / ExportMetadataJSON（testcontainers PG，race 全绿）
+
+### 文档
+- `docs/experiment-management.md`：完整使用说明（消融实验全流程 + API 示例 + 数据模型 + 架构图）
+
 ## [Unreleased] — 12 项用户体验增强（0.4.0 → 0.5.0）
 
 ### 核心体验优化（P0）

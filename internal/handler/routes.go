@@ -125,6 +125,17 @@ var RoleTable = auth.RoleTable{
 	"GET /api/v1/projects/:id":    {"viewer"},
 	"PUT /api/v1/projects/:id":    {"admin"},
 	"DELETE /api/v1/projects/:id": {"admin"},
+	// ---- M1：模型版本管理（消融实验/变量控制）----
+	"POST /api/v1/model-versions":        {"submit"},
+	"GET /api/v1/model-versions":         {"viewer"},
+	"GET /api/v1/model-versions/compare": {"viewer"},
+	// ---- M2：实验数据全链路关联 ----
+	"POST /api/v1/experiment-data":         {"submit"},
+	"GET /api/v1/experiment-data":          {"viewer"},
+	"GET /api/v1/experiment-data/by-model": {"viewer"},
+	// ---- M3：导出工具集 ----
+	"POST /api/v1/exports": {"submit"},
+	"GET /api/v1/exports":  {"viewer"},
 }
 
 // RegisterRoutes 注册全部路由到 go-zero rest.Server。
@@ -304,6 +315,17 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/projects/:id", Handler: ProjectGetHandler(svcCtx)},
 		{Method: http.MethodPut, Path: constants.APIPrefix + "/projects/:id", Handler: ProjectUpdateHandler(svcCtx)},
 		{Method: http.MethodDelete, Path: constants.APIPrefix + "/projects/:id", Handler: ProjectDeleteHandler(svcCtx)},
+		// ---- M1：模型版本管理（消融实验/变量控制）----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/model-versions", Handler: ModelVersionCreateHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/model-versions", Handler: ModelVersionListHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/model-versions/compare", Handler: ModelVersionCompareHandler(svcCtx)},
+		// ---- M2：实验数据全链路关联 ----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/experiment-data", Handler: ExperimentDataCreateHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/experiment-data", Handler: ExperimentDataListHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/experiment-data/by-model", Handler: ExperimentDataFindByModelHandler(svcCtx)},
+		// ---- M3：导出工具集 ----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/exports", Handler: ExportCreateHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/exports", Handler: ExportListHandler(svcCtx)},
 	}
 
 	// ratelimit 中间件：按路由配置 TPS 上限（对标 AWS Batch 50 TPS）

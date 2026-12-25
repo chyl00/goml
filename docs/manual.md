@@ -191,6 +191,40 @@ curl http://localhost:8080/api/v1/favorites
 curl -X DELETE http://localhost:8080/api/v1/favorites/fav-001
 ```
 
+### 3.6 机器学习实验与模型管理
+
+完整说明见 [实验管理模块](experiment-management.md)。
+
+```bash
+# M1 注册模型版本（训练完成后）
+curl -X POST http://localhost:8080/api/v1/model-versions \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"id":"mv-001","modelName":"clf","version":"v1","trainingJobId":"train-001",
+       "weightPath":"s3://checkpoints/v1/model.pt","metrics":{"accuracy":0.95},
+       "hyperparams":{"lr":0.001},"ablationGroup":"ablation-lr"}'
+
+# M1 消融组对比（自动列出组内版本 + 变量差异矩阵）
+curl 'http://localhost:8080/api/v1/model-versions/compare?group=ablation-lr'
+
+# M2 创建实验数据记录（全链路关联）
+curl -X POST http://localhost:8080/api/v1/experiment-data \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"id":"ed-001","dataVersion":"data-v1","modelVersionId":"mv-001",
+       "sourceDataset":"s3://datasets/mnist","experimenter":"alice",
+       "hyperparams":{"lr":0.001},"metrics":{"accuracy":0.95}}'
+
+# M2 按模型版本反向查询关联实验
+curl 'http://localhost:8080/api/v1/experiment-data/by-model?modelVersionId=mv-001'
+
+# M3 批量导出（自动附带 metadata.json）
+curl -X POST http://localhost:8080/api/v1/exports \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"id":"export-001","type":"batch","targetIds":["mv-001","ed-001"],"format":"zip"}'
+
+# M3 查询导出状态
+curl 'http://localhost:8080/api/v1/exports?id=export-001'
+```
+
 ## 1.4 常见问题排查
 
 | 现象 | 排查入口 | 处理 |

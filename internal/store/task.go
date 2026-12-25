@@ -181,6 +181,20 @@ type Store interface {
 	// ---- F11：Webhook 模板库 ----
 	SaveWebhookTemplate(ctx context.Context, t *model.WebhookTemplate) error
 	ListWebhookTemplates(ctx context.Context) ([]*model.WebhookTemplate, error)
+	// ---- M1：模型版本管理（消融实验/变量控制）----
+	CreateModelVersion(ctx context.Context, mv *model.ModelVersion) error
+	GetModelVersion(ctx context.Context, id string) (*model.ModelVersion, error)
+	ListModelVersions(ctx context.Context, modelName string, limit, offset int) ([]*model.ModelVersion, error)
+	ListModelVersionsByAblationGroup(ctx context.Context, group string, limit int) ([]*model.ModelVersion, error)
+	// ---- M2：实验数据全链路关联 ----
+	CreateExperimentData(ctx context.Context, ed *model.ExperimentData) error
+	GetExperimentData(ctx context.Context, id string) (*model.ExperimentData, error)
+	ListExperimentData(ctx context.Context, experimenter, modelVersionID string, limit, offset int) ([]*model.ExperimentData, error)
+	FindExperimentDataByModelVersion(ctx context.Context, modelVersionID string, limit int) ([]*model.ExperimentData, error)
+	// ---- M3：导出任务 ----
+	SaveExportJob(ctx context.Context, ej *model.ExportJob) error
+	GetExportJob(ctx context.Context, id string) (*model.ExportJob, error)
+	ListExportJobs(ctx context.Context, limit, offset int) ([]*model.ExportJob, error)
 }
 
 // pgStore 是 Store 的 PG 实现
