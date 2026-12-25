@@ -1,0 +1,397 @@
+openapi: 3.1.0
+info:
+  title: Mini Compute Platform API
+  version: 0.2.0
+  description: |
+    通用计算平台（任务提交 / 训练平台 / MaaS 推理网关）REST API。
+    鉴权：平台 JWT（Bearer，除 /auth/login 与 /v1/* 外）；
+    推理网关 /v1/* 使用独立 API Key（X-API-Key 或 Authorization: Bearer）。
+  contact:
+    name: mini-compute-platform
+servers:
+  - url: http://localhost:8080
+    description: 本地开发
+
+security:
+  - BearerAuth: []
+
+tags:
+  - name: Auth
+  - name: Tasks
+  - name: Training
+  - name: MLflow
+  - name: Pipelines
+  - name: Inference
+  - name: Gateway
+  - name: Governance
+
+paths:
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      security: []
+      summary: 用户登录，签发 JWT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LoginReq'}
+      responses:
+        '200': {$ref: '#/components/responses/LoginOK'}
+
+  /api/v1/tasks:
+    post:
+      tags: [Tasks]
+      summary: 幂等提交任务（id 为幂等键，重复提交返回同一任务）
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/SubmitReq'}}
+      responses:
+        '201': {$ref: '#/components/responses/TaskOK'}
+        '422': {$ref: '#/components/responses/Invalid'}
+    get:
+      tags: [Tasks]
+      summary: 分页任务列表（phase / limit / offset / labels 过滤）
+      parameters:
+        - {in: query, name: phase, schema: {type: string}}
+        - {in: query, name: limit, schema: {type: integer, default: 20}}
+        - {in: query, name: offset, schema: {type: integer, default: 0}}
+      responses:
+        '200':
+          description: 任务列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: {type: integer, example: 0}
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/TaskResp'}
+
+  /api/v1/tasks/{id}:
+    parameters: [{$ref: '#/components/parameters/Id'}]
+    get:
+      tags: [Tasks]
+      summary: 任务详情
+      responses:
+        '200': {description: 任务详情, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+        '404': {$ref: '#/components/responses/NotFound'}
+
+  /api/v1/tasks/{id}/cancel:
+    post:
+      tags: [Tasks]
+      summary: 幂等取消任务（终态任务重复取消无副作用）
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: 取消结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/tasks/{id}/logs:
+    get:
+      tags: [Tasks]
+      summary: SSE 流式查看 Pod 日志
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: text/event-stream}
+
+  /api/v1/tasks/{id}/dag:
+    get:
+      tags: [Tasks]
+      summary: 任务依赖 DAG 图（nodes + edges）
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: DAG 图, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/training-jobs:
+    post:
+      tags: [Training]
+      summary: 提交训练任务（单卡 / DDP；spot=true 使用 Spot 抢占式 GPU）
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/SubmitTrainingReq'}}}
+      responses:
+        '201': {$ref: '#/components/responses/TaskOK'}
+    get:
+      tags: [Training]
+      summary: 训练任务列表
+      responses:
+        '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/training-jobs/{id}/retry:
+    post:
+      tags: [Training]
+      summary: 重试训练任务
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: 重试结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/pipelines:
+    post:
+      tags: [Pipelines]
+      summary: 提交训练流水线（数据准备 → 训练 → 评估门禁 → 模型注册）
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/PipelineReq'}}}
+      responses:
+        '201': {$ref: '#/components/responses/TaskOK'}
+
+  /api/v1/inference-services:
+    post:
+      tags: [Inference]
+      summary: 提交推理服务（modelName 全局唯一）
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/SubmitInferenceReq'}}}
+      responses:
+        '201': {$ref: '#/components/responses/TaskOK'}
+        '409': {$ref: '#/components/responses/Conflict'}
+    get:
+      tags: [Inference]
+      summary: 推理服务列表
+      responses:
+        '200': {description: 列表, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/inference-services/{id}/scale:
+    post:
+      tags: [Inference]
+      summary: 手动扩缩容
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: {replicas: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: 扩缩容结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/inference-services/{id}/release:
+    post:
+      tags: [Inference]
+      summary: 发布新版本（记录上一可用版本快照，支持一键回滚）
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: 发布结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/inference-services/{id}/rollback:
+    post:
+      tags: [Inference]
+      summary: 回滚到上一可用版本
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: 回滚结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/inference-services/{id}/lineage:
+    get:
+      tags: [Inference]
+      summary: 模型资产血缘（MLflow Run → 模型版本 → 推理服务）
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses:
+        '200': {description: 血缘, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/inference/usage/summary:
+    get:
+      tags: [Governance]
+      summary: 计费聚合（按 model + provider 聚合成本台账）
+      parameters:
+        - {in: query, name: project, schema: {type: string}}
+      responses:
+        '200': {description: 聚合结果, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /api/v1/inference/canary/stats:
+    get:
+      tags: [Governance]
+      summary: Canary 窗口统计（A/B 测试评估：请求数 / 错误率 / 平均延迟）
+      parameters:
+        - {in: query, name: model, schema: {type: string}}
+        - {in: query, name: provider, schema: {type: string}}
+      responses:
+        '200': {description: 窗口统计, content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}}
+
+  /v1/chat/completions:
+    post:
+      tags: [Gateway]
+      summary: OpenAI 兼容推理入口（多厂商路由 / Canary 灰度 / 熔断重试 / 语义缓存）
+      description: |
+        鉴权：X-API-Key 或 Authorization: Bearer（平台 API Key，表中只存哈希）。
+        响应头：X-Request-Id / X-Provider / X-Model-Version / X-Canary / X-Cache（HIT|MISS）。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChatCompletionReq'}
+            examples:
+              non-stream:
+                value: {model: qwen-plus, messages: [{role: user, content: 你好}], stream: false}
+              stream:
+                value: {model: qwen-plus, messages: [{role: user, content: 你好}], stream: true}
+      responses:
+        '200':
+          description: 非流式 JSON 或 SSE 流（stream=true）
+          headers:
+            X-Cache: {schema: {type: string, enum: [HIT, MISS]}}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /v1/models:
+    get:
+      tags: [Gateway]
+      summary: 模型目录（本地推理服务 + 云厂商绑定）
+      security: []
+      responses:
+        '200': {description: 模型列表, content: {application/json: {schema: {$ref: '#/components/schemas/ModelListResp'}}}}
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    Id:
+      in: path
+      name: id
+      required: true
+      schema: {type: string}
+  responses:
+    LoginOK:
+      description: 登录成功
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {type: integer, example: 0}
+              data: {$ref: '#/components/schemas/LoginResp'}
+    TaskOK:
+      description: 提交成功（201 创建 / 200 幂等命中）
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Envelope'}
+    Invalid:
+      description: 参数校验失败（422）
+      content: {application/json: {schema: {$ref: '#/components/schemas/ErrResp'}}}
+    NotFound: {description: 资源不存在（404）, content: {application/json: {schema: {$ref: '#/components/schemas/ErrResp'}}}}
+    Conflict: {description: 状态冲突（409）, content: {application/json: {schema: {$ref: '#/components/schemas/ErrResp'}}}}
+    RateLimited: {description: 配额/限流（429，附 Retry-After）, content: {application/json: {schema: {$ref: '#/components/schemas/ErrResp'}}}}
+    ServiceUnavailable: {description: 上游不可用（503）, content: {application/json: {schema: {$ref: '#/components/schemas/ErrResp'}}}}
+  schemas:
+    Envelope:
+      type: object
+      properties:
+        code: {type: integer, example: 0}
+        message: {type: string}
+        data: {}
+    ErrResp:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+    LoginReq:
+      type: object
+      required: [username, password]
+      properties:
+        username: {type: string}
+        password: {type: string}
+    LoginResp:
+      type: object
+      properties: {token: {type: string}}
+    SubmitReq:
+      type: object
+      required: [id, image]
+      properties:
+        id: {type: string, description: 幂等键（客户端生成）}
+        image: {type: string}
+        command: {type: array, items: {type: string}}
+        timeoutSeconds: {type: integer, default: 600}
+        backoffLimit: {type: integer, default: 2}
+        concurrencyGroup: {type: string}
+        priority: {type: integer}
+        dependsOn: {type: array, items: {type: string}}
+        spot: {type: boolean, description: Spot 抢占式实例}
+        callbackUrl: {type: string, description: 终态 Webhook 回调}
+        labels: {type: object, additionalProperties: {type: string}}
+        gangSize: {type: integer, description: Gang Scheduling 大小}
+        resources: {type: object, additionalProperties: {type: string}, description: GPU 等资源声明}
+    TaskResp:
+      type: object
+      properties:
+        id: {type: string}
+        phase: {type: string, enum: [Pending, Queued, Blocked, Running, Succeeded, Failed, TimedOut, Cancelled]}
+        attempt: {type: integer}
+        message: {type: string}
+        submitter: {type: string}
+        spot: {type: boolean}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    SubmitTrainingReq:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string}
+        image: {type: string}
+        workers: {type: integer, minimum: 1, description: worker 数（1=单卡，>1=DDP）}
+        gpuPerWorker: {type: integer}
+        config: {type: string, description: 训练 YAML 配置}
+        resume: {type: boolean}
+        spot: {type: boolean, description: Spot 抢占式 GPU，中断后续训}
+        checkpointS3Uri: {type: string}
+        experimentName: {type: string}
+        modelName: {type: string, description: 训练成功后注册模型名}
+        backoffLimit: {type: integer}
+    PipelineReq:
+      type: object
+      required: [id, modelName]
+      properties:
+        id: {type: string}
+        modelName: {type: string}
+        config: {type: string}
+        minAccuracy: {type: number, minimum: 0, maximum: 1, description: 评估门禁阈值}
+        workers: {type: integer}
+    SubmitInferenceReq:
+      type: object
+      required: [id, modelName]
+      properties:
+        id: {type: string}
+        modelName: {type: string, description: 全局唯一，网关按此路由}
+        modelVersion: {type: string, default: v1}
+        engine: {type: string, default: vllm}
+        backend: {type: string, enum: [k8s, external], default: k8s}
+        image: {type: string, description: backend=k8s 必填}
+        endpoint: {type: string, description: backend=external 必填}
+        replicas: {type: integer, minimum: 1}
+        minReplicas: {type: integer}
+        maxReplicas: {type: integer}
+        gpuPerReplica: {type: integer}
+        maxConcurrency: {type: integer}
+        serviceType: {type: string, enum: [NodePort, ClusterIP]}
+    ChatCompletionReq:
+      type: object
+      required: [model, messages]
+      properties:
+        model: {type: string, description: 模型别名（网关目录）或本地服务名}
+        messages:
+          type: array
+          items:
+            type: object
+            properties:
+              role: {type: string}
+              content: {}
+        stream: {type: boolean, default: false}
+        temperature: {type: number}
+        max_tokens: {type: integer}
+    ModelListResp:
+      type: object
+      properties:
+        object: {type: string, example: list}
+        data:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string}
+              object: {type: string, example: model}
+              owned_by: {type: string}
+              source: {type: string, enum: [local, catalog]}
+              contextWindow: {type: integer}
