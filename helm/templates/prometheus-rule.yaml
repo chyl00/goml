@@ -70,4 +70,20 @@ spec:
             severity: critical
           annotations:
             summary: "Server Pod 频繁重启（{{ $labels.pod }}）"
+    # ---- F8：预算阈值告警（80% 预警）----
+    {{- if .Values.budget.enabled }}
+    - name: mini-compute-platform.budget
+      rules:
+        # 单项目/厂商 1h 推理成本速率超过日预算的 80% 时预警
+        - alert: BudgetThresholdWarning
+          expr: |
+            sum(rate(llm_cost_total[1h])) by (project)
+            > ({{ .Values.budget.dailyPerProject }} / 24) * {{ .Values.budget.warningRatio }}
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "预算阈值预警（项目 {{ $labels.project }} 成本速率超 80% 日预算）"
+            description: "1h 推理成本速率超过日预算 {{ .Values.budget.warningRatio | toString }}（预算 {{ $.Values.budget.dailyPerProject }} USD/日）"
+    {{- end }}
 {{- end -}}

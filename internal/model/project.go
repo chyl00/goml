@@ -17,3 +17,23 @@ type Project struct {
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
+
+// Dashboard 是用户自定义仪表盘（F9）：保存监控/统计面板的布局与指标配置（对标 Grafana Dashboard）。
+// Config 是任意 JSON 结构（面板/图表/指标查询），存 PG JSONB 列。
+type Dashboard struct {
+	ID        string    `json:"id"`     // 仪表盘 ID（幂等键，客户端生成）
+	Name      string    `json:"name"`   // 仪表盘名称
+	Config    any       `json:"config"` // 仪表盘配置（JSON：面板布局/指标等）
+	UserID    string    `json:"userId"` // 所属用户（多租户隔离）
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Favorite 是用户收藏/快捷访问条目（F12）：把常用资源（项目/任务/推理服务等）加入个人收藏夹。
+// Spec 是目标资源引用（JSON：id/name 等），存 PG JSONB 列。
+type Favorite struct {
+	ID        string    `json:"id"`     // 收藏 ID（幂等键，客户端生成）
+	UserID    string    `json:"userId"` // 所属用户（多租户隔离）
+	Type      string    `json:"type"`   // 收藏类型（project/task/inference...）
+	Spec      any       `json:"spec"`   // 目标资源引用（JSON）
+	CreatedAt time.Time `json:"createdAt"`
+}

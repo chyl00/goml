@@ -16,11 +16,12 @@ import (
 func (s *pgStore) CreateInferenceAPIKey(ctx context.Context, k *model.InferenceAPIKey) error {
 	scopes := util.MarshalJSON(k.Scopes, "[]")
 	allowed := util.MarshalJSON(k.AllowedModels, "[]")
+	allowedProjects := util.MarshalJSON(k.AllowedProjects, "[]")
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO inference_api_key (id, name, key_prefix, key_hash, project, scopes, allowed_models,
+		INSERT INTO inference_api_key (id, name, key_prefix, key_hash, project, scopes, allowed_models, allowed_projects,
 			rpm_limit, tpm_limit, token_budget, enabled, expires_at, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-		k.ID, k.Name, k.KeyPrefix, k.KeyHash, k.Project, scopes, allowed, k.RPMLimit,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+		k.ID, k.Name, k.KeyPrefix, k.KeyHash, k.Project, scopes, allowed, allowedProjects, k.RPMLimit,
 		k.TPMLimit, k.TokenBudget, k.Enabled, k.ExpiresAt, k.CreatedBy)
 	if err != nil {
 		return fmt.Errorf("insert inference api key: %w", err)
@@ -28,15 +29,15 @@ func (s *pgStore) CreateInferenceAPIKey(ctx context.Context, k *model.InferenceA
 	return nil
 }
 
-const inferenceAPIKeyColumns = `id, name, key_prefix, key_hash, project, scopes, allowed_models,
+const inferenceAPIKeyColumns = `id, name, key_prefix, key_hash, project, scopes, allowed_models, allowed_projects,
 	rpm_limit, tpm_limit, token_budget, enabled, expires_at, created_by, created_at`
 
 func scanInferenceAPIKey(sc interface{ Scan(...any) error }) (*model.InferenceAPIKey, error) {
 	var k model.InferenceAPIKey
-	var scopesJSON, allowedJSON []byte
+	var scopesJSON, allowedJSON, allowedProjectsJSON []byte
 	var expires sql.NullTime
 	if err := sc.Scan(&k.ID, &k.Name, &k.KeyPrefix, &k.KeyHash, &k.Project, &scopesJSON,
-		&allowedJSON, &k.RPMLimit, &k.TPMLimit, &k.TokenBudget, &k.Enabled, &expires,
+		&allowedJSON, &allowedProjectsJSON, &k.RPMLimit, &k.TPMLimit, &k.TokenBudget, &k.Enabled, &expires,
 		&k.CreatedBy, &k.CreatedAt); err != nil {
 		return nil, err
 	}
@@ -51,6 +52,9 @@ func scanInferenceAPIKey(sc interface{ Scan(...any) error }) (*model.InferenceAP
 	}
 	if err := json.Unmarshal(allowedJSON, &k.AllowedModels); err != nil {
 		log.Printf("unmarshal allowed models: %v", err)
+	}
+	if err := json.Unmarshal(allowedProjectsJSON, &k.AllowedProjects); err != nil {
+		log.Printf("unmarshal allowed projects: %v", err)
 	}
 	return &k, nil
 }

@@ -558,33 +558,35 @@ type InferenceRequestLogResp struct {
 
 // CreateInferenceAPIKeyReq POST /api/v1/inference/api-keys
 type CreateInferenceAPIKeyReq struct {
-	Name          string     `json:"name"`
-	Project       string     `json:"project,optional"`
-	Scopes        []string   `json:"scopes,optional"`
-	AllowedModels []string   `json:"allowedModels,optional"`
-	RPMLimit      int        `json:"rpmLimit,optional"`
-	TPMLimit      int        `json:"tpmLimit,optional"`
-	TokenBudget   int64      `json:"tokenBudget,optional"`
-	ExpiresAt     *time.Time `json:"expiresAt,optional"`
-	CreatedBy     string     `json:"createdBy,optional"`
+	Name            string     `json:"name"`
+	Project         string     `json:"project,optional"`
+	Scopes          []string   `json:"scopes,optional"`
+	AllowedModels   []string   `json:"allowedModels,optional"`
+	AllowedProjects []string   `json:"allowedProjects,optional"` // F10：允许使用的项目列表（空 = 不限制）
+	RPMLimit        int        `json:"rpmLimit,optional"`
+	TPMLimit        int        `json:"tpmLimit,optional"`
+	TokenBudget     int64      `json:"tokenBudget,optional"`
+	ExpiresAt       *time.Time `json:"expiresAt,optional"`
+	CreatedBy       string     `json:"createdBy,optional"`
 }
 
 // InferenceAPIKeyResp API Key 元数据响应（明文 apiKey 仅在创建时返回一次）
 type InferenceAPIKeyResp struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	KeyPrefix     string     `json:"keyPrefix"`
-	Project       string     `json:"project"`
-	Scopes        []string   `json:"scopes,omitempty"`
-	AllowedModels []string   `json:"allowedModels,omitempty"`
-	RPMLimit      int        `json:"rpmLimit,omitempty"`
-	TPMLimit      int        `json:"tpmLimit,omitempty"`
-	TokenBudget   int64      `json:"tokenBudget,omitempty"`
-	Enabled       bool       `json:"enabled"`
-	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
-	CreatedBy     string     `json:"createdBy,omitempty"`
-	CreatedAt     time.Time  `json:"createdAt"`
-	APIKey        string     `json:"apiKey,omitempty"`
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	KeyPrefix       string     `json:"keyPrefix"`
+	Project         string     `json:"project"`
+	Scopes          []string   `json:"scopes,omitempty"`
+	AllowedModels   []string   `json:"allowedModels,omitempty"`
+	AllowedProjects []string   `json:"allowedProjects,omitempty"` // F10：允许项目列表
+	RPMLimit        int        `json:"rpmLimit,omitempty"`
+	TPMLimit        int        `json:"tpmLimit,omitempty"`
+	TokenBudget     int64      `json:"tokenBudget,omitempty"`
+	Enabled         bool       `json:"enabled"`
+	ExpiresAt       *time.Time `json:"expiresAt,omitempty"`
+	CreatedBy       string     `json:"createdBy,omitempty"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	APIKey          string     `json:"apiKey,omitempty"`
 }
 
 // InferenceUsageResp Token/成本台账行
@@ -661,6 +663,27 @@ type UpdateProjectReq struct {
 	Enabled     bool   `json:"enabled,optional"`          // 可选：是否启用
 }
 
+// ---- F1: 推理 Playground ----
+
+// PlaygroundReq 在线试模型请求（不部署推理服务，直接路由到 provider）
+type PlaygroundReq struct {
+	Model       string   `json:"model"`                // 必填：模型名
+	Messages    []any    `json:"messages"`             // 必填：消息列表
+	Temperature *float64 `json:"temperature,optional"` // 可选：温度
+	MaxTokens   *int     `json:"maxTokens,optional"`   // 可选：最大 token
+}
+
+// PlaygroundResp Playground 响应（含延迟 + token 用量）
+type PlaygroundResp struct {
+	Content          string  `json:"content"`          // 模型输出
+	Model            string  `json:"model"`            // 实际路由的模型
+	Provider         string  `json:"provider"`         // 实际路由的 provider
+	LatencyMs        float64 `json:"latencyMs"`        // 总延迟（ms）
+	PromptTokens     int     `json:"promptTokens"`     // 输入 token 数
+	CompletionTokens int     `json:"completionTokens"` // 输出 token 数
+	TotalCost        float64 `json:"totalCost"`        // 成本（USD）
+}
+
 // CreateInferenceEvaluationReq POST /api/v1/inference/evaluations
 type CreateInferenceEvaluationReq struct {
 	Model           string                   `json:"model"`
@@ -699,4 +722,188 @@ type InferenceLineageResp struct {
 	MLflowRun           any    `json:"mlflowRun,omitempty"`
 	MLflowModelVersions any    `json:"mlflowModelVersions,omitempty"`
 	Warning             string `json:"warning,omitempty"`
+}
+
+// ---- F9：自定义仪表盘（对标 Grafana Dashboard）----
+
+// DashboardReq POST /api/v1/dashboards —— 创建自定义仪表盘
+type DashboardReq struct {
+	ID     string `json:"id"`              // 必填：仪表盘 ID（幂等键，客户端生成）
+	Name   string `json:"name"`            // 必填：仪表盘名称
+	Config any    `json:"config,optional"` // 可选：仪表盘配置（JSON：面板布局/指标等）
+}
+
+// DashboardResp 仪表盘详情/列表响应
+type DashboardResp struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Config    any       `json:"config"`
+	UserID    string    `json:"userId"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// ---- F11：Webhook 模板库 ----
+
+// ---- F12：收藏与快捷访问 ----
+
+// FavoriteReq POST /api/v1/favorites —— 添加收藏
+type FavoriteReq struct {
+	ID   string `json:"id"`            // 必填：收藏 ID（幂等键，客户端生成）
+	Type string `json:"type"`          // 必填：收藏类型（project/task/inference...）
+	Spec any    `json:"spec,optional"` // 可选：目标资源引用（JSON：id/name 等）
+}
+
+// FavoriteResp 收藏详情/列表响应
+type FavoriteResp struct {
+	ID        string    `json:"id"`
+	UserID    string    `json:"userId"`
+	Type      string    `json:"type"`
+	Spec      any       `json:"spec"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// ---- F2：Quick Start 向导（3 步上手）----
+
+// QuickStartReq GET /api/v1/quickstart —— action 指定要查看的步骤（create-task/training/inference）
+type QuickStartReq struct {
+	Action string `form:"action"` // 可选：create-task | training | inference（空 = 返回全部步骤）
+}
+
+// QuickStartResp Quick Start 向导响应
+type QuickStartResp struct {
+	Steps []QuickStartStep `json:"steps"` // 向导步骤列表
+}
+
+// QuickStartStep 单个向导步骤
+type QuickStartStep struct {
+	Action      string `json:"action"`      // 步骤标识（create-task/training/inference）
+	Title       string `json:"title"`       // 步骤标题
+	Message     string `json:"message"`     // 步骤说明
+	ExampleSpec any    `json:"exampleSpec"` // 该步骤的示例 spec（JSON）
+}
+
+// ---- F3：实时进度流（结构化 SSE）----
+
+// ProgressEvent SSE 推送的结构化进度事件
+type ProgressEvent struct {
+	Type string         `json:"type"` // 事件类型（progress/loss/epoch/eta/status/complete）
+	Data map[string]any `json:"data"` // 事件载荷（结构化字段）
+}
+
+// ---- F4：模板画廊 ----
+
+// TemplateGalleryReq GET /api/v1/templates/gallery —— 按分类过滤（空 = 全部）
+type TemplateGalleryReq struct {
+	Category string `form:"category"`
+}
+
+// TemplateGalleryItem 画廊中的单个预置模板
+type TemplateGalleryItem struct {
+	Name        string `json:"name"`        // 模板名称（echo/MNIST/DDP/qwen/批量推理/数据预处理）
+	Category    string `json:"category"`    // 分类（llm/vision/training/data/batch）
+	Description string `json:"description"` // 用途说明
+	ExampleSpec any    `json:"exampleSpec"` // 示例 spec（JSON）
+}
+
+// TemplateGalleryResp GET /api/v1/templates/gallery 响应
+type TemplateGalleryResp struct {
+	Items []TemplateGalleryItem `json:"items"`
+}
+
+// ---- F5：批量推理 API ----
+
+// BatchInferenceReq POST /v1/chat/completions/batch —— 批量推理请求
+type BatchInferenceReq struct {
+	Items []PlaygroundReq `json:"items"` // 必填：批量推理项列表
+}
+
+// BatchInferenceResp 批量推理提交响应（异步处理，返回 batch_id）
+type BatchInferenceResp struct {
+	BatchID string `json:"batchId"` // 批量任务 ID
+	Count   int    `json:"count"`   // 批量项数量
+}
+
+// BatchInferenceStatus GET /v1/batch/:id 批量推理任务状态
+type BatchInferenceStatus struct {
+	BatchID   string        `json:"batchId"`
+	Status    string        `json:"status"` // pending | running | completed | failed
+	Total     int           `json:"total"`
+	Completed int           `json:"completed"`
+	Results   []BatchResult `json:"results,omitempty"` // 各项结果
+	CreatedAt time.Time     `json:"createdAt"`
+}
+
+// BatchResult 单个批量推理结果
+type BatchResult struct {
+	Index            int     `json:"index"`
+	Model            string  `json:"model"`
+	Provider         string  `json:"provider,omitempty"`
+	Content          string  `json:"content"`
+	Status           int     `json:"status"`
+	LatencyMs        float64 `json:"latencyMs,omitempty"`
+	PromptTokens     int     `json:"promptTokens,omitempty"`
+	CompletionTokens int     `json:"completionTokens,omitempty"`
+	Error            string  `json:"error,omitempty"`
+}
+
+// ---- F6：训练成本预估器 ----
+
+// CostEstimateReq GET /api/v1/training/cost-estimate 查询参数
+type CostEstimateReq struct {
+	Workers        int   `form:"workers"`        // 必填：worker 数
+	GPUPerWorker   int   `form:"gpuPerWorker"`   // 必填：每 worker GPU 数
+	TimeoutSeconds int64 `form:"timeoutSeconds"` // 必填：超时秒数
+}
+
+// CostEstimateResp 成本预估响应
+type CostEstimateResp struct {
+	GPUHours      float64 `json:"gpuHours"`      // GPU 小时数
+	EstimatedCost float64 `json:"estimatedCost"` // 预估成本（USD）
+}
+
+// ---- F7：模型版本对比 ----
+
+// ModelVersionCompareReq GET /api/v1/models/:name/versions/compare 查询参数
+type ModelVersionCompareReq struct {
+	V1 string `form:"v1"` // 必填：版本 1
+	V2 string `form:"v2"` // 必填：版本 2
+}
+
+// ModelVersionCompareItem 单个版本的对比指标
+type ModelVersionCompareItem struct {
+	Version        string  `json:"version"`          // 模型版本
+	RunID          string  `json:"runId,omitempty"`  // 来源 MLflow Run ID
+	AvgScore       float64 `json:"avgScore"`         // 评测平均分
+	AvgLatencyMs   float64 `json:"avgLatencyMs"`     // 平均延迟（ms）
+	PromptTokens   int64   `json:"promptTokens"`     // 输入 token 总量
+	CompletionToks int64   `json:"completionTokens"` // 输出 token 总量
+	RequestCount   int64   `json:"requestCount"`     // 请求数
+	TotalCost      float64 `json:"totalCost"`        // 总成本（USD）
+}
+
+// ModelVersionCompareResp 版本对比响应
+type ModelVersionCompareResp struct {
+	Model string                   `json:"model"`
+	V1    *ModelVersionCompareItem `json:"v1"`
+	V2    *ModelVersionCompareItem `json:"v2"`
+}
+
+// ---- F11：Webhook 模板库 ----
+
+// WebhookTemplateReq POST /api/v1/webhook-templates 创建自定义 Webhook 模板
+type WebhookTemplateReq struct {
+	Name            string         `json:"name"`            // 必填：模板名称
+	EventType       string         `json:"eventType"`       // 必填：事件类型（task.failed/inference.error/training.completed...）
+	URLTemplate     string         `json:"urlTemplate"`     // 必填：URL 模板（含 {{事件字段}} 占位符）
+	PayloadTemplate map[string]any `json:"payloadTemplate"` // 必填：payload 模板（JSON）
+}
+
+// WebhookTemplateResp Webhook 模板详情/列表响应
+type WebhookTemplateResp struct {
+	ID              string         `json:"id"`
+	Name            string         `json:"name"`
+	EventType       string         `json:"eventType"`
+	URLTemplate     string         `json:"urlTemplate"`
+	PayloadTemplate map[string]any `json:"payloadTemplate"`
+	CreatedAt       time.Time      `json:"createdAt"`
 }

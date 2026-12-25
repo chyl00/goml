@@ -19,14 +19,15 @@ import (
 
 // Identity 一次推理请求的调用方身份（静态 env Key 或 API Key 表）
 type Identity struct {
-	APIKeyID      string
-	Project       string
-	Scopes        []string
-	AllowedModels []string
-	RPMLimit      int
-	TPMLimit      int
-	TokenBudget   int64
-	Static        bool
+	APIKeyID        string
+	Project         string
+	Scopes          []string
+	AllowedModels   []string
+	AllowedProjects []string // F10：允许使用的项目列表（空 = 不限制）
+	RPMLimit        int
+	TPMLimit        int
+	TokenBudget     int64
+	Static          bool
 }
 
 // HashAPIKey 计算 API Key 哈希（库中只存哈希，不存明文）
@@ -84,13 +85,14 @@ func (g *Gateway) authenticate(r *http.Request) (Identity, int, string) {
 					return Identity{}, http.StatusUnauthorized, "api key expired"
 				}
 				return Identity{
-					APIKeyID:      k.ID,
-					Project:       k.Project,
-					Scopes:        k.Scopes,
-					AllowedModels: k.AllowedModels,
-					RPMLimit:      k.RPMLimit,
-					TPMLimit:      k.TPMLimit,
-					TokenBudget:   k.TokenBudget,
+					APIKeyID:        k.ID,
+					Project:         k.Project,
+					Scopes:          k.Scopes,
+					AllowedModels:   k.AllowedModels,
+					AllowedProjects: k.AllowedProjects,
+					RPMLimit:        k.RPMLimit,
+					TPMLimit:        k.TPMLimit,
+					TokenBudget:     k.TokenBudget,
 				}, 0, ""
 			}
 		}

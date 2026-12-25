@@ -166,6 +166,21 @@ type Store interface {
 	ListProjects(ctx context.Context, limit, offset int) ([]*model.Project, error)
 	UpdateProject(ctx context.Context, p *model.Project) error
 	DeleteProject(ctx context.Context, id string) error
+	// ---- F9：自定义仪表盘（对标 Grafana Dashboard）----
+	CreateDashboard(ctx context.Context, d *model.Dashboard) error
+	GetDashboard(ctx context.Context, id string) (*model.Dashboard, error)
+	ListDashboards(ctx context.Context, userID string, limit, offset int) ([]*model.Dashboard, error)
+	DeleteDashboard(ctx context.Context, id string) error
+	// ---- F12：收藏与快捷访问（对标 Grafana 收藏夹）----
+	CreateFavorite(ctx context.Context, f *model.Favorite) error
+	ListFavorites(ctx context.Context, userID string, limit, offset int) ([]*model.Favorite, error)
+	DeleteFavorite(ctx context.Context, userID, id string) error
+	// ---- F5：批量推理 API ----
+	SaveBatchInference(ctx context.Context, b *model.BatchInference) error
+	GetBatchInference(ctx context.Context, id string) (*model.BatchInference, error)
+	// ---- F11：Webhook 模板库 ----
+	SaveWebhookTemplate(ctx context.Context, t *model.WebhookTemplate) error
+	ListWebhookTemplates(ctx context.Context) ([]*model.WebhookTemplate, error)
 }
 
 // pgStore 是 Store 的 PG 实现

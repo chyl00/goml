@@ -129,6 +129,14 @@ alertmanager:
 prometheusRule:
   enabled: false
 
+# ---- 预算阈值告警（F8）----
+# 按项目/厂商的日推理成本预算（美元）；当 1h 成本速率超过日预算的 80% 时预警
+budget:
+  enabled: true
+  dailyPerProject: 100        # 单项目日成本预算（USD）
+  warningRatio: 0.8          # 预警阈值（80%）
+
+
 # ---- ServiceMonitor（Prometheus Operator）----
 serviceMonitor:
   enabled: false

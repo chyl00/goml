@@ -96,20 +96,21 @@ type InferenceRequestLog struct {
 
 // InferenceAPIKey 推理网关 API Key（仅存哈希，支持项目/模型白名单/配额/预算）
 type InferenceAPIKey struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	KeyPrefix     string     `json:"keyPrefix"`
-	KeyHash       string     `json:"-"`
-	Project       string     `json:"project"`
-	Scopes        []string   `json:"scopes,omitempty"`
-	AllowedModels []string   `json:"allowedModels,omitempty"`
-	RPMLimit      int        `json:"rpmLimit,omitempty"`
-	TPMLimit      int        `json:"tpmLimit,omitempty"`
-	TokenBudget   int64      `json:"tokenBudget,omitempty"`
-	Enabled       bool       `json:"enabled"`
-	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
-	CreatedBy     string     `json:"createdBy,omitempty"`
-	CreatedAt     time.Time  `json:"createdAt"`
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	KeyPrefix       string     `json:"keyPrefix"`
+	KeyHash         string     `json:"-"`
+	Project         string     `json:"project"`
+	Scopes          []string   `json:"scopes,omitempty"`
+	AllowedModels   []string   `json:"allowedModels,omitempty"`
+	AllowedProjects []string   `json:"allowedProjects,omitempty"` // F10：允许使用的项目列表（空 = 不限制）
+	RPMLimit        int        `json:"rpmLimit,omitempty"`
+	TPMLimit        int        `json:"tpmLimit,omitempty"`
+	TokenBudget     int64      `json:"tokenBudget,omitempty"`
+	Enabled         bool       `json:"enabled"`
+	ExpiresAt       *time.Time `json:"expiresAt,omitempty"`
+	CreatedBy       string     `json:"createdBy,omitempty"`
+	CreatedAt       time.Time  `json:"createdAt"`
 }
 
 // InferenceUsage Token/成本台账（按请求记录 provider/模型版本/项目/API Key）
@@ -154,4 +155,24 @@ type InferenceEvaluation struct {
 	Error         string          `json:"error,omitempty"`
 	CreatedAt     time.Time       `json:"createdAt"`
 	UpdatedAt     time.Time       `json:"updatedAt"`
+}
+
+// BatchInference 批量推理任务（F5）：异步处理，请求体存 JSONB，结果逐条回填
+type BatchInference struct {
+	ID        string          `json:"id"`                // 批量任务 ID（幂等键，客户端生成或服务端生成）
+	Items     json.RawMessage `json:"items"`             // 批量请求项（[]PlaygroundReq）
+	Status    string          `json:"status"`            // pending | running | completed | failed
+	Results   json.RawMessage `json:"results,omitempty"` // 批量结果（[]BatchResult）
+	CreatedAt time.Time       `json:"createdAt"`
+	UpdatedAt time.Time       `json:"updatedAt"`
+}
+
+// WebhookTemplate Webhook 模板库（F11）：预置/自定义的事件 → URL/payload 模板
+type WebhookTemplate struct {
+	ID              string         `json:"id"`              // 模板 ID
+	Name            string         `json:"name"`            // 模板名称
+	EventType       string         `json:"eventType"`       // 事件类型
+	URLTemplate     string         `json:"urlTemplate"`     // URL 模板
+	PayloadTemplate map[string]any `json:"payloadTemplate"` // payload 模板
+	CreatedAt       time.Time      `json:"createdAt"`
 }

@@ -59,13 +59,15 @@ var RoleTable = auth.RoleTable{
 	"POST /api/v1/training-jobs/:id/retry":  {"submit"},
 	"GET /api/v1/training-jobs/:id/logs":    {"viewer"},
 	// ---- 阶段 B：MLflow 实验追踪 + 模型注册 ----
-	"GET /api/v1/experiments":                           {"viewer"},
-	"GET /api/v1/experiments/:id/runs":                  {"viewer"},
-	"GET /api/v1/experiments/:id/compare":               {"viewer"},
-	"GET /api/v1/runs/:runId":                           {"viewer"},
-	"POST /api/v1/models/register":                      {"submit"},
-	"GET /api/v1/models":                                {"viewer"},
-	"GET /api/v1/models/:name/versions":                 {"viewer"},
+	"GET /api/v1/experiments":             {"viewer"},
+	"GET /api/v1/experiments/:id/runs":    {"viewer"},
+	"GET /api/v1/experiments/:id/compare": {"viewer"},
+	"GET /api/v1/runs/:runId":             {"viewer"},
+	"POST /api/v1/models/register":        {"submit"},
+	"GET /api/v1/models":                  {"viewer"},
+	"GET /api/v1/models/:name/versions":   {"viewer"},
+	// ---- F7：模型版本对比 ----
+	"GET /api/v1/models/:name/versions/compare":         {"viewer"},
 	"POST /api/v1/models/:name/versions/:version/stage": {"admin"},
 	// ---- 阶段 B4：训练流水线（数据准备 → 训练 → 评估 → 注册）----
 	"POST /api/v1/pipelines":           {"submit"},
@@ -82,18 +84,38 @@ var RoleTable = auth.RoleTable{
 	"GET /api/v1/inference/stats":               {"viewer"},
 	"GET /api/v1/inference/requests":            {"viewer"},
 	// ---- 阶段 C 优化：网关治理（多厂商目录 / API Key / 成本台账 / 评测 / 血缘）----
-	"GET /api/v1/llm/providers":                          {"viewer"},
-	"GET /api/v1/llm/models":                             {"viewer"},
-	"POST /api/v1/inference/api-keys":                    {"submit"},
-	"GET /api/v1/inference/api-keys":                     {"viewer"},
-	"DELETE /api/v1/inference/api-keys/:id":              {"admin"},
-	"GET /api/v1/inference/usage":                        {"viewer"},
-	"GET /api/v1/inference/usage/summary":                {"viewer"},
-	"GET /api/v1/inference/canary/stats":                 {"viewer"},
-	"POST /api/v1/inference/evaluations":                 {"submit"},
-	"GET /api/v1/inference/evaluations":                  {"viewer"},
-	"GET /api/v1/inference/evaluations/:id":              {"viewer"},
-	"GET /api/v1/inference-services/:id/lineage":         {"viewer"},
+	"GET /api/v1/llm/providers":                  {"viewer"},
+	"GET /api/v1/llm/models":                     {"viewer"},
+	"POST /api/v1/inference/api-keys":            {"submit"},
+	"GET /api/v1/inference/api-keys":             {"viewer"},
+	"DELETE /api/v1/inference/api-keys/:id":      {"admin"},
+	"GET /api/v1/inference/usage":                {"viewer"},
+	"GET /api/v1/inference/usage/summary":        {"viewer"},
+	"GET /api/v1/inference/canary/stats":         {"viewer"},
+	"POST /api/v1/inference/evaluations":         {"submit"},
+	"GET /api/v1/inference/evaluations":          {"viewer"},
+	"GET /api/v1/inference/evaluations/:id":      {"viewer"},
+	"GET /api/v1/inference-services/:id/lineage": {"viewer"},
+	// ---- F1：推理 Playground（在线试模型）----
+	"POST /api/v1/inference/playground": {"submit"},
+	// ---- F2：Quick Start 向导 ----
+	"GET /api/v1/quickstart": {"viewer"},
+	// ---- F3：实时进度流（结构化 SSE）----
+	"GET /api/v1/tasks/:id/progress": {"viewer"},
+	// ---- F4：模板画廊 ----
+	"GET /api/v1/templates/gallery": {"viewer"},
+	// ---- F6：训练成本预估器 ----
+	"GET /api/v1/training/cost-estimate": {"viewer"},
+	// ---- F9：自定义仪表盘 ----
+	"POST /api/v1/dashboards": {"submit"},
+	"GET /api/v1/dashboards":  {"viewer"},
+	// ---- F11：Webhook 模板库 ----
+	"GET /api/v1/webhook-templates":  {"viewer"},
+	"POST /api/v1/webhook-templates": {"submit"},
+	// ---- F12：收藏与快捷访问 ----
+	"POST /api/v1/favorites":                             {"submit"},
+	"GET /api/v1/favorites":                              {"viewer"},
+	"DELETE /api/v1/favorites/:id":                       {"submit"},
 	"POST /api/v1/inference-services/:id/release":        {"submit"},
 	"POST /api/v1/inference-services/:id/rollback":       {"submit"},
 	"POST /api/v1/models/:name/versions/:version/deploy": {"submit"},
@@ -146,6 +168,17 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 			Method:  http.MethodGet,
 			Path:    "/v1/models",
 			Handler: svcCtx.Gateway.ModelsHandler(),
+		})
+		// ---- F5：批量推理 API ----
+		server.AddRoute(rest.Route{
+			Method:  http.MethodPost,
+			Path:    "/v1/chat/completions/batch",
+			Handler: BatchInferenceHandler(svcCtx),
+		})
+		server.AddRoute(rest.Route{
+			Method:  http.MethodGet,
+			Path:    "/v1/batch/:id",
+			Handler: BatchStatusHandler(svcCtx),
 		})
 	}
 
@@ -216,6 +249,8 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/models/register", Handler: ModelRegisterHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/models", Handler: ModelListHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/models/:name/versions", Handler: ModelVersionsHandler(svcCtx)},
+		// ---- F7：模型版本对比 ----
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/models/:name/versions/compare", Handler: ModelCompareHandler(svcCtx)},
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/models/:name/versions/:version/stage", Handler: ModelTransitionStageHandler(svcCtx)},
 		// ---- 阶段 B4：训练流水线 ----
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/pipelines", Handler: PipelineSubmitHandler(svcCtx)},
@@ -231,6 +266,22 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference-services/:id/scale", Handler: InferenceScaleHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/stats", Handler: InferenceStatsHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/requests", Handler: InferenceRequestsHandler(svcCtx)},
+		// ---- F1：推理 Playground（在线试模型）----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference/playground", Handler: PlaygroundHandler(svcCtx)},
+		// ---- F2：Quick Start 向导 ----
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/quickstart", Handler: QuickStartHandler(svcCtx)},
+		// ---- F3：实时进度流（结构化 SSE）----
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/tasks/:id/progress", Handler: TaskProgressHandler(svcCtx)},
+		// ---- F4：模板画廊 ----
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/templates/gallery", Handler: TemplateGalleryHandler(svcCtx)},
+		// ---- F6：训练成本预估器 ----
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/training/cost-estimate", Handler: CostEstimateHandler(svcCtx)},
+		// ---- F9：自定义仪表盘 ----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/dashboards", Handler: DashboardCreateHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/dashboards", Handler: DashboardListHandler(svcCtx)},
+		// ---- F11：Webhook 模板库 ----
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/webhook-templates", Handler: WebhookTemplateListHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/webhook-templates", Handler: WebhookTemplateCreateHandler(svcCtx)},
 		// ---- 阶段 C 优化：网关治理 ----
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/llm/providers", Handler: LLMProvidersHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/llm/models", Handler: LLMModelsHandler(svcCtx)},

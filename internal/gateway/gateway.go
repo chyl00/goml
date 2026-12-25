@@ -22,6 +22,7 @@ import (
 	"base/internal/model"
 	"base/internal/provider"
 	"base/internal/store"
+	"base/internal/types"
 	"base/internal/util"
 )
 
@@ -655,6 +656,10 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 			writeOpenAIError(w, http.StatusForbidden, "model not allowed for this api key", "permission_error", "model_not_allowed")
 			return
 		}
+		if len(ident.AllowedProjects) > 0 && ident.Project != "" && !containsString(ident.AllowedProjects, ident.Project) {
+			writeOpenAIError(w, http.StatusForbidden, "project not allowed for this api key", "permission_error", "project_not_allowed")
+			return
+		}
 		stream, _ := payload["stream"].(bool)
 
 		reqID := util.NewRequestID("req")
@@ -1152,6 +1157,135 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 		}
 		finish()
 	}
+}
+
+// PlaygroundCall 在线试模型：复用 ChatCompletionsHandler 的核心路由逻辑，
+// 但跳过 API Key 鉴权，直接使用 default identity（不记 API Key 台账）。
+func (g *Gateway) PlaygroundCall(ctx context.Context, req types.PlaygroundReq) (*types.PlaygroundResp, error) {
+	modelName := strings.TrimSpace(req.Model)
+	if modelName == "" {
+		return nil, errors.New("model is required")
+	}
+	if len(req.Messages) == 0 {
+		return nil, errors.New("messages is required")
+	}
+	payload := map[string]any{
+		"model":    modelName,
+		"messages": req.Messages,
+		"stream":   false,
+	}
+	if req.Temperature != nil {
+		payload["temperature"] = *req.Temperature
+	}
+	if req.MaxTokens != nil {
+		payload["max_tokens"] = *req.MaxTokens
+	}
+
+	routes, _, notReady, err := g.resolveRoutes(ctx, modelName)
+	if err != nil {
+		return nil, err
+	}
+	if len(routes) == 0 {
+		if notReady {
+			return nil, errors.New("inference service not ready")
+		}
+		return nil, fmt.Errorf("model %q not found", modelName)
+	}
+
+	start := time.Now()
+	var (
+		finalResp  *http.Response
+		finalRoute provider.Route
+		finalBody  []byte
+		lastErr    string
+	)
+	for _, route := range routes {
+		allowed, _ := g.breaker.Allow(route.Provider, modelName)
+		if !allowed {
+			lastErr = "provider circuit open: " + route.Provider
+			continue
+		}
+		routeCtx, cancel := context.WithTimeout(ctx, g.routeTimeout(route))
+		resp, sendErr := g.sendUpstream(routeCtx, route, payload, modelName, false)
+		if sendErr != nil {
+			cancel()
+			if errors.Is(routeCtx.Err(), context.DeadlineExceeded) {
+				lastErr = "upstream timeout"
+			} else {
+				lastErr = "upstream unreachable: " + sendErr.Error()
+			}
+			if st := g.breaker.RecordFailure(route.Provider, modelName); st == provider.BreakerOpen {
+				g.updateCircuitMetric(route.Provider, modelName, st)
+			}
+			continue
+		}
+		if resp.StatusCode >= 400 {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			_ = resp.Body.Close()
+			cancel()
+			lastErr = fmt.Sprintf("upstream status %d: %s", resp.StatusCode, string(body))
+			if isRetryableStatus(resp.StatusCode) {
+				if st := g.breaker.RecordFailure(route.Provider, modelName); st == provider.BreakerOpen {
+					g.updateCircuitMetric(route.Provider, modelName, st)
+				}
+			}
+			continue
+		}
+		g.breaker.RecordSuccess(route.Provider, modelName)
+		g.updateCircuitMetric(route.Provider, modelName, g.breaker.State(route.Provider, modelName))
+		finalResp = resp
+		finalRoute = route
+		finalBody, _ = io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		_ = resp.Body.Close()
+		cancel()
+		break
+	}
+	if finalResp == nil {
+		if lastErr == "" {
+			lastErr = "all inference providers failed"
+		}
+		return nil, errors.New(lastErr)
+	}
+
+	latencyMs := float64(time.Since(start).Microseconds()) / 1000
+	var content string
+	promptTokens := estimatePromptTokens(func() []byte { b, _ := json.Marshal(payload); return b }())
+	completionTokens := 0
+	var parsed struct {
+		Usage   *chatUsageJSON `json:"usage"`
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(finalBody, &parsed) == nil {
+		if parsed.Usage != nil {
+			u := parsed.Usage.toUsage()
+			promptTokens = u.PromptTokens
+			completionTokens = u.CompletionTokens
+		}
+		if len(parsed.Choices) > 0 {
+			content = parsed.Choices[0].Message.Content
+		}
+	}
+	if completionTokens == 0 {
+		completionTokens = estimateTextTokens(content)
+	}
+	if promptTokens == 0 {
+		promptTokens = estimatePromptTokens(func() []byte { b, _ := json.Marshal(payload); return b }())
+	}
+	_, _, totalCost := computeCost(finalRoute, promptTokens, completionTokens, 0)
+
+	return &types.PlaygroundResp{
+		Content:          content,
+		Model:            modelName,
+		Provider:         finalRoute.Provider,
+		LatencyMs:        latencyMs,
+		PromptTokens:     promptTokens,
+		CompletionTokens: completionTokens,
+		TotalCost:        totalCost,
+	}, nil
 }
 
 func containsString(list []string, v string) bool {

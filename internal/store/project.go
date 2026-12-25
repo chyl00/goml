@@ -3,7 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 
 	"base/internal/model"
 	"base/internal/util"
@@ -103,4 +106,245 @@ func (s *pgStore) DeleteProject(ctx context.Context, id string) error {
 		return fmt.Errorf("delete project %s: %w", id, err)
 	}
 	return nil
+}
+
+// ---- F9：自定义仪表盘（对标 Grafana Dashboard）----
+
+// dashboardColumns SELECT 列清单（顺序与 rowToDashboard 的 Scan 严格对应）
+const dashboardColumns = `id, name, config, user_id, created_at`
+
+func rowToDashboard(scan func(dest ...any) error) (*model.Dashboard, error) {
+	d := &model.Dashboard{}
+	var configJSON []byte // JSONB 列扫描为 []byte 再 Unmarshal
+	err := scan(&d.ID, &d.Name, &configJSON, &d.UserID, &d.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if len(configJSON) > 0 {
+		if err := json.Unmarshal(configJSON, &d.Config); err != nil {
+			log.Printf("unmarshal dashboard config: %v", err)
+		}
+	}
+	return d, nil
+}
+
+// CreateDashboard 幂等创建仪表盘（id 已存在则直接返回）
+func (s *pgStore) CreateDashboard(ctx context.Context, d *model.Dashboard) error {
+	configJSON, _ := json.Marshal(d.Config)
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO dashboard (id, name, config, user_id)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (id) DO NOTHING`,
+		d.ID, d.Name, configJSON, d.UserID)
+	if err != nil {
+		return fmt.Errorf("create dashboard %s: %w", d.ID, err)
+	}
+	return nil
+}
+
+// GetDashboard 按 id 查仪表盘：未命中返回 ErrNotFound
+func (s *pgStore) GetDashboard(ctx context.Context, id string) (*model.Dashboard, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+dashboardColumns+` FROM dashboard WHERE id = $1`, id)
+	d, err := rowToDashboard(row.Scan)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	return d, err
+}
+
+// ListDashboards 分页查询仪表盘列表（userID 非空时按用户过滤）
+func (s *pgStore) ListDashboards(ctx context.Context, userID string, limit, offset int) ([]*model.Dashboard, error) {
+	limit = util.NormalizeListLimit(limit)
+	if offset < 0 {
+		offset = 0
+	}
+	q := `SELECT ` + dashboardColumns + ` FROM dashboard`
+	args := []any{}
+	if userID != "" {
+		q += ` WHERE user_id = $1`
+		args = append(args, userID)
+	}
+	q += ` ORDER BY created_at DESC LIMIT $` + fmt.Sprint(len(args)+1) + ` OFFSET $` + fmt.Sprint(len(args)+2)
+	args = append(args, limit, offset)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list dashboards: %w", err)
+	}
+	defer rows.Close()
+	var out []*model.Dashboard
+	for rows.Next() {
+		d, err := rowToDashboard(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// DeleteDashboard 删除仪表盘
+func (s *pgStore) DeleteDashboard(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM dashboard WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("delete dashboard %s: %w", id, err)
+	}
+	return nil
+}
+
+// ---- F12：收藏与快捷访问（对标 Grafana 收藏夹）----
+
+// favoriteColumns SELECT 列清单（顺序与 rowToFavorite 的 Scan 严格对应）
+const favoriteColumns = `id, user_id, type, spec, created_at`
+
+func rowToFavorite(scan func(dest ...any) error) (*model.Favorite, error) {
+	f := &model.Favorite{}
+	var specJSON []byte // JSONB 列扫描为 []byte 再 Unmarshal
+	err := scan(&f.ID, &f.UserID, &f.Type, &specJSON, &f.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if len(specJSON) > 0 {
+		if err := json.Unmarshal(specJSON, &f.Spec); err != nil {
+			log.Printf("unmarshal favorite spec: %v", err)
+		}
+	}
+	return f, nil
+}
+
+// CreateFavorite 幂等创建收藏（id 已存在则直接返回）
+func (s *pgStore) CreateFavorite(ctx context.Context, f *model.Favorite) error {
+	specJSON, _ := json.Marshal(f.Spec)
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO favorite (id, user_id, type, spec)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (id) DO NOTHING`,
+		f.ID, f.UserID, f.Type, specJSON)
+	if err != nil {
+		return fmt.Errorf("create favorite %s: %w", f.ID, err)
+	}
+	return nil
+}
+
+// ListFavorites 分页查询用户收藏列表（userID 为空返回全部）
+func (s *pgStore) ListFavorites(ctx context.Context, userID string, limit, offset int) ([]*model.Favorite, error) {
+	limit = util.NormalizeListLimit(limit)
+	if offset < 0 {
+		offset = 0
+	}
+	q := `SELECT ` + favoriteColumns + ` FROM favorite`
+	args := []any{}
+	if userID != "" {
+		q += ` WHERE user_id = $1`
+		args = append(args, userID)
+	}
+	q += ` ORDER BY created_at DESC LIMIT $` + fmt.Sprint(len(args)+1) + ` OFFSET $` + fmt.Sprint(len(args)+2)
+	args = append(args, limit, offset)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list favorites: %w", err)
+	}
+	defer rows.Close()
+	var out []*model.Favorite
+	for rows.Next() {
+		f, err := rowToFavorite(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// DeleteFavorite 删除收藏（仅允许删除自己的，避免越权）
+func (s *pgStore) DeleteFavorite(ctx context.Context, userID, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM favorite WHERE id = $1 AND user_id = $2`, id, userID)
+	if err != nil {
+		return fmt.Errorf("delete favorite %s: %w", id, err)
+	}
+	return nil
+}
+
+// ---- F5：批量推理 API ----
+
+// SaveBatchInference 幂等保存批量推理任务（id 已存在则更新 items/status）
+func (s *pgStore) SaveBatchInference(ctx context.Context, b *model.BatchInference) error {
+	items := b.Items
+	if len(items) == 0 {
+		items = json.RawMessage("[]")
+	}
+	results := b.Results
+	if len(results) == 0 {
+		results = json.RawMessage("[]")
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO batch_inference (id, items, status, results, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, now(), now())
+		ON CONFLICT (id) DO UPDATE SET items = EXCLUDED.items, status = EXCLUDED.status,
+			results = EXCLUDED.results, updated_at = now()`,
+		b.ID, items, b.Status, results)
+	if err != nil {
+		return fmt.Errorf("save batch inference %s: %w", b.ID, err)
+	}
+	return nil
+}
+
+// GetBatchInference 按 id 查批量推理任务
+func (s *pgStore) GetBatchInference(ctx context.Context, id string) (*model.BatchInference, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, items, status, results, created_at, updated_at
+		FROM batch_inference WHERE id = $1`, id)
+	var b model.BatchInference
+	var items, results []byte
+	err := row.Scan(&b.ID, &items, &b.Status, &results, &b.CreatedAt, &b.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get batch inference %s: %w", id, err)
+	}
+	b.Items = json.RawMessage(items)
+	b.Results = json.RawMessage(results)
+	return &b, nil
+}
+
+// ---- F11：Webhook 模板库 ----
+
+// SaveWebhookTemplate 幂等保存 Webhook 模板（id 已存在则更新）
+func (s *pgStore) SaveWebhookTemplate(ctx context.Context, t *model.WebhookTemplate) error {
+	payload, err := json.Marshal(t.PayloadTemplate)
+	if err != nil {
+		return fmt.Errorf("marshal webhook payload template: %w", err)
+	}
+	_, err = s.db.ExecContext(ctx, `
+		INSERT INTO webhook_template (id, name, event_type, url_template, payload_template, created_at)
+		VALUES ($1, $2, $3, $4, $5, now())
+		ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, event_type = EXCLUDED.event_type,
+			url_template = EXCLUDED.url_template, payload_template = EXCLUDED.payload_template`,
+		t.ID, t.Name, t.EventType, t.URLTemplate, payload)
+	if err != nil {
+		return fmt.Errorf("save webhook template %s: %w", t.ID, err)
+	}
+	return nil
+}
+
+// ListWebhookTemplates 列出全部 Webhook 模板
+func (s *pgStore) ListWebhookTemplates(ctx context.Context) ([]*model.WebhookTemplate, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, event_type, url_template, payload_template, created_at
+		FROM webhook_template ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("list webhook templates: %w", err)
+	}
+	defer rows.Close()
+	var out []*model.WebhookTemplate
+	for rows.Next() {
+		var t model.WebhookTemplate
+		var payload []byte
+		if err := rows.Scan(&t.ID, &t.Name, &t.EventType, &t.URLTemplate, &payload, &t.CreatedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal(payload, &t.PayloadTemplate)
+		out = append(out, &t)
+	}
+	return out, rows.Err()
 }

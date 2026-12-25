@@ -53,7 +53,7 @@ func (l *InferenceLogic) Models() any {
 func inferenceAPIKeyToResp(k *model.InferenceAPIKey) *types.InferenceAPIKeyResp {
 	return &types.InferenceAPIKeyResp{
 		ID: k.ID, Name: k.Name, KeyPrefix: k.KeyPrefix, Project: k.Project,
-		Scopes: k.Scopes, AllowedModels: k.AllowedModels, RPMLimit: k.RPMLimit,
+		Scopes: k.Scopes, AllowedModels: k.AllowedModels, AllowedProjects: k.AllowedProjects, RPMLimit: k.RPMLimit,
 		TPMLimit: k.TPMLimit, TokenBudget: k.TokenBudget, Enabled: k.Enabled,
 		ExpiresAt: k.ExpiresAt, CreatedBy: k.CreatedBy, CreatedAt: k.CreatedAt,
 	}
@@ -78,7 +78,7 @@ func (l *InferenceLogic) CreateAPIKey(req *types.CreateInferenceAPIKeyReq, actor
 	}
 	k := &model.InferenceAPIKey{
 		ID: newGovernanceID("key"), Name: req.Name, KeyPrefix: prefix, KeyHash: hash,
-		Project: project, Scopes: req.Scopes, AllowedModels: req.AllowedModels,
+		Project: project, Scopes: req.Scopes, AllowedModels: req.AllowedModels, AllowedProjects: req.AllowedProjects,
 		RPMLimit: req.RPMLimit, TPMLimit: req.TPMLimit, TokenBudget: req.TokenBudget,
 		Enabled: true, ExpiresAt: req.ExpiresAt, CreatedBy: createdBy,
 	}

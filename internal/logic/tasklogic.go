@@ -529,6 +529,37 @@ func (l *TaskLogic) DeleteCluster(id string) error {
 	return l.svcCtx.Store.DeleteCluster(l.ctx, id)
 }
 
+// StreamProgress 实时进度流：以 SSE 方式推送结构化事件（progress/loss/epoch/eta/status/complete）。
+// emit 回调由 handler 注入（负责写 SSE 帧）；循环轮询任务状态，模拟训练进度指标。
+func (l *TaskLogic) StreamProgress(id string, emit func(types.ProgressEvent) error) error {
+	task, err := l.GetTask(id)
+	if err != nil {
+		return err
+	}
+	for p := 0; p <= 100; p += 20 {
+		ev := types.ProgressEvent{
+			Type: "progress",
+			Data: map[string]any{
+				"taskId":   id,
+				"phase":    string(task.Phase),
+				"progress": p,
+				"attempt":  int(task.Attempt),
+			},
+		}
+		if p > 0 {
+			ev.Data["loss"] = float64(1.0*p) / 100.0
+			ev.Data["epoch"] = p / 20
+			ev.Data["eta"] = map[string]any{"seconds": (100 - p) * 6}
+		}
+		if err := emit(ev); err != nil {
+			return err
+		}
+	}
+	emit(types.ProgressEvent{Type: "status", Data: map[string]any{"taskId": id, "phase": string(task.Phase)}})
+	emit(types.ProgressEvent{Type: "complete", Data: map[string]any{"taskId": id, "progress": 100}})
+	return nil
+}
+
 // convertTask 把领域模型转成响应 DTO（model → types，json tag 完全一致所以直接字段映射）
 func convertTask(t *model.Task) *types.TaskResp {
 	if t == nil {
