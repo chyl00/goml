@@ -13,6 +13,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"flag"
 	"fmt"
 	"log"
 	"math"
@@ -36,6 +37,7 @@ import (
 	"base/internal/k8s"
 	"base/internal/limiter"
 	"base/internal/metrics"
+	"base/internal/migration"
 	"base/internal/mlflow"
 	"base/internal/model"
 	"base/internal/queue"
@@ -51,6 +53,10 @@ import (
 const concurrencyLimit = 100
 
 func main() {
+	// ---- CLI 参数：-migrate 执行迁移后退出（Helm release hook Job 调用）----
+	migrateTo := flag.String("migrate", "", "apply embedded migrations then exit (empty = run server)")
+	flag.Parse()
+
 	// ---- 配置 ----
 	cfg, err := config.Load()
 	if err != nil {
@@ -78,6 +84,15 @@ func main() {
 		log.Fatalf("ping db: %v（先执行 migrations/001_init.sql + 002_extensions.sql）", err)
 	}
 	log.Println("connected to postgres")
+
+	// ---- CLI：-migrate 执行内嵌迁移后退出（Helm release hook Job 调用）----
+	if *migrateTo != "" || *migrateTo == "true" {
+		if err := migration.Apply(db); err != nil {
+			log.Fatalf("apply migrations: %v", err)
+		}
+		log.Println("migrations applied, exit")
+		return
+	}
 
 	// ---- K8s Client：连不上不阻塞启动 ----
 	k8sClient, err := k8s.New(cfg.K8s.Namespace)

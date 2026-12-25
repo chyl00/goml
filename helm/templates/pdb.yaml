@@ -1,0 +1,16 @@
+{{- if .Values.server.pdb.enabled -}}
+# PodDisruptionBudget：保证节点维护/驱逐时至少保留 1 个 server 可用副本
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "mini-compute-platform.fullname" . }}-server
+  labels:
+    {{- include "mini-compute-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "mini-compute-platform.server.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: server
+{{- end -}}

@@ -1,0 +1,65 @@
+{{- if .Values.postgresql.backup.enabled -}}
+# PostgreSQL 定时备份 CronJob：pg_dump 全量 → PVC（保留最近 N 份，滚动清理）
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "mini-compute-platform.fullname" . }}-pg-backup
+  labels:
+    {{- include "mini-compute-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres-backup
+spec:
+  schedule: {{ .Values.postgresql.backup.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            {{- include "mini-compute-platform.server.selectorLabels" . | nindent 8 }}
+            app.kubernetes.io/component: postgres-backup
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: pgdump
+              image: postgres:17
+              env:
+                - name: PGPASSWORD
+                  value: {{ .Values.postgresql.password | quote }}
+              command:
+                - sh
+                - -c
+                - |
+                  set -e
+                  STAMP=$(date +%Y%m%d-%H%M%S)
+                  OUT=/backup/"${STAMP}".dump
+                  pg_dump -h compute-postgres -U postgres -d {{ .Values.postgresql.dbname }} -Fc > "${OUT}"
+                  # 滚动清理：只保留最近 retention 份
+                  ls -1t /backup/*.dump | tail -n +{{ add .Values.postgresql.backup.retention 1 }} | xargs -r rm -f
+                  echo "backup done: ${OUT}"
+              volumeMounts:
+                - name: backup
+                  mountPath: /backup
+          volumes:
+            - name: backup
+              persistentVolumeClaim:
+                claimName: {{ include "mini-compute-platform.fullname" . }}-pg-backup
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "mini-compute-platform.fullname" . }}-pg-backup
+  labels:
+    {{- include "mini-compute-platform.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.postgresql.backup.size | quote }}
+  {{- if .Values.postgresql.backup.storageClass }}
+  storageClassName: {{ .Values.postgresql.backup.storageClass | quote }}
+  {{- end }}
+{{- end -}}

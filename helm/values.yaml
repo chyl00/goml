@@ -47,6 +47,10 @@ server:
   tolerations: []
   affinity: {}
 
+  # PodDisruptionBudget：节点维护/驱逐时保证至少 1 个可用副本
+  pdb:
+    enabled: true
+
 # ---- PostgreSQL（可外接已有实例）----
 postgresql:
   enabled: true
@@ -56,6 +60,13 @@ postgresql:
   persistence:
     enabled: true
     size: 10Gi
+    storageClass: ""
+  # 定时备份（pg_dump 全量 → PVC，保留最近 N 份）
+  backup:
+    enabled: true
+    schedule: "0 2 * * *" # 每天凌晨 2 点
+    retention: 7          # 保留最近 7 份
+    size: 20Gi
     storageClass: ""
 
 # ---- Redis（可外接已有实例）----
@@ -69,6 +80,10 @@ redis:
 
 # ---- CRD ----
 crd:
+  enabled: true
+
+# ---- 迁移 Job（pre-install/pre-upgrade hook：server -migrate）----
+migrate:
   enabled: true
 
 # ---- ConfigMap（server 配置）----

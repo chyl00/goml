@@ -1,0 +1,49 @@
+{{- if .Values.migrate.enabled -}}
+# 迁移 Job：pre-install / pre-upgrade hook，helm upgrade 前按序应用内嵌 SQL 迁移
+# （server -migrate 子命令读取 DB_* 环境变量，幂等执行后退出）
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "mini-compute-platform.fullname" . }}-migrate
+  labels:
+    {{- include "mini-compute-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        {{- include "mini-compute-platform.server.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: migrate
+          image: "{{ .Values.server.image.repository }}:{{ .Values.server.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.server.image.pullPolicy }}
+          command: ["server", "-migrate"]
+          env:
+            - name: DB_HOST
+              value: {{ include "mini-compute-platform.fullname" . }}-postgres
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_USER
+              value: postgres
+            - name: DB_PASSWORD
+              value: {{ .Values.postgresql.password | quote }}
+            - name: DB_NAME
+              value: {{ .Values.postgresql.dbname | quote }}
+            - name: DB_SSLMODE
+              value: disable
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+{{- end -}}
