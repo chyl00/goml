@@ -391,6 +391,7 @@ docs/               接入文档 / 故障排查手册 / 基准报告 / 架构图
 
 ## 📖 文档
 
+- [项目使用手册](docs/manual.md) —— 用户操作指引 + 开发者维护指南（分层目录导航）
 - [接入文档](docs/integration.md) —— 完整请求/响应示例、部署配置
 - [故障排查手册](docs/troubleshooting.md) —— 日志关键字 → 原因 → 处理（黄金三件套）
 - [基准报告](docs/benchmark-report.html) —— 性能压测数据

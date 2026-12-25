@@ -1,0 +1,277 @@
+# Mini Compute Platform 使用手册
+
+> 版本：0.2.0+ · 适用读者：终端用户（运营/算法工程师）与开发者（二次开发/维护）
+> 交叉引用：[架构方案](architecture.md) · [OpenAPI 契约](openapi.yaml) · [CHANGELOG](/CHANGELOG.md)
+
+**目录**
+
+- [第一部分 用户手册](#第一部分-用户手册)
+  - [1.1 平台能力总览](#11-平台能力总览)
+  - [1.2 安装部署](#12-安装部署)
+  - [1.3 操作流程](#13-操作流程)
+  - [1.4 常见问题排查](#14-常见问题排查)
+  - [1.5 功能边界说明](#15-功能边界说明)
+- [第二部分 开发者文档](#第二部分-开发者文档)
+  - [2.1 架构设计](#21-架构设计)
+  - [2.2 代码目录结构](#22-代码目录结构)
+  - [2.3 核心模块逻辑](#23-核心模块逻辑)
+  - [2.4 开发环境配置](#24-开发环境配置)
+  - [2.5 代码规范](#25-代码规范)
+  - [2.6 调试方法](#26-调试方法)
+  - [2.7 版本迭代规范](#27-版本迭代规范)
+  - [2.8 贡献指南](#28-贡献指南)
+
+---
+
+# 第一部分 用户手册
+
+## 1.1 平台能力总览
+
+| 平台层 | 能力 | 对标 |
+|---|---|---|
+| **通用计算** | 容器化任务提交 → 队列 → K8s Job 执行 → 状态回写；8 态状态机 + 三层幂等 | AWS Batch |
+| **ML 训练** | 单卡/DDP 分布式训练（Gang 调度）、Checkpoint 续训、失败自动退避重试、MLflow 实验追踪、模型注册 | SageMaker Training |
+| **MaaS 推理** | OpenAI 兼容网关、多厂商路由、Canary 灰度自动门禁、熔断重试、语义缓存、API Key 配额、评测门禁、发布回滚 | OpenRouter / 百炼 |
+| **可观测** | Prometheus 指标 + Grafana 大盘 + OTel 追踪 + SLO 告警 | — |
+
+## 1.2 安装部署
+
+### 方式一：Docker Compose（本地全栈，推荐入门）
+
+```bash
+docker compose -f deployments/docker-compose.yml up -d
+```
+
+| 服务 | 地址 | 凭据 |
+|---|---|---|
+| API Server | http://localhost:8080 | `POST /api/v1/auth/login` |
+| MLflow UI | http://localhost:5000 | — |
+| MinIO Console | http://localhost:9001 | `minioadmin / minioadmin` |
+| Grafana | http://localhost:3000 | 匿名登录 |
+| Prometheus | http://localhost:9090 | — |
+
+### 方式二：Helm Chart（生产集群）
+
+```bash
+helm upgrade --install mcp helm/ -n compute --create-namespace
+```
+
+迁移由 pre-install/pre-upgrade hook Job 自动执行（`server -migrate`，内嵌 SQL 随二进制发布），
+PG 定时备份 CronJob（`postgresql.backup.enabled`）默认每天凌晨 2 点保留最近 7 份。
+
+### 方式三：本地开发直跑
+
+```bash
+go run ./cmd/server   # 需先执行 migrations/*.sql 建表
+```
+
+## 1.3 操作流程
+
+### 3.1 通用任务
+
+```bash
+# 登录获取 JWT
+TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"admin"}' | jq -r .data.token)
+
+# 幂等提交（id 客户端生成，重复提交返回同一任务）
+curl -X POST http://localhost:8080/api/v1/tasks \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
+    "id": "task-001", "image": "busybox",
+    "command": ["echo", "hello"], "submitter": "alice",
+    "concurrencyGroup": "cpu", "timeoutSeconds": 60
+  }'
+
+# 查询状态 / 取消 / 流式日志
+curl http://localhost:8080/api/v1/tasks/task-001
+curl -X POST http://localhost:8080/api/v1/tasks/task-001/cancel
+curl -N http://localhost:8080/api/v1/tasks/task-001/logs
+```
+
+### 3.2 训练任务（阶段 B）
+
+```bash
+curl -X POST http://localhost:8080/api/v1/training-jobs \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
+    "id": "train-001", "workers": 2, "experimentName": "ml-platform",
+    "modelName": "synthetic-digits-clf", "spot": false,
+    "config": "epochs: 2\nlr: 0.01\nhidden: 64\n"
+  }'
+
+curl http://localhost:8080/api/v1/training-jobs/train-001          # 详情（phase/attempt/checkpointS3Uri/modelVersion）
+curl -N 'http://localhost:8080/api/v1/training-jobs/train-001/logs?rank=0'
+curl -X POST http://localhost:8080/api/v1/training-jobs/train-001/retry
+```
+
+`spot: true` 使用 Spot 抢占式 GPU：中断自动续训（训练脚本从 MinIO `latest.pt` 恢复 epoch/优化器，复用同一 MLflow Run）。
+
+### 3.3 推理网关（阶段 C）
+
+```bash
+# 创建 API Key（仅创建时返回一次明文，存储只留哈希）
+curl -X POST http://localhost:8080/api/v1/inference/api-keys \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"id":"key-001","name":"alice-key","project":"team-a","rpmLimit":60}'
+
+# OpenAI 兼容调用（多厂商路由 + SSE 流式 + 语义缓存）
+curl -N http://localhost:8080/v1/chat/completions \
+  -H 'Authorization: Bearer sk-xxx' -H 'Content-Type: application/json' \
+  -d '{"model":"qwen-plus","stream":true,"messages":[{"role":"user","content":"hi"}]}'
+
+# 用量 / 计费聚合 / Canary 统计
+curl http://localhost:8080/api/v1/inference/usage
+curl http://localhost:8080/api/v1/inference/usage/summary?project=team-a
+curl 'http://localhost:8080/api/v1/inference/canary/stats?model=qwen-plus&provider=dashscope'
+```
+
+响应头约定：`X-Request-Id` / `X-Provider` / `X-Model-Version` / `X-Canary` / `X-Cache`（HIT|MISS）。
+
+### 3.4 发布与回滚
+
+```bash
+curl -X POST http://localhost:8080/api/v1/inference-services/svc-001/release   # 发布（保存上一可用版本快照）
+curl -X POST http://localhost:8080/api/v1/inference-services/svc-001/rollback # 一键回滚
+```
+
+## 1.4 常见问题排查
+
+| 现象 | 排查入口 | 处理 |
+|---|---|---|
+| 提交返回 422 | 响应 `message` 为字段校验错误 | 对照 [OpenAPI](openapi.yaml) schema 修正请求体 |
+| 返回 429 | `Retry-After` 头 | 并发分组满（任务）或 RPM/TPM/项目预算超限（网关），退避后重试 |
+| 任务卡 Pending | `GET /api/v1/tasks/:id` 看 message | Redis 挂时降级直发；K8s 不可用时平台停止派发，恢复后 5s 对账自动收敛 |
+| 训练 Pod 起不来 | 训练日志（`?rank=0`） | 常见：镜像未 `kind load`、MinIO/MLflow 静态 IP 不可达（`podEndpoint` 配置） |
+| 推理 503 | `GET /api/v1/llm/providers` 看 Healthy | 上游熔断中（自动重试 + 主备降级），或冷却期内的 Canary 回滚 |
+| 指标缺失 | Grafana 数据源 | Prometheus 抓 `GET /metrics`（免鉴权） |
+| 详细诊断 | [故障排查手册](troubleshooting.md) | 日志关键字 → 原因 → 处理黄金三件套 |
+
+**降级行为（重要）**：Redis 挂 → 直发 K8s · K8s 挂 → 停 Pending · `auth.secret` 空 → dev 免鉴权 · MLflow 挂 → 训练降级（RunID 留空）。平台永不因依赖故障崩溃。
+
+## 1.5 功能边界说明
+
+- **平台不做**：代码开发（只执行容器化任务）、模型训练逻辑（训练脚本在用户镜像内）、数据标注
+- **Spot 任务**：适合可中断训练；`checkpoint.interval` 建议 ≥1 epoch，否则中断丢失进度
+- **语义缓存**：仅非流式请求；命中返回缓存响应（`X-Cache: HIT`），敏感数据场景请关闭（`gateway` 配置）
+- **配额**：API Key 级（RPM/TPM/Token 预算）+ 项目级（`projectQuota` 日预算按天重置），超限 429
+- **多租户隔离**：API Key/Usage 查询强制 `project` 过滤（空 project 返回空，不泄露全表）
+- **审计**：写操作全记录 + GET 读操作审计中间件，`GET /api/v1/audit`（admin）查询
+
+---
+
+# 第二部分 开发者文档
+
+## 2.1 架构设计
+
+```
+客户端 ──HTTP──> [API Server] ──submit──> [PG 状态机] + [Redis 队列]
+                   │ dispatch loop（限流）──> [Task CRD] ──Controller──> [K8s Job] ──> Pod
+                   │ reconcile loop 5s 对账（CRD ↔ PG 双状态机收敛）
+                   ├── 训练 dispatch/reconcile（TrainingJob CRD → N×worker Job Gang 调度）
+                   └── 网关 /v1/*（API Key 鉴权 → 多厂商路由 → 熔断重试 → 语义缓存 → 计量）
+```
+
+**分层依赖（单向，禁止反向/循环）**：
+
+```
+cmd → handler → logic → store → model
+              ↘ gateway → provider/store（网关独立鉴权，不经 logic）
+k8s/scheduler → store + model
+util ← 任意层（叶子包，仅标准库）
+```
+
+完整分层体系与依赖铁律见 [架构方案](architecture.md) 第二节。
+
+## 2.2 代码目录结构
+
+```
+cmd/server/         入口：装配 + 后台循环（-migrate 子命令执行迁移）
+internal/
+  types/            HTTP 契约（请求/响应 DTO，无逻辑）
+  handler/          HTTP 适配（参数绑定 → logic → errcode；routes.go 集中注册）
+  logic/            业务逻辑（编排 store + 校验，返回哨兵错误）
+  store/            仓储层（唯一写 SQL；接口在 task.go，实现按资源分文件）
+  model/            领域模型（Task/TrainingJob/InferenceService，无 IO）
+  gateway/          推理网关（7 文件：路由/安全/熔断/缓存/熔断器/canary/评测）
+  provider/         多厂商 Provider Registry
+  k8s/              CRD 类型 + 两个 Controller（Task/TrainingJob/InferenceService）
+  scheduler/        事件驱动 + 5s 对账
+  auth/ ratelimit/ metrics/ tracing/ migration/ mlflow/ webhook/ eventbus/
+  queue/ limiter/ cache/ redisx/ config/ constants/ errcode/ svc/ cron/
+  util/             公共工具（分页/JSON/请求 ID；准入：≥3 处调用、仅标准库）
+training/           PyTorch 训练项目（train.py / Dockerfile / config 示例）
+migrations/         SQL 迁移（go:embed 内嵌，019 起含 spot/网关治理列）
+deployments/        compose / CRD yaml / Grafana / Airflow DAG
+helm/               Chart（server/PG/Redis/HPA/Alertmanager/PDB/备份/迁移 hook）
+tests/              集成测试（REST + PG 状态机 + 训练降级）
+docs/               本手册 / OpenAPI / 架构方案 / 故障排查
+```
+
+## 2.3 核心模块逻辑
+
+| 模块 | 入口文件 | 核心逻辑 |
+|---|---|---|
+| 状态机 | [store/task.go](/internal/store/task.go) | 乐观锁 UPDATE（WHERE phase=前态）+ 事件同事务；8 态合法转移表 |
+| 幂等 | store/task.go `Create` | PG `ON CONFLICT (id) DO NOTHING`；CRD 存在即跳过；Transition 乐观锁 |
+| 调度 | [scheduler](/internal/scheduler) | 事件驱动 + 5s 对账兜底，双状态机漂移留痕 `task_event` |
+| 训练 | [traininglogic.go](/internal/logic/traininglogic.go) | MLflow Run 预创建注入 env；配额硬隔离（429）；Spot 续训 |
+| 网关路由 | [gateway.go](/internal/gateway/gateway.go) `resolveRoutes` | model → 本地服务 + 厂商路由（顺序即 fallback，canary+weight） |
+| 熔断重试 | [provider/circuitbreaker.go](/internal/provider) | closed/open/half-open；仅首字节前重试；主备降级 |
+| Canary 门禁 | [canary.go](/internal/gateway/canary.go) | 窗口错误率/延迟超阈值 → 权重归零 + 冷却期 + 审计 |
+| 语义缓存 | [cache.go](/internal/gateway/cache.go) | sha256(model+messages+采样参数) → Redis/内存 LRU |
+| 配额 | [security.go](/internal/gateway/security.go) | API Key 级滑窗 + 项目级日预算（按天重置） |
+| 错误出口 | [errcode](/internal/errcode) + [handler/errorx.go](/internal/handler/errorx.go) | logic 哨兵错误 → `WriteLogicError` 统一映射（唯一出口） |
+
+## 2.4 开发环境配置
+
+```bash
+# 依赖：Go 1.25+、Docker（PG/Redis service 容器）、kubectl + kind（可选）
+go run ./cmd/server                    # 启动（读 configs/config.yml）
+go test ./tests/ -v -count=1           # 集成测试（自动起 PG/Redis 容器）
+go test -race ./...                    # 全量竞态测试
+
+# 配置优先级：环境变量 > configs/config.yml > 默认值
+AUTH_SECRET=xxx DB_HOST=localhost go run ./cmd/server
+```
+
+调试开关：`gateway.providers[].type: mock`（无云厂商密钥联调）、`scheduler.simulate: true`（不真下发 K8s）、`tracing.exporter: stdout`（本地看 span）。
+
+## 2.5 代码规范
+
+1. **分层铁律**：store 唯一写 SQL；handler 不含业务判断；logic 不 import `net/http`；model 不 import `internal/*`
+2. **错误出口**：业务错误一律 logic 哨兵错误 + `errcode`，handler 只调 `WriteLogicError`，禁止散落 switch
+3. **公共模块准入**：新工具函数先检索 `internal/util`；准入标准 = ≥3 处真实调用 + 仅标准库 + 无业务类型引用
+4. **幂等**：所有 POST 创建接口 id 由客户端生成（幂等键），服务端 `ON CONFLICT` 兜底
+5. **格式**：`gofmt` 零 diff、`go vet` 无告警方可提交（CI 门禁）
+6. **测试**：状态机/并发逻辑必须 `-race` 通过；新接口补集成测试（tests/）
+
+## 2.6 调试方法
+
+| 场景 | 方法 |
+|---|---|
+| 请求链路 | `tracing.exporter: stdout` 或 OTLP → Tempo/Jaeger；`X-Request-Id` 贯穿 |
+| 状态机异常 | `GET /api/v1/tasks/:id` + `task_event` 表（对账留痕） |
+| 网关路由 | 响应头 `X-Provider` / `X-Canary` / `X-Cache`；`GET /api/v1/llm/providers` |
+| 配额拒绝 | 429 响应 `message`（区分 API Key 级 / 项目级） |
+| 训练失败 | `?rank=N` 日志流 + MLflow Run 指标 + MinIO checkpoint |
+| 指标 | `GET /metrics`（llm_* / compute_* / reconcile_* 指标族） |
+
+## 2.7 版本迭代规范
+
+- **语义化版本**：功能里程碑 minor（0.2.0 → 0.3.0），修复 patch；Chart 版本与之一致
+- **CHANGELOG.md**：每次发版登记（能力/修复/破坏性变更）
+- **迁移规则**：schema 变更只进 `migrations/`（go:embed，随二进制发布），禁止手工改库
+- **发版链**：`git tag v0.2.0` → release.yml 构建多架构镜像 + Chart 发布 GHCR OCI
+- **架构治理**：公共模块抽离走独立 refactor commit（见 [架构方案](architecture.md) 第四节路线图 P0-P4）
+
+## 2.8 贡献指南
+
+1. **分支**：`feature/xxx` / `fix/xxx`，PR 描述声明"是否引入新的重复模式"（复用审核门禁）
+2. **验证**：`gofmt -l .` + `go build ./...` + `go vet ./...` + `go test -race ./...` 全绿
+3. **分层合规**：PR 自查依赖方向（第二节图）；`model`/`store` 包不得引入反向依赖
+4. **文档同步**：接口变更同步 [OpenAPI](openapi.yaml) 与本手册；架构变更登记 CHANGELOG
+5. **提交粒度**：一个 PR 只做一件事；重构与功能分离（refactor commit 单独提交）
+
+---
+
+**手册维护**：本手册随版本迭代更新——接口变更同步 1.3/2.3，架构调整同步 2.1/2.2，规范变更同步 2.5。
