@@ -809,6 +809,15 @@ func reconcileOne(ctx context.Context, st store.Store, lim *limiter.Limiter,
 	}
 	to, msg := mapJobPhase(j)
 	if to == "" || to == t.Phase {
+		// GPU 碎片化检测：task 处于 Pending 且 Job 已创建 > 60s 仍未调度（Active=0）
+		// → 大概率 GPU 碎片化（Pod Pending 无法调度），告警提示用户检查 GPU 资源
+		if t.Phase == model.PhasePending && j.Active == 0 &&
+			j.Succeeded == 0 && j.Failed == 0 && !j.TimedOut {
+			if time.Since(j.CreatedAt) > 60*time.Second {
+				log.Printf("WARNING: task %s job %s pending > 60s — likely GPU fragmentation (Pod unschedulable). Check node GPU availability or reduce gang_size",
+					j.TaskID, j.JobName)
+			}
+		}
 		return
 	}
 	if !model.IsValidTransition(t.Phase, to) {

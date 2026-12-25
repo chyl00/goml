@@ -258,16 +258,20 @@ func (c *Client) trainingPodTemplate(namespace, id string, tj *TrainingJob, rank
 
 	// 资源限制：spec.Resources + GPU 数量
 	limits := corev1.ResourceList{}
+	requests := corev1.ResourceList{}
 	for k, v := range tj.Spec.Resources {
 		if q, err := resource.ParseQuantity(v); err == nil {
 			limits[corev1.ResourceName(k)] = q
+			requests[corev1.ResourceName(k)] = q
 		}
 	}
 	if tj.Spec.GPUPerWorker > 0 {
-		limits[corev1.ResourceName("nvidia.com/gpu")] = resource.MustParse(strconv.Itoa(tj.Spec.GPUPerWorker))
+		gpuQ := resource.MustParse(strconv.Itoa(tj.Spec.GPUPerWorker))
+		limits[corev1.ResourceName("nvidia.com/gpu")] = gpuQ
+		requests[corev1.ResourceName("nvidia.com/gpu")] = gpuQ // K8s 调度器按 Requests 分配 GPU
 	}
 	if len(limits) > 0 {
-		container.Resources = corev1.ResourceRequirements{Limits: limits}
+		container.Resources = corev1.ResourceRequirements{Limits: limits, Requests: requests}
 	}
 
 	podSpec := corev1.PodSpec{
@@ -285,6 +289,24 @@ func (c *Client) trainingPodTemplate(namespace, id string, tj *TrainingJob, rank
 	if tj.Spec.GPUPerWorker > 0 {
 		podSpec.NodeSelector = map[string]string{"nvidia.com/gpu": "true"}
 	}
+
+	// GPU 拓扑感知：DDP 多 worker 时同节点（NVLink/NVSwitch 高速互联）
+	// 单 worker 无需 affinity；workers>1 + GPU 时用 Required 保证同节点
+	if workers > 1 && tj.Spec.GPUPerWorker > 0 {
+		podSpec.Affinity = &corev1.Affinity{
+			PodAffinity: &corev1.PodAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{
+					{
+						LabelSelector: &metav1.LabelSelector{
+							MatchLabels: trainingLabels(id, 0), // 与 rank=0 worker 同节点
+						},
+						TopologyKey: "kubernetes.io/hostname",
+					},
+				},
+			},
+		}
+	}
+
 	return corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: trainingLabels(id, rank)},
 		Spec:       podSpec,

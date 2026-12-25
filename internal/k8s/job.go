@@ -6,6 +6,7 @@ import (
 	"io"       // io.Writer：日志流式输出写入目标（第一梯队-5）
 	"net/http" // http.Flusher 接口：SSE 实时刷新（Flush 推送缓冲）
 	"strings"  // 名称清洗 + 错误判断
+	"time"     // Job 创建时间（GPU 碎片化 Pending 检测）
 
 	batchv1 "k8s.io/api/batch/v1"                 // batchv1.Job：K8s Job 类型定义（typed）
 	corev1 "k8s.io/api/core/v1"                   // corev1.Pod/PodTemplateSpec/PodSpec/Container（typed）
@@ -20,12 +21,14 @@ const labelTaskID = "compute.io/task-id"
 // JobStatus 是对账用的 Job 状态快照（controller 据此回写 PG）
 // 从 batchv1.Job 提取的精简结构（只保留对账需要的字段）
 type JobStatus struct {
-	TaskID    string // 对应 PG task.id（label 反查）
-	JobName   string // K8s Job 名
-	Active    int32  // 正在运行的 Pod 数（Job.Status.Active）
-	Succeeded int32  // 成功完成的 Pod 数（Job.Status.Succeeded）
-	Failed    int32  // 失败的 Pod 数（Job.Status.Failed）
-	TimedOut  bool   // 是否因 ActiveDeadlineSeconds 超时终止（Condition Reason=DeadlineExceeded）
+	TaskID    string    // 对应 PG task.id（label 反查）
+	JobName   string    // K8s Job 名
+	Active    int32     // 正在运行的 Pod 数（Job.Status.Active）
+	Succeeded int32     // 成功完成的 Pod 数（Job.Status.Succeeded）
+	Failed    int32     // 失败的 Pod 数（Job.Status.Failed）
+	TimedOut  bool      // 是否因 ActiveDeadlineSeconds 超时终止（Condition Reason=DeadlineExceeded）
+	UID       string    // Job UID（判断 Job 存活时长用）
+	CreatedAt time.Time // Job 创建时间（判断 GPU 碎片化 Pending 时长）
 }
 
 // SubmitTask 幂等下发 Job：Job 已存在则直接返回既有名（不下发重复任务）。
@@ -127,6 +130,8 @@ func (c *Client) ListJobs(ctx context.Context, namespace string) ([]JobStatus, e
 			Succeeded: j.Status.Succeeded, // 成功 Pod 数
 			Failed:    j.Status.Failed,    // 失败 Pod 数
 			TimedOut:  timedOut,           // 超时终止标记
+			UID:       string(j.UID),
+			CreatedAt: j.CreationTimestamp.Time,
 		})
 	}
 	return out, nil
