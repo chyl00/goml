@@ -63,6 +63,11 @@ type Gateway struct {
 }
 
 // New 创建推理网关（兼容旧签名：st 为 store.Store 或 nil）
+// CanaryWindowStats 公开 Canary 窗口统计（A/B 测试 API）
+func (g *Gateway) CanaryWindowStats(model, provider string) (requests, errors int, errRate, avgLatencyMs float64) {
+	return g.canary.WindowStats(model, provider)
+}
+
 func New(cfg config.GatewayConfig, st Store) *Gateway {
 	g := &Gateway{
 		cfg:      cfg,

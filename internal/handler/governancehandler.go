@@ -116,6 +116,19 @@ func InferenceUsageSummaryHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	}
 }
 
+// CanaryStatsHandler GET /api/v1/inference/canary/stats
+func CanaryStatsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		l := logic.NewInferenceLogic(r.Context(), svcCtx)
+		resp, err := l.CanaryStats(r.URL.Query().Get("model"), r.URL.Query().Get("provider"))
+		if err != nil {
+			writeMLPlatformError(w, err, "query canary stats failed")
+			return
+		}
+		errcode.WriteOK(w, http.StatusOK, resp)
+	}
+}
+
 // InferenceEvaluationCreateHandler POST /api/v1/inference/evaluations
 func InferenceEvaluationCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

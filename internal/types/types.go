@@ -614,6 +614,16 @@ type InferenceUsageResp struct {
 	CreatedAt        time.Time `json:"createdAt"`
 }
 
+// CanaryStatsResp Canary 窗口统计（A/B 测试评估）
+type CanaryStatsResp struct {
+	Model        string  `json:"model"`
+	Provider     string  `json:"provider"`
+	Requests     int     `json:"requests"`
+	Errors       int     `json:"errors"`
+	ErrorRate    float64 `json:"errorRate"`
+	AvgLatencyMs float64 `json:"avgLatencyMs"`
+}
+
 // InferenceEvalSampleReq 评测样本
 type InferenceEvalSampleReq struct {
 	Input    string `json:"input"`

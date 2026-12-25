@@ -132,6 +132,26 @@ func (c *canaryGuard) Reset(model, provider string) {
 	delete(c.windows, key)
 }
 
+// WindowStats 查询某 Canary 路由的当前窗口统计（请求数/错误数/错误率/平均延迟）
+func (c *canaryGuard) WindowStats(model, provider string) (requests, errors int, errRate, avgLatencyMs float64) {
+	if c == nil {
+		return 0, 0, 0, 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w := c.windows[canaryKey(model, provider)]
+	if w == nil {
+		return 0, 0, 0, 0
+	}
+	requests = w.requests
+	errors = w.errors
+	if requests > 0 {
+		errRate = float64(errors) / float64(requests)
+		avgLatencyMs = w.totalLatencyMs / float64(requests)
+	}
+	return requests, errors, errRate, avgLatencyMs
+}
+
 func formatFloat(v float64) string {
 	return strconv.FormatFloat(v, 'f', 3, 64)
 }

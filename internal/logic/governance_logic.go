@@ -148,6 +148,18 @@ func (l *InferenceLogic) SummarizeUsage(project string) ([]*store.InferenceUsage
 	return l.svcCtx.Store.SummarizeInferenceUsage(l.ctx, project)
 }
 
+// CanaryStats 查询某 Canary 路由的窗口统计（A/B 测试评估）
+func (l *InferenceLogic) CanaryStats(model, provider string) (*types.CanaryStatsResp, error) {
+	if l.svcCtx.Gateway == nil {
+		return nil, fmt.Errorf("gateway not initialized")
+	}
+	req, errs, errRate, avgLat := l.svcCtx.Gateway.CanaryWindowStats(model, provider)
+	return &types.CanaryStatsResp{
+		Model: model, Provider: provider,
+		Requests: req, Errors: errs, ErrorRate: errRate, AvgLatencyMs: avgLat,
+	}, nil
+}
+
 type evalGateResult struct {
 	Passed          bool    `json:"passed"`
 	Reason          string  `json:"reason,omitempty"`
