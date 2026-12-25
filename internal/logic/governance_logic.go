@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -332,13 +333,16 @@ func (l *InferenceLogic) Rollback(id, actor string) (*types.InferenceServiceResp
 	if svc.ModelVersion == "" {
 		svc.ModelVersion = curVersion
 	}
+	// PG 先行（事务内交换版本字段），CRD 后行（幂等 Update）——
+	// 若 CRD 失败，PG 已更新但 CRD 旧，不一致窗口由对账循环收敛；
+	// 若 PG 先行且失败，CRD 未被触碰，状态一致。
+	if err := l.svcCtx.Store.UpdateInferenceServiceSpec(l.ctx, svc); err != nil {
+		return nil, err
+	}
 	if l.svcCtx.K8s != nil && svc.CRDName != "" {
 		if err := l.svcCtx.K8s.UpdateInferenceServiceCRDSpec(l.ctx, l.svcCtx.Config.K8s.Namespace, svc.CRDName, l.crdSpec(svc)); err != nil {
 			return nil, fmt.Errorf("rollback inference crd: %w", err)
 		}
-	}
-	if err := l.svcCtx.Store.UpdateInferenceServiceSpec(l.ctx, svc); err != nil {
-		return nil, err
 	}
 	if l.svcCtx.Gateway != nil {
 		l.svcCtx.Gateway.InvalidateServiceCache(svc.ModelName)
@@ -386,6 +390,19 @@ func (l *InferenceLogic) DeployModelVersion(name, version string, req *types.Dep
 	}
 	if !found {
 		return nil, 0, fmt.Errorf("%w: model %s version %s not found in MLflow", ErrInvalidArgument, name, version)
+	}
+	// 模型版本固化：校验推理镜像与训练镜像一致（MLflow Run 标签 training_image）
+	if runID != "" {
+		if run, runErr := l.svcCtx.MLflow.GetRun(l.ctx, runID); runErr == nil {
+			if trainingImg := run.Tags["training_image"]; trainingImg != "" {
+				userImg := strings.TrimSpace(req.Image)
+				if userImg != "" && userImg != trainingImg {
+					return nil, http.StatusUnprocessableEntity,
+						fmt.Errorf("%w: inference image %q does not match training image %q recorded in model version metadata",
+							ErrInvalidArgument, userImg, trainingImg)
+				}
+			}
+		}
 	}
 	if req == nil {
 		req = &types.DeployModelVersionReq{}

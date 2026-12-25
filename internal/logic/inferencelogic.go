@@ -63,6 +63,7 @@ func inferenceToResp(s *model.InferenceService) *types.InferenceServiceResp {
 		ModelVersionRef: s.ModelVersionRef, SourceRunID: s.SourceRunID,
 		PreviousModelVersion: s.PreviousModelVersion, PreviousModelVersionRef: s.PreviousModelVersionRef,
 		PreviousSourceRunID: s.PreviousSourceRunID, PreviousImage: s.PreviousImage,
+		TrainingImage: s.TrainingImage, CheckpointSHA256: s.CheckpointSHA256,
 		CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt,
 	}
 }

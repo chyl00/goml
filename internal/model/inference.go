@@ -57,12 +57,15 @@ type InferenceService struct {
 	ModelVersionRef string `json:"modelVersionRef,omitempty"`
 	SourceRunID     string `json:"sourceRunId,omitempty"`
 	// 上一可用版本快照（版本/镜像/资产引用变化时保存，支持一键回滚）
-	PreviousModelVersion    string    `json:"previousModelVersion,omitempty"`
-	PreviousModelVersionRef string    `json:"previousModelVersionRef,omitempty"`
-	PreviousSourceRunID     string    `json:"previousSourceRunId,omitempty"`
-	PreviousImage           string    `json:"previousImage,omitempty"`
-	CreatedAt               time.Time `json:"createdAt"`
-	UpdatedAt               time.Time `json:"updatedAt"`
+	PreviousModelVersion    string `json:"previousModelVersion,omitempty"`
+	PreviousModelVersionRef string `json:"previousModelVersionRef,omitempty"`
+	PreviousSourceRunID     string `json:"previousSourceRunId,omitempty"`
+	PreviousImage           string `json:"previousImage,omitempty"`
+	// 模型版本固化：训练镜像 + checkpoint SHA256（部署时校验一致性）
+	TrainingImage    string    `json:"trainingImage,omitempty"`
+	CheckpointSHA256 string    `json:"checkpointSha256,omitempty"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedAt        time.Time `json:"updatedAt"`
 }
 
 // InferenceRequestLog 推理网关请求日志

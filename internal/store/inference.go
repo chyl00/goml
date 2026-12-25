@@ -15,7 +15,7 @@ const inferenceServiceColumns = `id, name, model_name, model_version, engine, ba
 	endpoint, service_type, node_port, health_path, max_concurrency, autoscaling, crd_name,
 	phase, ready_replicas, current_replicas, message, submitter, model_version_ref, source_run_id,
 	previous_model_version, previous_model_version_ref, previous_source_run_id, previous_image,
-	created_at, updated_at`
+	training_image, checkpoint_sha256, created_at, updated_at`
 
 func scanInferenceService(sc interface{ Scan(...any) error }) (*model.InferenceService, error) {
 	var s model.InferenceService
@@ -28,6 +28,7 @@ func scanInferenceService(sc interface{ Scan(...any) error }) (*model.InferenceS
 		&s.MaxConcurrency, &autoscalingJSON, &crdName, &s.Phase, &s.ReadyReplicas,
 		&s.CurrentReplicas, &s.Message, &s.Submitter, &s.ModelVersionRef, &s.SourceRunID,
 		&s.PreviousModelVersion, &s.PreviousModelVersionRef, &s.PreviousSourceRunID, &s.PreviousImage,
+		&s.TrainingImage, &s.CheckpointSHA256,
 		&s.CreatedAt, &s.UpdatedAt,
 	)
 	if err != nil {
@@ -72,15 +73,15 @@ func (s *pgStore) CreateInferenceService(ctx context.Context, svc *model.Inferen
 			command, args, port, replicas, min_replicas, max_replicas, gpu_per_replica, resources, env,
 			endpoint, service_type, node_port, health_path, max_concurrency, autoscaling, phase, submitter,
 			model_version_ref, source_run_id, previous_model_version, previous_model_version_ref,
-			previous_source_run_id, previous_image)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)
+			previous_source_run_id, previous_image, training_image, checkpoint_sha256)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)
 		ON CONFLICT (id) DO NOTHING`,
 		svc.ID, svc.Name, svc.ModelName, svc.ModelVersion, svc.Engine, svc.Backend, svc.Image,
 		cmd, args, svc.Port, svc.Replicas, svc.MinReplicas, svc.MaxReplicas, svc.GPUPerReplica,
 		resources, env, svc.Endpoint, svc.ServiceType, svc.NodePort, svc.HealthPath,
 		svc.MaxConcurrency, autoscaling, model.InferencePhasePending, svc.Submitter,
 		svc.ModelVersionRef, svc.SourceRunID, svc.PreviousModelVersion, svc.PreviousModelVersionRef,
-		svc.PreviousSourceRunID, svc.PreviousImage)
+		svc.PreviousSourceRunID, svc.PreviousImage, svc.TrainingImage, svc.CheckpointSHA256)
 	if err != nil {
 		return fmt.Errorf("insert inference service: %w", err)
 	}
@@ -187,7 +188,8 @@ func (s *pgStore) UpdateInferenceServiceSpec(ctx context.Context, svc *model.Inf
 			gpu_per_replica=$14, resources=$15, env=$16, endpoint=$17, service_type=$18, node_port=$19,
 			health_path=$20, max_concurrency=$21, autoscaling=$22, updated_at=now(),
 			model_version_ref=$23, source_run_id=$24, previous_model_version=$25,
-			previous_model_version_ref=$26, previous_source_run_id=$27, previous_image=$28
+			previous_model_version_ref=$26, previous_source_run_id=$27, previous_image=$28,
+			training_image=$29, checkpoint_sha256=$30
 		WHERE id=$1`,
 		svc.ID, svc.Name, svc.ModelName, svc.ModelVersion, svc.Engine, svc.Backend,
 		svc.Image, cmd, args, svc.Port, svc.Replicas, svc.MinReplicas, svc.MaxReplicas,

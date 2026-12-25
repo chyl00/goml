@@ -258,6 +258,9 @@ func TestGatewayRoutingAndStreaming(t *testing.T) {
 			}
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		t.Errorf("stream scan error: %v", err)
+	}
 	resp.Body.Close()
 	if !done || lines < 3 {
 		t.Errorf("stream incomplete: done=%v lines=%d", done, lines)

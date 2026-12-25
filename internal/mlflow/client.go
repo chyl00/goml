@@ -331,6 +331,16 @@ func (c *Client) CreateRun(ctx context.Context, experimentID, runName string, ta
 	return resp.Run.Info.RunID, nil
 }
 
+// SetRunTag 设置 Run 标签（用于记录训练镜像、checkpoint URI 等元数据）
+func (c *Client) SetRunTag(ctx context.Context, runID, key, value string) error {
+	body := map[string]any{
+		"run_id": runID,
+		"key":    key,
+		"value":  value,
+	}
+	return c.do(ctx, http.MethodPost, "/api/2.0/mlflow/runs/set-tag", nil, body, nil)
+}
+
 // LogMetric 向指定 Run 写入指标（用于推理评测结果归档/跨厂商对比）
 func (c *Client) LogMetric(ctx context.Context, runID, key string, value float64, step int64, timestampMs int64) error {
 	if timestampMs <= 0 {

@@ -629,6 +629,12 @@ func drivePipeline(ctx context.Context, st store.Store, cfg *config.Config, ml *
 			failPipeline(ctx, st, p, p.CurrentStep, "register model: "+err.Error())
 			return
 		}
+		// 固化训练镜像到 MLflow Run 标签（部署时校验一致性）
+		if p.Image != "" {
+			if err := ml.SetRunTag(ctx, p.MLflowRunID, "training_image", p.Image); err != nil {
+				log.Printf("pipeline %s: set training_image tag: %v", p.ID, err)
+			}
+		}
 		p.ModelVersion = mv.Version
 		p.Phase = model.PhaseSucceeded
 		p.Message = fmt.Sprintf("model %s version %s registered (val_accuracy=%.4f)",

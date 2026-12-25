@@ -3,7 +3,6 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -108,7 +107,7 @@ func InferenceUsageHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 func InferenceEvaluationCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.CreateInferenceEvaluationReq
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := httpx.Parse(r, &req); err != nil {
 			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
 			return
 		}
@@ -157,7 +156,7 @@ func InferenceEvaluationGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc 
 func InferenceReleaseHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.ReleaseInferenceServiceReq
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := httpx.Parse(r, &req); err != nil {
 			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
 			return
 		}
@@ -196,11 +195,9 @@ func InferenceRollbackHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 func ModelDeployHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.DeployModelVersionReq
-		if r.Body != nil {
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-				errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
-				return
-			}
+		if err := httpx.Parse(r, &req); err != nil && !errors.Is(err, io.EOF) {
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			return
 		}
 		vars := pathvar.Vars(r)
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)

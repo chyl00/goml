@@ -470,6 +470,8 @@ type InferenceServiceResp struct {
 	PreviousModelVersionRef string                   `json:"previousModelVersionRef,omitempty"`
 	PreviousSourceRunID     string                   `json:"previousSourceRunId,omitempty"`
 	PreviousImage           string                   `json:"previousImage,omitempty"`
+	TrainingImage           string                   `json:"trainingImage,omitempty"`
+	CheckpointSHA256        string                   `json:"checkpointSha256,omitempty"`
 	CreatedAt               time.Time                `json:"createdAt"`
 	UpdatedAt               time.Time                `json:"updatedAt"`
 }

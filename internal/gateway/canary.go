@@ -1,6 +1,7 @@
 package gateway // 灰度自动门禁：Canary 窗口错误率/平均延迟超阈值时自动回滚（权重归零 + 冷却期）
 
 import (
+	"strconv"
 	"sync"
 	"time"
 
@@ -90,6 +91,12 @@ func (c *canaryGuard) Record(model, provider string, success bool, latencyMs flo
 		w.errors++
 	}
 	w.totalLatencyMs += latencyMs
+	// 窗口过大时重置，防止 requests/errors/totalLatencyMs 无限增长
+	if w.requests > c.minRequests*10 {
+		w.requests = 0
+		w.errors = 0
+		w.totalLatencyMs = 0
+	}
 	if w.requests < c.minRequests {
 		return false, ""
 	}
@@ -126,38 +133,5 @@ func (c *canaryGuard) Reset(model, provider string) {
 }
 
 func formatFloat(v float64) string {
-	return trimFloat(v)
-}
-
-func trimFloat(v float64) string {
-	// 简单两/三位小数格式化，避免额外依赖
-	neg := v < 0
-	if neg {
-		v = -v
-	}
-	scaled := int64(v*1000 + 0.5)
-	whole := scaled / 1000
-	frac := scaled % 1000
-	out := ""
-	if whole == 0 {
-		out += "0"
-	} else {
-		for whole > 0 {
-			out = string(rune('0'+whole%10)) + out
-			whole /= 10
-		}
-	}
-	if frac > 0 {
-		out += "."
-		digits := ""
-		for i := 0; i < 3; i++ {
-			digits = string(rune('0'+frac%10)) + digits
-			frac /= 10
-		}
-		out += digits
-	}
-	if neg {
-		out = "-" + out
-	}
-	return out
+	return strconv.FormatFloat(v, 'f', 3, 64)
 }

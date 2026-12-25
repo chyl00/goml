@@ -42,6 +42,8 @@ func scanInferenceAPIKey(sc interface{ Scan(...any) error }) (*model.InferenceAP
 		t := expires.Time
 		k.ExpiresAt = &t
 	}
+	// 清空哈希：model 对象在 logic 层流转时不应携带 key_hash（防日志/序列化泄露）
+	k.KeyHash = ""
 	_ = json.Unmarshal(scopesJSON, &k.Scopes)
 	_ = json.Unmarshal(allowedJSON, &k.AllowedModels)
 	return &k, nil
@@ -69,13 +71,14 @@ func (s *pgStore) ListInferenceAPIKeys(ctx context.Context, project string, limi
 	if limit <= 0 || limit > MaxListLimit {
 		limit = DefaultListLimit
 	}
-	q := `SELECT ` + inferenceAPIKeyColumns + ` FROM inference_api_key`
-	args := []any{}
-	if project != "" {
-		q += ` WHERE project=$1`
-		args = append(args, project)
+	// project 为空时返回空列表，不跨项目泄露数据
+	if project == "" {
+		return nil, nil
 	}
-	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT %d`, limit)
+	q := `SELECT ` + inferenceAPIKeyColumns + ` FROM inference_api_key WHERE project=$1`
+	args := []any{project}
+	q += ` ORDER BY created_at DESC LIMIT $2`
+	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -121,22 +124,23 @@ func (s *pgStore) ListInferenceUsage(ctx context.Context, modelName, project str
 	if limit <= 0 || limit > MaxListLimit {
 		limit = DefaultListLimit
 	}
+	// project 为空时返回空列表，不跨项目泄露数据
+	if project == "" {
+		return nil, nil
+	}
 	q := `SELECT id, request_id, provider, model, model_version, service_id, api_key_id, project,
 		prompt_tokens, completion_tokens, cached_tokens, input_cost, output_cost, total_cost,
 		latency_ms, ttft_ms, tpot_ms, status, stream, is_canary, fallback_from, error, created_at
-		FROM inference_usage WHERE 1=1`
-	args := []any{}
-	idx := 1
+		FROM inference_usage WHERE project=$1`
+	args := []any{project}
+	idx := 2
 	if modelName != "" {
 		q += fmt.Sprintf(" AND model=$%d", idx)
 		args = append(args, modelName)
 		idx++
 	}
-	if project != "" {
-		q += fmt.Sprintf(" AND project=$%d", idx)
-		args = append(args, project)
-	}
-	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT %d`, limit)
+	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT $%d`, idx)
+	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -211,7 +215,9 @@ func (s *pgStore) ListInferenceEvaluations(ctx context.Context, modelName string
 		q += ` WHERE model=$1`
 		args = append(args, modelName)
 	}
-	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT %d`, limit)
+	limitIdx := len(args) + 1
+	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT $%d`, limitIdx)
+	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err

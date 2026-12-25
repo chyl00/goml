@@ -172,6 +172,12 @@ func (q *quotaManager) Check(id string, ident Identity, now time.Time) (int, str
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	// lazy cleanup：5 分钟未访问的 state 直接删除，防止 states map 无限增长
+	for k, st := range q.states {
+		if now.Sub(st.lastSeen) > 5*time.Minute {
+			delete(q.states, k)
+		}
+	}
 	st := q.state(id)
 	st.lastSeen = now
 	cutoff := now.Add(-time.Minute)
