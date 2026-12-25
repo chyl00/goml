@@ -346,6 +346,8 @@ func trainingPodEnv(cfg *config.Config, t *model.TrainingJob) map[string]string 
 		"MINIO_SECRET_KEY":       cfg.Minio.SecretKey,
 		"RESUME":                 strconv.FormatBool(t.Resume),
 		"CHECKPOINT_S3_URI":      t.CheckpointS3URI,
+		"CHECKPOINT_INTERVAL":    strconv.Itoa(cfg.Training.CheckpointInterval), // Spot 续训：每隔 N 步写 checkpoint
+		"SPOT":                   strconv.FormatBool(t.Spot),                    // Spot 模式：训练脚本感知中断信号
 		"MODEL_NAME":             t.ModelName,
 		"REGISTER_MODEL":         strconv.FormatBool(t.ModelName != ""),
 	}
@@ -378,6 +380,7 @@ func runTrainingDispatchLoop(ctx context.Context, st store.Store, kc *k8s.Client
 					TimeoutSeconds:     t.TimeoutSeconds,
 					BackoffLimit:       t.BackoffLimit,
 					Resume:             t.Resume,
+					Spot:               t.Spot,
 					CheckpointS3URI:    t.CheckpointS3URI,
 					ExperimentName:     t.ExperimentName,
 					MLflowRunID:        t.MLflowRunID,

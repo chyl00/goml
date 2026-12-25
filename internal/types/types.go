@@ -233,6 +233,7 @@ type SubmitTrainingReq struct {
 	TimeoutSeconds  int32             `json:"timeoutSeconds,optional"`  // 可选：超时秒数
 	BackoffLimit    int32             `json:"backoffLimit,optional"`    // 可选：失败重试次数
 	Resume          bool              `json:"resume,optional"`          // 可选：Checkpoint 续训
+	Spot            bool              `json:"spot,optional"`            // 可选：Spot 抢占式 GPU（省 90% 成本）
 	CheckpointS3URI string            `json:"checkpointS3Uri,optional"` // 可选：指定续训 checkpoint
 	ExperimentName  string            `json:"experimentName,optional"`  // 可选：MLflow 实验名
 	ModelName       string            `json:"modelName,optional"`       // 可选：非空时自动注册模型
@@ -260,6 +261,7 @@ type TrainingJobResp struct {
 	TimeoutSeconds     int32             `json:"timeoutSeconds"`
 	BackoffLimit       int32             `json:"backoffLimit"`
 	Resume             bool              `json:"resume"`
+	Spot               bool              `json:"spot"` // Spot 抢占式 GPU
 	CheckpointS3URI    string            `json:"checkpointS3Uri,omitempty"`
 	ExperimentName     string            `json:"experimentName,omitempty"`
 	MLflowExperimentID string            `json:"mlflowExperimentId,omitempty"`

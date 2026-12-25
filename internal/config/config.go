@@ -52,6 +52,7 @@ type TrainingConfig struct {
 	Namespace           string `yaml:"namespace" json:"namespace"`                     // TrainingJob CRD 命名空间（空 = 复用 k8s.namespace）
 	TimeoutSeconds      int32  `yaml:"timeoutSeconds" json:"timeoutSeconds"`           // 默认训练超时
 	DefaultBackoffLimit int32  `yaml:"defaultBackoffLimit" json:"defaultBackoffLimit"` // 默认失败重试次数
+	CheckpointInterval  int    `yaml:"checkpointInterval" json:"checkpointInterval"`   // Spot 续训：每隔 N 步写 checkpoint（0=不自动写）
 }
 
 // GatewayConfig 推理网关配置（阶段 C：统一鉴权 / 并发限制 / 超时 / 多厂商路由）

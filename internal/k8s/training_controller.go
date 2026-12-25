@@ -290,6 +290,18 @@ func (c *Client) trainingPodTemplate(namespace, id string, tj *TrainingJob, rank
 		podSpec.NodeSelector = map[string]string{"nvidia.com/gpu": "true"}
 	}
 
+	// Spot 抢占式 GPU：节点选择器 + 容忍度（省 90% 成本，依赖 checkpoint 续训）
+	if tj.Spec.Spot {
+		if podSpec.NodeSelector == nil {
+			podSpec.NodeSelector = make(map[string]string)
+		}
+		podSpec.NodeSelector["compute.io/spot"] = "true"
+		podSpec.Tolerations = []corev1.Toleration{
+			{Key: "kubernetes.io/spot", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule},
+			{Key: "kubernetes.io/arch", Operator: corev1.TolerationOpEqual, Value: "true", Effect: corev1.TaintEffectNoSchedule},
+		}
+	}
+
 	// GPU 拓扑感知：DDP 多 worker 时同节点（NVLink/NVSwitch 高速互联）
 	// 单 worker 无需 affinity；workers>1 + GPU 时用 Required 保证同节点
 	if workers > 1 && tj.Spec.GPUPerWorker > 0 {

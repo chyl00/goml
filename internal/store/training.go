@@ -12,7 +12,7 @@ import (
 
 // trainingColumns SELECT 列清单（顺序与 scanTrainingJob 严格对应）
 const trainingColumns = `id, name, image, command, config, workers, gpu_per_worker, resources,
-	timeout_seconds, backoff_limit, resume, checkpoint_s3_uri, experiment_name,
+	timeout_seconds, backoff_limit, resume, spot, checkpoint_s3_uri, experiment_name,
 	mlflow_experiment_id, mlflow_run_id, model_name, model_version, phase, attempt,
 	message, job_name, cancel_requested, submitter, created_at, updated_at`
 
@@ -23,7 +23,7 @@ func scanTrainingJob(sc interface{ Scan(...any) error }) (*model.TrainingJob, er
 	var jobName sql.NullString
 	err := sc.Scan(
 		&t.ID, &t.Name, &t.Image, &cmdJSON, &t.Config, &t.Workers, &t.GPUPerWorker, &resourcesJSON,
-		&t.TimeoutSeconds, &t.BackoffLimit, &t.Resume, &t.CheckpointS3URI, &t.ExperimentName,
+		&t.TimeoutSeconds, &t.BackoffLimit, &t.Resume, &t.Spot, &t.CheckpointS3URI, &t.ExperimentName,
 		&t.MLflowExperimentID, &t.MLflowRunID, &t.ModelName, &t.ModelVersion, &t.Phase, &t.Attempt,
 		&t.Message, &jobName, &t.CancelRequested, &t.Submitter, &t.CreatedAt, &t.UpdatedAt,
 	)
@@ -49,12 +49,12 @@ func (s *pgStore) CreateTrainingJob(ctx context.Context, t *model.TrainingJob) e
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO training_job (id, name, image, command, config, workers, gpu_per_worker,
-			resources, timeout_seconds, backoff_limit, resume, checkpoint_s3_uri, experiment_name,
+			resources, timeout_seconds, backoff_limit, resume, spot, checkpoint_s3_uri, experiment_name,
 			mlflow_experiment_id, mlflow_run_id, model_name, phase, attempt, submitter)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 0, $18)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 0, $19)
 		ON CONFLICT (id) DO NOTHING`,
 		t.ID, t.Name, t.Image, cmd, t.Config, t.Workers, t.GPUPerWorker,
-		resources, t.TimeoutSeconds, t.BackoffLimit, t.Resume, t.CheckpointS3URI, t.ExperimentName,
+		resources, t.TimeoutSeconds, t.BackoffLimit, t.Resume, t.Spot, t.CheckpointS3URI, t.ExperimentName,
 		t.MLflowExperimentID, t.MLflowRunID, t.ModelName, string(model.PhasePending), t.Submitter)
 	if err != nil {
 		return fmt.Errorf("insert training job: %w", err)

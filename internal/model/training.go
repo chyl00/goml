@@ -16,6 +16,7 @@ type TrainingJob struct {
 	TimeoutSeconds     int32             `json:"timeoutSeconds"`
 	BackoffLimit       int32             `json:"backoffLimit"`
 	Resume             bool              `json:"resume"`
+	Spot               bool              `json:"spot"` // Spot 抢占式 GPU（省 90% 成本，依赖 checkpoint 续训）
 	CheckpointS3URI    string            `json:"checkpointS3Uri"`
 	ExperimentName     string            `json:"experimentName"`
 	MLflowExperimentID string            `json:"mlflowExperimentId"`

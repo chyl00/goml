@@ -66,6 +66,7 @@ training:
   namespace: "" # 空 = 复用 k8s.namespace
   timeoutSeconds: 3600
   defaultBackoffLimit: 2
+  checkpointInterval: 0 # Spot 续训：每隔 N 步写 checkpoint（0=不自动写，Spot 任务建议设 100~500）
 
 # 阶段 C：推理网关（OpenAI 兼容入口 /v1/*）
 gateway:
