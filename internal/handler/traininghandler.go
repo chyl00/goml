@@ -58,6 +58,24 @@ func TrainingSubmitHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	}
 }
 
+// TrainingCloneHandler POST /api/v1/training-jobs/clone —— 一键克隆历史训练任务
+func TrainingCloneHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.CloneTrainingReq
+		if err := httpx.Parse(r, &req); err != nil {
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			return
+		}
+		l := logic.NewTrainingLogic(r.Context(), svcCtx)
+		resp, status, err := l.Clone(&req)
+		if err != nil {
+			errcode.WriteError(w, mapHTTPStatusToErrCode(status), err.Error())
+			return
+		}
+		errcode.WriteOK(w, status, resp)
+	}
+}
+
 // TrainingListHandler GET /api/v1/training-jobs —— 训练任务列表
 func TrainingListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

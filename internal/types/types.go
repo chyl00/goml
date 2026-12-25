@@ -239,6 +239,14 @@ type SubmitTrainingReq struct {
 	Submitter       string            `json:"submitter,optional"`       // 可选：提交人
 }
 
+// CloneTrainingReq 一键克隆历史训练任务（POST /api/v1/training-jobs/clone）
+type CloneTrainingReq struct {
+	From      string         `json:"from"`               // 必填：源任务 ID
+	ID        string         `json:"id,optional"`        // 可选：新任务 ID（空则自动生成）
+	Name      string         `json:"name,optional"`      // 可选：新任务名称
+	Overrides map[string]any `json:"overrides,optional"` // 可选：覆盖字段（image/command/config/workers/gpuPerWorker/timeoutSeconds/experimentName/modelName）
+}
+
 // TrainingJobResp 训练任务详情/列表响应
 type TrainingJobResp struct {
 	ID                 string            `json:"id"`

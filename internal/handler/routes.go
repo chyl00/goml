@@ -50,6 +50,7 @@ var RoleTable = auth.RoleTable{
 	"DELETE /api/v1/clusters/:id": {"admin"},
 	// ---- 阶段 B：训练任务 ----
 	"POST /api/v1/training-jobs":            {"submit"},
+	"POST /api/v1/training-jobs/clone":      {"submit"},
 	"GET /api/v1/training-jobs":             {"viewer"},
 	"GET /api/v1/training-jobs/:id":         {"viewer"},
 	"POST /api/v1/training-jobs/:id/cancel": {"submit"},
@@ -191,6 +192,7 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		// 注销集群（admin 专属）
 		// ---- 阶段 B：训练任务（TrainingJob CRD + Training Controller）----
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/training-jobs", Handler: TrainingSubmitHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/training-jobs/clone", Handler: TrainingCloneHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/training-jobs", Handler: TrainingListHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/training-jobs/:id", Handler: TrainingGetHandler(svcCtx)},
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/training-jobs/:id/cancel", Handler: TrainingCancelHandler(svcCtx)},

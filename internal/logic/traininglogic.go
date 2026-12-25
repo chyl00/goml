@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"gopkg.in/yaml.v2"
+
 	"base/internal/mlflow"
 	"base/internal/model"
 	"base/internal/store"
@@ -86,6 +88,32 @@ func (l *TrainingLogic) Submit(req *types.SubmitTrainingReq) (*types.TrainingJob
 	}
 	if req.GPUPerWorker < 0 {
 		req.GPUPerWorker = 0
+	}
+
+	// 提交前配置校验（dry-run）：解析 YAML config，校验关键字段范围
+	if req.Config != "" {
+		var cfg map[string]any
+		if err := yaml.Unmarshal([]byte(req.Config), &cfg); err != nil {
+			return nil, 422, fmt.Errorf("%w: config YAML parse error: %v", ErrInvalidArgument, err)
+		}
+		if v, ok := cfg["lr"]; ok {
+			lr, ok := toFloat64(v)
+			if !ok || lr <= 0 || lr > 1 {
+				return nil, 422, fmt.Errorf("%w: lr must be in (0, 1], got %v", ErrInvalidArgument, v)
+			}
+		}
+		if v, ok := cfg["epochs"]; ok {
+			epochs, ok := toInt64(v)
+			if !ok || epochs < 1 || epochs > 1000 {
+				return nil, 422, fmt.Errorf("%w: epochs must be in [1, 1000], got %v", ErrInvalidArgument, v)
+			}
+		}
+		if v, ok := cfg["batch_size"]; ok {
+			bs, ok := toInt64(v)
+			if !ok || bs < 1 || bs > 65536 {
+				return nil, 422, fmt.Errorf("%w: batch_size must be in [1, 65536], got %v", ErrInvalidArgument, v)
+			}
+		}
 	}
 
 	// 幂等快速路径：已存在直接返回（HTTP 200）
@@ -387,4 +415,130 @@ func convertTrainingJob(t *model.TrainingJob) *types.TrainingJobResp {
 		CancelRequested: t.CancelRequested,
 		Submitter:       t.Submitter, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}
+}
+
+// toFloat64 把 YAML 解析出的 any 转为 float64（支持 int/float/string）
+func toFloat64(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case string:
+		f, err := strconv.ParseFloat(n, 64)
+		return f, err == nil
+	}
+	return 0, false
+}
+
+// toInt64 把 YAML 解析出的 any 转为 int64
+func toInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int:
+		return int64(n), true
+	case int64:
+		return n, true
+	case float64:
+		return int64(n), true
+	case string:
+		i, err := strconv.ParseInt(n, 10, 64)
+		return i, err == nil
+	}
+	return 0, false
+}
+
+// Clone 一键克隆历史训练任务：从源任务拉全部配置，覆盖 overrides 中的差异字段
+func (l *TrainingLogic) Clone(req *types.CloneTrainingReq) (*types.TrainingJobResp, int, error) {
+	if req == nil || strings.TrimSpace(req.From) == "" {
+		return nil, 422, fmt.Errorf("%w: from is required", ErrInvalidArgument)
+	}
+	src, err := l.svcCtx.Store.GetTrainingJob(l.ctx, req.From)
+	if err != nil {
+		return nil, 404, err
+	}
+	// 从源任务构造新请求
+	newReq := &types.SubmitTrainingReq{
+		ID:              req.ID,
+		Name:            req.Name,
+		Image:           src.Image,
+		Command:         src.Command,
+		Config:          src.Config,
+		Workers:         src.Workers,
+		GPUPerWorker:    src.GPUPerWorker,
+		Resources:       src.Resources,
+		TimeoutSeconds:  src.TimeoutSeconds,
+		BackoffLimit:    src.BackoffLimit,
+		Resume:          src.Resume,
+		CheckpointS3URI: src.CheckpointS3URI,
+		ExperimentName:  src.ExperimentName,
+		ModelName:       src.ModelName,
+		Submitter:       src.Submitter,
+	}
+	// 覆盖 overrides 中的字段
+	if req.Overrides != nil {
+		if v, ok := req.Overrides["image"]; ok {
+			newReq.Image = toString(v)
+		}
+		if v, ok := req.Overrides["command"]; ok {
+			newReq.Command = toStrSlice(v)
+		}
+		if v, ok := req.Overrides["config"]; ok {
+			newReq.Config = toString(v)
+		}
+		if v, ok := req.Overrides["workers"]; ok {
+			if n, ok := toInt64(v); ok {
+				newReq.Workers = int(n)
+			}
+		}
+		if v, ok := req.Overrides["gpuPerWorker"]; ok {
+			if n, ok := toInt64(v); ok {
+				newReq.GPUPerWorker = int(n)
+			}
+		}
+		if v, ok := req.Overrides["timeoutSeconds"]; ok {
+			if n, ok := toInt64(v); ok {
+				newReq.TimeoutSeconds = int32(n)
+			}
+		}
+		if v, ok := req.Overrides["experimentName"]; ok {
+			newReq.ExperimentName = toString(v)
+		}
+		if v, ok := req.Overrides["modelName"]; ok {
+			newReq.ModelName = toString(v)
+		}
+	}
+	return l.Submit(newReq)
+}
+
+// toString 把 any 转为 string
+func toString(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
+}
+
+// toStrSlice 把 any 转为 []string
+func toStrSlice(v any) []string {
+	if v == nil {
+		return nil
+	}
+	if s, ok := v.([]string); ok {
+		return s
+	}
+	if s, ok := v.([]any); ok {
+		out := make([]string, 0, len(s))
+		for _, item := range s {
+			out = append(out, toString(item))
+		}
+		return out
+	}
+	return nil
 }
