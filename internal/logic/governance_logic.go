@@ -15,6 +15,7 @@ import (
 
 	"base/internal/gateway"
 	"base/internal/model"
+	"base/internal/store"
 	"base/internal/types"
 )
 
@@ -140,6 +141,11 @@ func (l *InferenceLogic) Usage(modelName, project, limitStr string) ([]*types.In
 		})
 	}
 	return out, nil
+}
+
+// SummarizeUsage 按 model+provider 聚合成本台账（总 token / 总 cost / 请求数 / 平均延迟）
+func (l *InferenceLogic) SummarizeUsage(project string) ([]*store.InferenceUsageSummary, error) {
+	return l.svcCtx.Store.SummarizeInferenceUsage(l.ctx, project)
 }
 
 type evalGateResult struct {

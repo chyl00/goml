@@ -160,6 +160,46 @@ func (s *pgStore) ListInferenceUsage(ctx context.Context, modelName, project str
 	return out, rows.Err()
 }
 
+// InferenceUsageSummary 按 model 聚合成本台账：总 token / 总 cost / 请求数 / 平均延迟
+type InferenceUsageSummary struct {
+	Model         string  `json:"model"`
+	Provider      string  `json:"provider"`
+	RequestCount  int64   `json:"requestCount"`
+	PromptTokens  int64   `json:"promptTokens"`
+	CompletionTok int64   `json:"completionTokens"`
+	TotalCost     float64 `json:"totalCost"`
+	AvgLatencyMs  float64 `json:"avgLatencyMs"`
+}
+
+func (s *pgStore) SummarizeInferenceUsage(ctx context.Context, project string) ([]*InferenceUsageSummary, error) {
+	if project == "" {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT model, provider,
+			COUNT(*) AS request_count,
+			COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+			COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+			COALESCE(SUM(total_cost), 0) AS total_cost,
+			COALESCE(AVG(latency_ms), 0) AS avg_latency_ms
+		FROM inference_usage WHERE project=$1
+		GROUP BY model, provider ORDER BY total_cost DESC`, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*InferenceUsageSummary
+	for rows.Next() {
+		var r InferenceUsageSummary
+		if err := rows.Scan(&r.Model, &r.Provider, &r.RequestCount, &r.PromptTokens,
+			&r.CompletionTok, &r.TotalCost, &r.AvgLatencyMs); err != nil {
+			return nil, err
+		}
+		out = append(out, &r)
+	}
+	return out, rows.Err()
+}
+
 func (s *pgStore) CreateInferenceEvaluation(ctx context.Context, e *model.InferenceEvaluation) error {
 	res := []byte("{}")
 	if len(e.Result) > 0 {

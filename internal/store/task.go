@@ -153,6 +153,7 @@ type Store interface {
 	RevokeInferenceAPIKey(ctx context.Context, id string) error
 	SaveInferenceUsage(ctx context.Context, u *model.InferenceUsage) error
 	ListInferenceUsage(ctx context.Context, modelName, project string, limit int) ([]*model.InferenceUsage, error)
+	SummarizeInferenceUsage(ctx context.Context, project string) ([]*InferenceUsageSummary, error)
 	CreateInferenceEvaluation(ctx context.Context, e *model.InferenceEvaluation) error
 	UpdateInferenceEvaluation(ctx context.Context, e *model.InferenceEvaluation) error
 	GetInferenceEvaluation(ctx context.Context, id string) (*model.InferenceEvaluation, error)

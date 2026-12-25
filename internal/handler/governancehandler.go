@@ -103,6 +103,19 @@ func InferenceUsageHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	}
 }
 
+// InferenceUsageSummaryHandler GET /api/v1/inference/usage/summary
+func InferenceUsageSummaryHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		l := logic.NewInferenceLogic(r.Context(), svcCtx)
+		resp, err := l.SummarizeUsage(r.URL.Query().Get("project"))
+		if err != nil {
+			writeMLPlatformError(w, err, "summarize inference usage failed")
+			return
+		}
+		errcode.WriteOK(w, http.StatusOK, resp)
+	}
+}
+
 // InferenceEvaluationCreateHandler POST /api/v1/inference/evaluations
 func InferenceEvaluationCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
