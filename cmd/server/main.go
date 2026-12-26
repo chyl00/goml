@@ -81,6 +81,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}
+	// 关键开关生效值回显：让"env 绑定名不匹配"这类静默失效在启动日志即暴露，
+	// 运维核对部署意图（simulate/cron/并发限流等）无需进容器翻 env。
+	for _, line := range cfg.EffectiveLines() {
+		log.Printf("effective config: %s", line)
+	}
 
 	// ---- 分布式追踪（noop 零开销；OTLP 端点由 OTEL_EXPORTER_OTLP_ENDPOINT 注入）----
 	tracing.Init(cfg.Tracing.Enabled, cfg.Tracing.Exporter, cfg.Tracing.SampleRatio)

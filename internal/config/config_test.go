@@ -47,3 +47,39 @@ func TestSchedulerEnvBinding(t *testing.T) {
 		t.Error("SCHEDULER_CRON_ENABLED=false 应绑定 scheduler.cronEnabled=false")
 	}
 }
+
+// TestEffectiveLines 验证启动回显反映最终生效值（env 覆盖应体现在回显行中）。
+// 运维依赖此回显核对部署意图：曾因 env 绑定名不匹配导致 simulate 静默失效，
+// 而启动日志毫无异常——回显后同类问题在启动阶段即可发现。
+func TestEffectiveLines(t *testing.T) {
+	os.Setenv("AUTH_SECRET", "test-secret-for-effective-lines")
+	defer os.Unsetenv("AUTH_SECRET")
+	os.Setenv("DB_NAME", "compute")
+	defer os.Unsetenv("DB_NAME")
+	os.Setenv("SCHEDULER_SIMULATE", "true")
+	defer os.Unsetenv("SCHEDULER_SIMULATE")
+	os.Setenv("SCHEDULER_TICK_INTERVAL", "250")
+	defer os.Unsetenv("SCHEDULER_TICK_INTERVAL")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	lines := cfg.EffectiveLines()
+	want := []string{
+		"scheduler.simulate=true",
+		"scheduler.tickIntervalMs=250",
+	}
+	for _, w := range want {
+		found := false
+		for _, l := range lines {
+			if l == w {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("effective lines 缺少 %q（回显未反映 env 覆盖值）", w)
+		}
+	}
+}

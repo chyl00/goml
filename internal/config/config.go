@@ -240,6 +240,28 @@ func (d DatabaseConfig) DSN() string {
 	return u.String()
 }
 
+// EffectiveLines 启动回显：关键开关的最终生效值（env > config.yml > 默认）。
+// 目的：让"环境变量绑定名不匹配"这类静默失效在启动日志即暴露——
+// 曾因 SIMULATE/SCHEDULER_SIMULATE 名字不一致导致 simulate 开关静默失效，
+// 任务永远卡 Running 而日志毫无异常。回显后运维人员一眼可核对部署意图。
+func (c *Config) EffectiveLines() []string {
+	return []string{
+		fmt.Sprintf("addr=%s", c.Addr),
+		fmt.Sprintf("scheduler.simulate=%v", c.Scheduler.Simulate),
+		fmt.Sprintf("scheduler.cronEnabled=%v", c.Scheduler.CronEnabled),
+		fmt.Sprintf("scheduler.tickIntervalMs=%d", c.Scheduler.TickInterval),
+		fmt.Sprintf("scheduler.terminalTtlHours=%d", c.Scheduler.TerminalTTLHours),
+		fmt.Sprintf("scheduler.concurrencyLimits=%v", c.Scheduler.ConcurrencyLimits),
+		fmt.Sprintf("auth.ttlHours=%d", c.Auth.TTLHours),
+		fmt.Sprintf("auth.devResetToken=%v", c.Auth.DevResetToken),
+		fmt.Sprintf("gateway.timeoutSeconds=%d", c.Gateway.TimeoutSeconds),
+		fmt.Sprintf("gateway.queueTimeoutMs=%d", c.Gateway.QueueTimeoutMs),
+		fmt.Sprintf("gateway.maxRetries=%d", c.Gateway.MaxRetries),
+		fmt.Sprintf("redis.addr=%s", c.Redis.Addr),
+		fmt.Sprintf("mlflow.trackingUri=%s", c.MLflow.TrackingURI),
+	}
+}
+
 // Load 读取配置文件 + 默认值 + 环境变量覆盖，末尾把 addr 拆分灌进 RestConf。
 // Config 文件路径优先级：CONFIG_PATH env > configs/config.yml > 当前目录 config.yml > 默认值。
 func Load() (*Config, error) {
