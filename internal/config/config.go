@@ -195,6 +195,11 @@ type RateLimitConfig struct {
 	Rules string `yaml:"rules" json:"rules"`
 }
 
+// AIConfig AI 辅助配置
+type AIConfig struct {
+	AssistModel string `yaml:"assistModel" json:"assistModel"` // AI 辅助使用的模型名
+}
+
 // Config 是平台服务的全部配置。
 // 内嵌 rest.RestConf：端口/超时/中间件等 HTTP 参数由 go-zero 统一管理，
 // Load() 末尾会把 addr 拆分灌进 RestConf.Host/Port。
@@ -214,6 +219,7 @@ type Config struct {
 	Training  TrainingConfig  `yaml:"training" json:"training"`
 	Gateway   GatewayConfig   `yaml:"gateway" json:"gateway"`
 	Tracing   TracingConfig   `yaml:"tracing" json:"tracing"`
+	AI        AIConfig        `yaml:"ai" json:"ai"`
 }
 
 // DSN 拼接 pgx 可用的连接串
@@ -242,9 +248,9 @@ func Load() (*Config, error) {
 	viper.SetDefault("redis.addr", "localhost:6379")
 	viper.SetDefault("redis.password", "")
 	viper.SetDefault("redis.db", 0)
-	viper.SetDefault("auth.secret", "")
+	viper.SetDefault("auth.secret", "dev-secret-change-in-production") // 生产必须通过 AUTH_SECRET 环境变量覆盖
 	viper.SetDefault("auth.ttlHours", 24)
-	viper.SetDefault("scheduler.simulate", true)       // 学习模式默认开启
+	viper.SetDefault("scheduler.simulate", false)      // 生产默认关闭学习模式
 	viper.SetDefault("scheduler.tickInterval", 500)    // 默认 500ms
 	viper.SetDefault("scheduler.terminalTTLHours", 24) // 终态任务保留 24h
 	viper.SetDefault("scheduler.cronEnabled", true)    // 启用 Cron 定时触发（第一梯队-1）
@@ -258,6 +264,7 @@ func Load() (*Config, error) {
 	viper.SetDefault("minio.secretKey", "minioadmin")
 	viper.SetDefault("training.image", "mini-ml-trainer:latest")
 	viper.SetDefault("training.experimentName", "ml-platform")
+	viper.SetDefault("ai.assistModel", "qwen-plus")
 	viper.SetDefault("training.namespace", "")
 	viper.SetDefault("training.timeoutSeconds", 3600)
 	viper.SetDefault("training.defaultBackoffLimit", 2)

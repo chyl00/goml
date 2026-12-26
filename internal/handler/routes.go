@@ -163,6 +163,12 @@ var RoleTable = auth.RoleTable{
 	"GET /api/v1/repos/:id/experiment-runs":  {"viewer"},
 	// ---- IDE：AI 辅助 ----
 	"POST /api/v1/ai/assist": {"submit"},
+	// ---- 鉴权扩展：当前用户 / 用户管理 / 角色 ----
+	"GET /api/v1/auth/me":         {"viewer"},
+	"GET /api/v1/users":           {"admin"},
+	"POST /api/v1/users":          {"admin"},
+	"PUT /api/v1/users/:id/roles": {"admin"},
+	"GET /api/v1/roles":           {"viewer"},
 }
 
 // RegisterRoutes 注册全部路由到 go-zero rest.Server。
@@ -176,11 +182,26 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		Handler: promhttp.Handler().ServeHTTP,
 	})
 
-	// ---- 登录：签发 JWT（免鉴权——登录本身不能要求已有 token）----
+	// ---- 登录/注册/找回密码：免鉴权（本身不能要求已有 token）----
 	server.AddRoute(rest.Route{
 		Method:  http.MethodPost,
 		Path:    constants.APIPrefix + "/auth/login",
 		Handler: LoginHandler(svcCtx, authSvc),
+	})
+	server.AddRoute(rest.Route{
+		Method:  http.MethodPost,
+		Path:    constants.APIPrefix + "/auth/register",
+		Handler: RegisterHandler(svcCtx),
+	})
+	server.AddRoute(rest.Route{
+		Method:  http.MethodPost,
+		Path:    constants.APIPrefix + "/auth/forgot-password",
+		Handler: ForgotHandler(svcCtx),
+	})
+	server.AddRoute(rest.Route{
+		Method:  http.MethodPost,
+		Path:    constants.APIPrefix + "/auth/reset-password",
+		Handler: ResetHandler(svcCtx),
 	})
 
 	// ---- 存活/就绪探针（免鉴权，K8s probe / 负载均衡健康检查）----
@@ -380,6 +401,12 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/repos/:id/experiment-runs", Handler: ExperimentRunListHandler(svcCtx)},
 		// ---- IDE：AI 辅助 ----
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/ai/assist", Handler: AIAssistHandler(svcCtx)},
+		// ---- 鉴权扩展：当前用户 / 用户管理 / 角色 ----
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/auth/me", Handler: MeHandler(svcCtx, authSvc)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/users", Handler: UserListHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/users", Handler: UserCreateHandler(svcCtx)},
+		{Method: http.MethodPut, Path: constants.APIPrefix + "/users/:id/roles", Handler: UserRolesHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/roles", Handler: RolesHandler(svcCtx)},
 	}
 
 	// ratelimit 中间件：按路由配置 TPS 上限（对标 AWS Batch 50 TPS）

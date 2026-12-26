@@ -1,0 +1,14 @@
+apiVersion: v2
+name: mini-ml-platform
+description: Mini ML Platform — lightweight MLOps platform (training + LLM inference)
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+keywords:
+  - mlops
+  - mlflow
+  - vllm
+  - kubeflow
+  - inference
+maintainers:
+  - name: Mini ML Platform Team

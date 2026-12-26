@@ -1,0 +1,209 @@
+# Mini Compute Platform — 60 服务器完整部署编排
+# 用法：docker compose -f deployments/docker-compose.prod.yml up -d
+# 停止：docker compose -f deployments/docker-compose.prod.yml down
+# GPU 推理（vLLM）：docker compose -f deployments/docker-compose.prod.yml --profile llm up -d vllm
+# 数据卷：pgdata / redisdata / miniodata / promdata / grafana-data 命名卷，容器删除后数据保留
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: compute-pg
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: compute
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d compute"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:7
+    container_name: compute-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ---- MinIO 对象存储（数据集 / Checkpoint / 模型 / MLflow artifacts）----
+  minio:
+    image: pgsty/minio:latest
+    container_name: mlflow-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000" # S3 API
+      - "9001:9001" # Web Console
+    volumes:
+      - miniodata:/data
+    restart: unless-stopped
+
+  # 一次性初始化：为 MLflow 创建独立数据库（幂等）
+  # （MinIO bucket 由宿主机 mc 二进制预创建，见部署脚本）
+  mlflow-db-init:
+    image: postgres:17
+    container_name: mlflow-db-init
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: postgres
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        psql -h postgres -U postgres -d postgres -tc "SELECT 1 FROM pg_database WHERE datname='mlflow'" | grep -q 1 || \
+        psql -h postgres -U postgres -d postgres -c "CREATE DATABASE mlflow"
+        exit 0
+    restart: "no"
+
+  # MLflow Tracking Server：PostgreSQL backend + MinIO artifact store
+  mlflow:
+    build:
+      context: ./mlflow
+    image: mini-mlflow:latest
+    container_name: mlflow-server
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_started
+      mlflow-db-init:
+        condition: service_completed_successfully
+    environment:
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+    command:
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --backend-store-uri=postgresql://postgres:postgres@postgres:5432/mlflow
+      - --artifacts-destination=s3://mlflow
+      - --serve-artifacts
+      - --default-artifact-root=mlflow-artifacts:/
+    ports:
+      - "5000:5000"
+    restart: unless-stopped
+
+  server:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile.runtime
+    container_name: compute-server
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mlflow:
+        condition: service_started
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      DB_NAME: compute
+      DB_SSLMODE: disable
+      REDIS_ADDR: redis:6379
+      ADDR: ":8088"
+      AUTH_SECRET: ""
+      SCHEDULER_SIMULATE: "true"
+      SCHEDULER_TICK_INTERVAL: "500"
+      SCHEDULER_TERMINAL_TTL_HOURS: "24"
+      SCHEDULER_CRON_ENABLED: "true"
+      GATEWAY_API_KEYS: sk-mini-inference-dev
+      GATEWAY_QUEUE_TIMEOUT_MS: "2000"
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    ports:
+      - "8088:8088"
+    restart: unless-stopped
+
+  # ---- 监控层：Prometheus 抓取 + Grafana 可视化 ----
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: compute-prometheus
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - promdata:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    ports:
+      - "9090:9090"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: compute-grafana
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+  # ---- GPU 推理（vLLM，OpenAI 兼容）：模型下载较重，按需 --profile llm 启动 ----
+  vllm:
+    image: vllm/vllm-openai:v0.6.6
+    container_name: vllm-server
+    profiles: ["llm"]
+    gpus: all
+    ipc: host
+    environment:
+      HF_ENDPOINT: https://hf-mirror.com
+      VLLM_ATTENTION_BACKEND: XFORMERS
+    command:
+      - --model
+      - Qwen/Qwen2.5-0.5B-Instruct
+      - --served-model-name
+      - qwen2.5-0.5b
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --dtype
+      - float16
+      - --max-model-len
+      - "2048"
+      - --gpu-memory-utilization
+      - "0.55"
+      - --enable-prefix-caching
+      - --enforce-eager
+      - --disable-frontend-multiprocessing
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+    ports:
+      - "8001:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 60s
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
+  promdata:
+  grafana-data:
+  hf-cache:

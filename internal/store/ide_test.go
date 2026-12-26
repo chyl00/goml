@@ -180,13 +180,13 @@ func TestExperimentRunCRUD(t *testing.T) {
 	ctx := context.Background()
 
 	er := &model.ExperimentRun{
-		ID:         "run-001",
-		RepoID:     "repo-001",
-		Type:       "training",
+		ID:          "run-001",
+		RepoID:      "repo-001",
+		Type:        "training",
 		ModelWeight: "s3://models/v1/model.pt",
-		Params:     map[string]any{"lr": 0.001},
-		EnvConfig:  map[string]any{"gpu": "A100"},
-		Status:     "pending",
+		Params:      map[string]any{"lr": 0.001},
+		EnvConfig:   map[string]any{"gpu": "A100"},
+		Status:      "pending",
 	}
 	if err := s.SaveExperimentRun(ctx, er); err != nil {
 		t.Fatalf("save experiment run: %v", err)

@@ -1,0 +1,59 @@
+{{- if .Values.mlflow.enabled -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "mini-ml-platform.mlflow.fullname" . }}
+  labels:
+    {{- include "mini-ml-platform.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "mini-ml-platform.mlflow.fullname" . }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "mini-ml-platform.mlflow.fullname" . }}
+    spec:
+      containers:
+        - name: mlflow
+          image: "{{ .Values.mlflow.image.repository }}:{{ .Values.mlflow.image.tag }}"
+          env:
+            - name: MLFLOW_S3_ENDPOINT_URL
+              value: "http://{{ include "mini-ml-platform.minio.fullname" . }}:9000"
+            - name: AWS_ACCESS_KEY_ID
+              value: "minioadmin"
+            - name: AWS_SECRET_ACCESS_KEY
+              value: "minioadmin"
+          ports:
+            - name: http
+              containerPort: {{ .Values.mlflow.service.port }}
+          command:
+            - server
+            - --host=0.0.0.0
+            - --port={{ .Values.mlflow.service.port }}
+            - --backend-store-uri=postgresql://{{ .Values.postgresql.auth.username }}:{{ .Values.postgresql.auth.postgresPassword }}@{{ include "mini-ml-platform.postgresql.fullname" . }}:5432/mlflow
+            - --artifacts-destination=s3://mlflow
+            - --serve-artifacts
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "mini-ml-platform.mlflow.fullname" . }}
+  labels:
+    {{- include "mini-ml-platform.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ .Values.mlflow.service.port }}
+      targetPort: http
+  selector:
+    app.kubernetes.io/name: {{ include "mini-ml-platform.mlflow.fullname" . }}
+{{- end }}

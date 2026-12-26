@@ -1,0 +1,13 @@
+# Mini Compute Platform — 运行时镜像（预构建二进制，无需 Go 编译）
+# 本地构建：go build -o bin/server ./cmd/server（前端 dist 已 go:embed 内嵌）
+# 60 服务器：docker compose up -d 直接使用此镜像
+
+FROM gcr.io/distroless/static-debian12:nonroot
+
+COPY bin/server /server
+COPY configs/config.yml /configs/config.yml
+
+EXPOSE 8080
+USER nonroot:nonroot
+
+ENTRYPOINT ["/server"]

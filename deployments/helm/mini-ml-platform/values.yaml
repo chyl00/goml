@@ -1,0 +1,125 @@
+# Mini ML Platform Helm Values
+
+replicaCount: 1
+
+image:
+  repository: mini-ml-platform
+  tag: latest
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+# --- 应用配置 ---
+server:
+  port: 8088
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+  env:
+    # 生产必须覆盖：jwt secret
+    authSecret: ""
+    schedulerSimulate: "false"
+    schedulerCronEnabled: "true"
+    gatewayApiKeys: "sk-mini-inference-dev"
+    gatewayQueueTimeoutMs: "2000"
+
+  # 健康探针
+  livenessProbe:
+    httpGet:
+      path: /healthz
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 15
+  readinessProbe:
+    httpGet:
+      path: /readyz
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 10
+
+  # HPA
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+
+# --- 外部依赖（生产用外部 PG/Redis，本地开发用内置）---
+postgresql:
+  enabled: true
+  auth:
+    postgresPassword: postgres
+    username: postgres
+    database: compute
+  primary:
+    persistence:
+      enabled: true
+      size: 10Gi
+  image:
+    tag: "17"
+
+redis:
+  enabled: true
+  auth:
+    enabled: false
+  master:
+    persistence:
+      enabled: true
+      size: 5Gi
+  image:
+    tag: "7"
+
+# --- MLflow（可选）---
+mlflow:
+  enabled: true
+  image:
+    repository: mini-ml/mlflow
+    tag: latest
+  service:
+    port: 5000
+  persistence:
+    enabled: true
+    size: 20Gi
+
+# --- 迁移 Job ---
+migration:
+  enabled: true
+  image:
+    repository: mini-ml-platform
+    tag: latest
+  restartPolicy: Never
+
+# --- Service ---
+service:
+  type: ClusterIP
+  port: 80
+
+# --- Ingress ---
+ingress:
+  enabled: false
+  className: nginx
+  annotations: {}
+  hosts:
+    - host: ml-platform.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+# --- 资源配额 ---
+resources: {}
+
+# --- 节点亲和性 ---
+nodeSelector: {}
+
+tolerations: []
+
+affinity: {}

@@ -1,0 +1,122 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "mini-ml-platform.fullname" . }}
+  labels:
+    {{- include "mini-ml-platform.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.server.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "mini-ml-platform.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mini-ml-platform.selectorLabels" . | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: {{ .Chart.Name }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.server.port }}
+              protocol: TCP
+          env:
+            - name: DB_HOST
+              value: {{ if .Values.postgresql.enabled }}{{ include "mini-ml-platform.postgresql.fullname" . }}{{ else }}"{{ .Values.externalDatabase.host }}"{{ end }}
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_USER
+              value: {{ if .Values.postgresql.enabled }}"postgres"{{ else }}"{{ .Values.externalDatabase.user }}"{{ end }}
+            - name: DB_NAME
+              value: {{ if .Values.postgresql.enabled }}"compute"{{ else }}"{{ .Values.externalDatabase.dbname }}"{{ end }}
+            - name: REDIS_ADDR
+              value: {{ if .Values.redis.enabled }}{{ include "mini-ml-platform.redis.fullname" . }}:6379{{ else }}"{{ .Values.externalRedis.host }}:6379"{{ end }}
+            - name: ADDR
+              value: ":{{ .Values.server.port }}"
+            - name: AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "mini-ml-platform.fullname" . }}-secret
+                  key: auth-secret
+            - name: SCHEDULER_SIMULATE
+              value: {{ .Values.server.env.schedulerSimulate | quote }}
+            - name: SCHEDULER_CRON_ENABLED
+              value: {{ .Values.server.env.schedulerCronEnabled | quote }}
+            - name: GATEWAY_API_KEYS
+              value: {{ .Values.server.env.gatewayApiKeys | quote }}
+            - name: GATEWAY_QUEUE_TIMEOUT_MS
+              value: {{ .Values.server.env.gatewayQueueTimeoutMs | quote }}
+            - name: MLFLOW_TRACKING_URI
+              value: "http://{{ include "mini-ml-platform.mlflow.fullname" . }}:{{ .Values.mlflow.service.port }}"
+          {{- if .Values.server.livenessProbe }}
+          livenessProbe:
+            {{- toYaml .Values.server.livenessProbe | nindent 12 }}
+          {{- end }}
+          {{- if .Values.server.readinessProbe }}
+          readinessProbe:
+            {{- toYaml .Values.server.readinessProbe | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.server.resources | nindent 12 }}
+      {{- if .Values.postgresql.enabled }}
+      initContainers:
+        - name: migrate
+          image: "{{ .Values.migration.image.repository }}:{{ .Values.migration.image.tag }}"
+          command: ["/app/server", "-migrate"]
+          env:
+            - name: DB_HOST
+              value: {{ include "mini-ml-platform.postgresql.fullname" . }}
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_USER
+              value: "postgres"
+            - name: DB_NAME
+              value: "compute"
+          restartPolicy: Never
+      {{- end }}
+---
+{{- if .Values.migration.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "mini-ml-platform.fullname" . }}-migrate
+  labels:
+    {{- include "mini-ml-platform.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: "{{ .Values.migration.image.repository }}:{{ .Values.migration.image.tag }}"
+          command: ["/app/server", "-migrate"]
+          env:
+            - name: DB_HOST
+              value: {{ if .Values.postgresql.enabled }}{{ include "mini-ml-platform.postgresql.fullname" . }}{{ else }}"{{ .Values.externalDatabase.host }}"{{ end }}
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_USER
+              value: {{ if .Values.postgresql.enabled }}"postgres"{{ else }}"{{ .Values.externalDatabase.user }}"{{ end }}
+            - name: DB_NAME
+              value: {{ if .Values.postgresql.enabled }}"compute"{{ else }}"{{ .Values.externalDatabase.dbname }}"{{ end }}
+{{- end }}

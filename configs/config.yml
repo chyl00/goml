@@ -21,11 +21,11 @@ redis:
   db: 0
 
 auth:
-  secret: "" # 空 = dev 模式免鉴权；生产用 AUTH_SECRET 环境变量注入
+  secret: "dev-secret-change-in-production" # 生产必须通过 AUTH_SECRET 环境变量覆盖；空字符串 = dev 模式免鉴权
   ttlHours: 24
 
 scheduler:
-  simulate: true # 学习模式：模拟 Running 任务完成（阶段 2 换 K8s 事件后关闭）
+  simulate: false # 学习模式：模拟 Running 任务完成（生产必须关闭，dev 调试时可设 true）
   tickInterval: 500 # 调度器轮询间隔（毫秒）
   terminalTTLHours: 24 # 终态任务保留时长（小时），到期自动清理（对标 K8s TTLSecondsAfterFinished）
   cronEnabled: true # 启用 Cron 定时任务触发（第一梯队-1，对标 Argo Workflows CronWorkflows）
@@ -141,6 +141,10 @@ gateway:
           inputPricePerMillion: 0.8
           outputPricePerMillion: 2.0
           cachedPricePerMillion: 0.2
+
+# AI 辅助配置
+ai:
+  assistModel: "qwen-plus" # AI 代码补全/修复/生成/解释使用的模型名（需在 gateway.models 中注册）
 
 # 分布式追踪（OpenTelemetry）
 tracing:

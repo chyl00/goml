@@ -3,7 +3,7 @@
 //   - Queued：尝试 AcquireSlot，成功则 Transition Queued→Running
 //   - Blocked：检查依赖，满足后推进到 Queued（有并发限制）或 Running（无限制）
 //   - Simulator（学习用）：Running 且 updated_at 超时 → Complete Succeeded(90%)/Failed(10%)
-//   - 阶段 2 换成 K8s 事件驱动，本文件保留为学习骨架
+//   - K8s 事件驱动由 main.go 的 Controller/Reconcile loop 补充；本 ticker 为单机降级模式
 package scheduler // scheduler 层：调度核心，不感知 HTTP/K8s，只调 store
 
 import (
@@ -12,6 +12,7 @@ import (
 	"fmt"           // 错误包装 + ID 生成
 	"log"           // 调度日志
 	"math/rand"     // 模拟器：随机成功/失败
+	"net/http"      // HTTP sensor 探测
 	"time"          // ticker 间隔 + 超时判断
 
 	"base/internal/config"       // 配置（TickInterval / ConcurrencyLimits / Simulate）
@@ -122,8 +123,8 @@ func checkCron(ctx context.Context, cfg *config.Config, st store.Store) {
 	}
 }
 
-// checkSensors 检查到期 sensor，到点自动创建任务（第二梯队-9，对标 Argo Sensors）。
-// 流程：ListSensors → 检查 last_check 间隔 → fireSensor 触发任务 → UpdateSensorLastCheck。
+// checkSensors 检查到期 sensor，HTTP 探测 source URL 就绪后触发任务（第二梯队-9，对标 Argo Sensors）。
+// 流程：ListSensors → HTTP GET source URL（2xx = 就绪）→ fireSensor 触发任务 → UpdateSensorLastCheck。
 // 参数：ctx → 上下文；cfg → 配置；st → 仓储接口
 func checkSensors(ctx context.Context, cfg *config.Config, st store.Store) {
 	sensors, err := st.ListSensors(ctx)
@@ -132,23 +133,45 @@ func checkSensors(ctx context.Context, cfg *config.Config, st store.Store) {
 		return
 	}
 	for _, s := range sensors {
-		// 类型断言：store 返回 any，需断言为 SensorRow
 		r, ok := s.(store.SensorRow)
 		if !ok {
 			continue
 		}
-		// HTTP sensor：轮询 source URL，2xx 状态码视为就绪
-		if r.Type == "http" {
-			// 简化实现：检查 last_check 是否超过 30s（生产应实际 HTTP 探测 source URL）
-			// LastCheck.Valid=false 表示从未检查过，直接触发
-			if r.LastCheck.Valid && now().Sub(r.LastCheck.Time) < 30*time.Second {
-				continue
-			}
-			// 触发任务（best-effort，失败不阻塞其他 sensor）
-			_ = fireSensor(ctx, st, r)
-			// 更新 last_check 时间戳（防止同一周期内重复触发）
-			_ = st.UpdateSensorLastCheck(ctx, r.ID)
+		if r.Type != "http" || r.Source == "" {
+			continue // 非 HTTP sensor 或无 URL，跳过
 		}
+		// 探测间隔：从未检查过直接探测；否则间隔 30s
+		if r.LastCheck.Valid && now().Sub(r.LastCheck.Time) < 30*time.Second {
+			continue
+		}
+		// 真实 HTTP 探测：GET source URL，2xx 视为就绪
+		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, r.Source, nil)
+		if err != nil {
+			cancel()
+			log.Printf("scheduler: sensor %s probe request build: %v", r.ID, err)
+			continue
+		}
+		client := &http.Client{Timeout: 10 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			cancel()
+			log.Printf("scheduler: sensor %s probe %s: %v", r.ID, r.Source, err)
+			continue // 探测失败，不触发任务
+		}
+		resp.Body.Close()
+		cancel()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			log.Printf("scheduler: sensor %s probe %s: HTTP %d (not ready)", r.ID, r.Source, resp.StatusCode)
+			continue // 非 2xx，不触发
+		}
+		// 探测成功：触发任务
+		if err := fireSensor(ctx, st, r); err != nil {
+			log.Printf("scheduler: sensor %s fire: %v", r.ID, err)
+		} else {
+			log.Printf("scheduler: sensor %s fired (probe %s → HTTP %d)", r.ID, r.Source, resp.StatusCode)
+		}
+		_ = st.UpdateSensorLastCheck(ctx, r.ID)
 	}
 }
 
@@ -428,29 +451,32 @@ func retryBackoff(ctx context.Context, cfg *config.Config, st store.Store) {
 	}
 }
 
-// elasticScale 弹性伸缩：根据队列深度动态调整 worker 副本数（第三梯队-13，对标 K8s HPA）。
-// 简化实现：统计 Queued/Pending 任务数（积压量），超过阈值时日志告警。
-// 生产应调 K8s HPA API 扩缩容（kubectl autoscale deployment compute-server ...）。
+// elasticScale 弹性伸缩：队列深度超阈值时建议扩容，低于阈值时建议缩容（第三梯队-13，对标 K8s HPA）。
+// 统计 Queued+Pending 积压量：> scaleUpThreshold 建议扩容；< scaleDownThreshold 建议缩容。
+// 实际 K8s HPA 调用由 main.go 的弹性伸缩 goroutine 执行（scheduler 不持有 K8s client）。
 // 参数：ctx → 上下文；cfg → 配置（ElasticScaling）；st → 仓储接口
 func elasticScale(ctx context.Context, cfg *config.Config, st store.Store) {
 	es := cfg.Scheduler.ElasticScaling
 	if !es.Enabled {
 		return
 	}
-	// 统计待调度任务数（Queued + Pending = 积压量）
-	queued, err := st.List(ctx, string(model.PhaseQueued), 1, 0) // limit=1 只需计数
+	// 统计积压量：Queued + Pending 任务总数（limit=200 足够采样）
+	queued, err := st.List(ctx, string(model.PhaseQueued), 200, 0)
 	if err != nil {
+		log.Printf("elastic-scale: list queued: %v", err)
 		return
 	}
-	pending, err := st.List(ctx, string(model.PhasePending), 1, 0)
+	pending, err := st.List(ctx, string(model.PhasePending), 200, 0)
 	if err != nil {
+		log.Printf("elastic-scale: list pending: %v", err)
 		return
 	}
 	backlog := len(queued) + len(pending)
-	// 简化：用绝对数判断（生产应用队列深度比例 = backlog / capacity）
-	if es.MaxReplicas > 0 && backlog > es.MaxReplicas*2 {
-		log.Printf("elastic-scale: backlog=%d exceeds maxReplicas*2=%d, consider scaling up", backlog, es.MaxReplicas*2)
-	} else if backlog < es.MinReplicas && es.MinReplicas > 0 {
-		log.Printf("elastic-scale: backlog=%d below minReplicas=%d, consider scaling down", backlog, es.MinReplicas)
+	// 扩容建议：积压量超过 scaleUpThreshold * maxReplicas
+	if es.MaxReplicas > 0 && backlog > int(float64(es.MaxReplicas)*es.ScaleUpThreshold) {
+		log.Printf("elastic-scale: backlog=%d > threshold=%d, SCALE UP recommended (maxReplicas=%d)",
+			backlog, int(float64(es.MaxReplicas)*es.ScaleUpThreshold), es.MaxReplicas)
+	} else if es.MinReplicas > 0 && backlog < es.MinReplicas {
+		log.Printf("elastic-scale: backlog=%d < minReplicas=%d, SCALE DOWN recommended", backlog, es.MinReplicas)
 	}
 }

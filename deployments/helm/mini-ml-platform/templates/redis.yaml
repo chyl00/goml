@@ -1,0 +1,79 @@
+{{- if .Values.redis.enabled -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "mini-ml-platform.redis.fullname" . }}
+  labels:
+    {{- include "mini-ml-platform.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "mini-ml-platform.redis.fullname" . }}
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "mini-ml-platform.redis.fullname" . }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "mini-ml-platform.redis.fullname" . }}
+    spec:
+      containers:
+        - name: redis
+          image: "redis:{{ .Values.redis.image.tag }}"
+          {{- if .Values.redis.auth.enabled }}
+          args: ["--requirepass", "$(REDIS_PASSWORD)"]
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "mini-ml-platform.fullname" . }}-secret
+                  key: redis-password
+          {{- end }}
+          ports:
+            - name: tcp-redis
+              containerPort: 6379
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+      volumes:
+        - name: data
+          {{- if .Values.redis.primary.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "mini-ml-platform.redis.fullname" . }}-pvc
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "mini-ml-platform.redis.fullname" . }}
+  labels:
+    {{- include "mini-ml-platform.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: 6379
+      targetPort: tcp-redis
+  selector:
+    app.kubernetes.io/name: {{ include "mini-ml-platform.redis.fullname" . }}
+{{- if .Values.redis.primary.persistence.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "mini-ml-platform.redis.fullname" . }}-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.redis.primary.persistence.size }}
+{{- end }}
+{{- end }}

@@ -4,9 +4,9 @@
 bin/
 
 # 前端构建产物与依赖（dist 由构建时生成，embed 依赖之）
-deployments/web/node_modules/
-deployments/web/dist/
-deployments/web/tsconfig.tsbuildinfo
+web/node_modules/
+web/dist/
+web/tsconfig.tsbuildinfo
 
 # 覆盖率与测试缓存
 coverage.out

@@ -28,7 +28,6 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib" // pgx 通过 stdlib 注册 database/sql 驱动
 
-	"base/deployments/web" // Web UI 静态资源（go:embed 内嵌）
 	"base/internal/auth"
 	"base/internal/cache"
 	"base/internal/config"
@@ -49,6 +48,7 @@ import (
 	"base/internal/svc" // 依赖容器（go-zero 约定）
 	"base/internal/tracing"
 	"base/internal/util" // 退避时长统一计算
+	"base/web"           // Web UI 静态资源（go:embed 内嵌）
 )
 
 // concurrencyLimit 单个并发分组允许同时运行的任务数上限

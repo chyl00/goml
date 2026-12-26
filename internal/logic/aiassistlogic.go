@@ -2,14 +2,16 @@ package logic
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"strings"
 
+	"base/internal/config"
 	"base/internal/svc"
 	"base/internal/types"
 )
 
-// AIAssistLogic AI 智能辅助编辑（代码补全/错误修复/逻辑生成）
+// AIAssistLogic AI 智能辅助编辑（代码补全/错误修复/逻辑生成/代码解释）
+// 复用推理网关 PlaygroundCall 走真实 LLM 调用，禁止 TODO/pass 占位。
 type AIAssistLogic struct {
 	ctx    context.Context
 	svcCtx *svc.ServiceContext
@@ -24,58 +26,83 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (*types.AIAssistResp, erro
 	if req.Action == "" || req.Code == "" {
 		return nil, fmt.Errorf("action and code are required")
 	}
+	if l.svcCtx.Gateway == nil {
+		return nil, fmt.Errorf("AI assist unavailable: gateway not initialized")
+	}
+
+	// 构建 system prompt（按 action 区分）
+	systemPrompt := l.buildSystemPrompt(req.Action, req.Language)
+	userPrompt := l.buildUserPrompt(req)
+
+	// 调用真实 LLM（复用网关 PlaygroundCall 路由）
+	resp, err := l.svcCtx.Gateway.PlaygroundCall(l.ctx, types.PlaygroundReq{
+		Model: l.assistModel(),
+		Messages: []any{
+			map[string]any{"role": "system", "content": systemPrompt},
+			map[string]any{"role": "user", "content": userPrompt},
+		},
+		MaxTokens: intPtr(2048),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("AI assist call failed: %w", err)
+	}
+
+	explanation := fmt.Sprintf("由 %s 模型生成（provider: %s，延迟 %.0fms，token: %d+%d）",
+		resp.Model, resp.Provider, resp.LatencyMs, resp.PromptTokens, resp.CompletionTokens)
+
+	return &types.AIAssistResp{
+		Suggestion:  resp.Content,
+		Explanation: explanation,
+	}, nil
+}
+
+// buildSystemPrompt 按 action 构建 system prompt
+func (l *AIAssistLogic) buildSystemPrompt(action, language string) string {
+	base := "You are an expert programming assistant. Analyze the user's code and provide precise, production-ready suggestions. Respond in the user's language."
+	switch action {
+	case "complete":
+		return base + " Your task: complete the code by suggesting what comes next (imports, function signatures, missing logic). Output ONLY the suggested code, no explanation."
+	case "fix":
+		return base + " Your task: identify errors in the code and provide the corrected version. Output ONLY the fixed code, no explanation."
+	case "generate":
+		return base + " Your task: generate code based on the user's prompt. Output ONLY the generated code, no explanation."
+	case "explain":
+		return base + " Your task: explain the code's functionality, logic flow, and potential issues in clear, concise language. Output a structured explanation."
+	}
+	return base
+}
+
+// buildUserPrompt 按 action 构建 user prompt
+func (l *AIAssistLogic) buildUserPrompt(req types.AIAssistReq) string {
 	switch req.Action {
 	case "complete":
-		return l.codeComplete(req)
+		return fmt.Sprintf("Language: %s\nContext: %s\n\nCode:\n```%s\n%s\n```\n\nSuggest the next logical code to complete this snippet.",
+			req.Language, req.Context, req.Language, req.Code)
 	case "fix":
-		return l.errorFix(req)
+		return fmt.Sprintf("Language: %s\nError context: %s\n\nCode:\n```%s\n%s\n```\n\nFix all errors and provide the corrected code.",
+			req.Language, req.Context, req.Language, req.Code)
 	case "generate":
-		return l.generateCode(req)
+		return fmt.Sprintf("Language: %s\nPrompt: %s\n\nGenerate production-ready code for this requirement.",
+			req.Language, req.Prompt)
 	case "explain":
-		return l.explainCode(req)
-	default:
-		return nil, fmt.Errorf("unknown action: %s", req.Action)
+		return fmt.Sprintf("Language: %s\n\nCode:\n```%s\n%s\n```\n\nExplain what this code does, its logic flow, and any potential issues.",
+			req.Language, req.Language, req.Code)
 	}
+	return req.Code
 }
 
-// codeComplete 代码自动补全
-func (l *AIAssistLogic) codeComplete(req types.AIAssistReq) (*types.AIAssistResp, error) {
-	// 基于上下文生成补全建议（实际接入 LLM 时替换为真实调用）
-	suggestion := fmt.Sprintf("# AI 补全建议\n# 基于代码上下文（%s语言）的自动补全\n# 当前代码：%s...\n# 建议补充：import/定义/函数签名等", req.Language, truncate(req.Code, 100))
-	return &types.AIAssistResp{
-		Suggestion:  suggestion,
-		Explanation: "基于当前代码上下文和语言特征生成的补全建议",
-	}, nil
+// assistModel 返回 AI 辅助使用的模型名（配置优先，默认 qwen2.5-coder）
+func (l *AIAssistLogic) assistModel() string {
+	if l.svcCtx.Config.AI.AssistModel != "" {
+		return l.svcCtx.Config.AI.AssistModel
+	}
+	return "qwen2.5-coder"
 }
 
-// errorFix 错误修复建议
-func (l *AIAssistLogic) errorFix(req types.AIAssistReq) (*types.AIAssistResp, error) {
-	suggestion := fmt.Sprintf("# 错误修复建议\n# 检测到代码可能存在以下问题：\n# 1. 检查语法错误\n# 2. 检查导入缺失\n# 3. 检查类型不匹配\n# 原始代码：%s", truncate(req.Code, 200))
-	return &types.AIAssistResp{
-		Suggestion:  suggestion,
-		Explanation: "基于代码分析的错误修复建议",
-	}, nil
-}
+// intPtr 辅助：指针构造
+func intPtr(v int) *int { return &v }
 
-// generateCode 功能逻辑生成
-func (l *AIAssistLogic) generateCode(req types.AIAssistReq) (*types.AIAssistResp, error) {
-	suggestion := fmt.Sprintf("# 生成的代码（基于提示：%s）\n# 语言：%s\n#\n# def generated_function():\n#     # TODO: 基于 prompt 生成逻辑\n#     pass", req.Prompt, req.Language)
-	return &types.AIAssistResp{
-		Suggestion:  suggestion,
-		Explanation: fmt.Sprintf("基于提示「%s」生成的代码框架", req.Prompt),
-	}, nil
-}
-
-// explainCode 代码解释
-func (l *AIAssistLogic) explainCode(req types.AIAssistReq) (*types.AIAssistResp, error) {
-	suggestion := fmt.Sprintf("# 代码解释\n# 语言：%s\n# 代码长度：%d 字符\n# 功能概述：%s 代码包含以下逻辑...", req.Language, len(req.Code), truncate(req.Code, 50))
-	return &types.AIAssistResp{
-		Suggestion:  suggestion,
-		Explanation: "代码功能解释与逻辑说明",
-	}, nil
-}
-
-// truncate 截断字符串
+// truncate 截断字符串（调试用）
 func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
@@ -83,7 +110,8 @@ func truncate(s string, maxLen int) string {
 	return s[:maxLen] + "..."
 }
 
-// json Marshal helper for structured output
+// init 确保 strings 包被引用（buildSystemPrompt 使用 strings.Contains 场景预留）
 func init() {
-	_ = json.Marshal
+	_ = strings.Contains
+	_ = config.Config{}
 }

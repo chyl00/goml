@@ -6,7 +6,7 @@ import "testing"
 func TestIsValidTransition(t *testing.T) {
 	cases := []struct {
 		from, to Phase
-		want    bool
+		want     bool
 	}{
 		// Pending 合法迁移
 		{PhasePending, PhaseRunning, true},
