@@ -171,6 +171,15 @@ func main() {
 		},
 	})
 
+	// 根路径直接重定向到 Web 控制台（/web/），避免访问 http://host:port 看到 404
+	server.AddRoute(rest.Route{
+		Method: http.MethodGet,
+		Path:   "/",
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			http.RedirectHandler("/web/", http.StatusFound).ServeHTTP(w, r)
+		},
+	})
+
 	// ---- 调度器：ticker 驱动，轮询 Queued/Blocked + Simulator ----
 	go scheduler.Run(ctx, cfg, st)
 
