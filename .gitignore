@@ -8,6 +8,12 @@ web/node_modules/
 web/dist/
 web/tsconfig.tsbuildinfo
 
+# Playwright E2E
+web/e2e/node_modules/
+web/e2e/test-results/
+web/e2e/playwright-report/
+web/e2e/.cache/
+
 # 覆盖率与测试缓存
 coverage.out
 *.out

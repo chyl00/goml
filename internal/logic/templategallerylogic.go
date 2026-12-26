@@ -44,7 +44,7 @@ func (l *InferenceLogic) TemplateGallery(category string) (*types.TemplateGaller
 			Name: "批量推理", Category: "batch",
 			Description: "批量推理示例：POST /v1/chat/completions/batch 提交批量任务。",
 			ExampleSpec: map[string]any{
-				"batch": true, "items": []types.PlaygroundReq{{Model: "qwen", Messages: []any{map[string]any{"role": "user", "content": "hello"}}}},
+				"batch": true, "items": []types.PlaygroundReq{{Model: "qwen", Messages: []types.ChatMessage{{Role: "user", Content: "hello"}}}},
 			},
 		},
 		{

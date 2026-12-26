@@ -37,9 +37,9 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (*types.AIAssistResp, erro
 	// 调用真实 LLM（复用网关 PlaygroundCall 路由）
 	resp, err := l.svcCtx.Gateway.PlaygroundCall(l.ctx, types.PlaygroundReq{
 		Model: l.assistModel(),
-		Messages: []any{
-			map[string]any{"role": "system", "content": systemPrompt},
-			map[string]any{"role": "user", "content": userPrompt},
+		Messages: []types.ChatMessage{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: userPrompt},
 		},
 		MaxTokens: intPtr(2048),
 	})

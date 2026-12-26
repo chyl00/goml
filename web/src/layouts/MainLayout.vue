@@ -219,7 +219,7 @@ function onUserMenuClick({ key }: { key: string }) {
 </template>
 
 <style scoped>
-.layout { height: 100vh; }
+.layout { height: 100vh; display: flex; flex-direction: row; }
 .sidebar {
   width: var(--mcp-sidebar-w);
   background: var(--mcp-sidebar);
@@ -252,7 +252,7 @@ nav { flex: 1; overflow-y: auto; }
   display: flex; align-items: center; justify-content: center;
 }
 .collapse-btn:hover { background: var(--mcp-sidebar-hover); color: var(--mcp-white); }
-.main { min-width: 0; }
+.main { min-width: 0; flex: 1; display: flex; flex-direction: column; }
 .topbar {
   background: var(--mcp-white); display: flex; align-items: center; gap: var(--space-3);
   padding: 0 var(--space-4); border-bottom: 1px solid var(--mcp-border); height: 56px;
@@ -263,7 +263,7 @@ nav { flex: 1; overflow-y: auto; }
 .user-role { font-size: 12px; color: var(--mcp-text-muted); }
 .user-btn { font-size: 13px; padding: var(--space-1) var(--space-2); }
 .menu-btn { display: none; border: none; background: none; font-size: 18px; cursor: pointer; padding: var(--space-1) var(--space-2); }
-.content { overflow-y: auto; }
+.content { overflow-y: auto; flex: 1; min-height: 0; }
 .scrim { position: fixed; inset: 0; background: var(--mcp-scrim); z-index: var(--z-scrim); }
 
 @media (max-width: 1024px) {

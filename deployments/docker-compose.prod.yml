@@ -109,6 +109,7 @@ services:
       mlflow:
         condition: service_started
     environment:
+      CONFIG_PATH: /configs/config.yml
       DB_HOST: postgres
       DB_PORT: "5432"
       DB_USER: postgres
@@ -117,7 +118,7 @@ services:
       DB_SSLMODE: disable
       REDIS_ADDR: redis:6379
       ADDR: ":8088"
-      AUTH_SECRET: ""
+      AUTH_SECRET: "prod-secret-60-server-2026"
       SCHEDULER_SIMULATE: "true"
       SCHEDULER_TICK_INTERVAL: "500"
       SCHEDULER_TERMINAL_TTL_HOURS: "24"
@@ -209,7 +210,6 @@ services:
       timeout: 5s
       retries: 60
       start_period: 60s
-    restart: unless-stopped
 
 volumes:
   pgdata:

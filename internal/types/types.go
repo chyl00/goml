@@ -670,10 +670,16 @@ type UpdateProjectReq struct {
 
 // PlaygroundReq 在线试模型请求（不部署推理服务，直接路由到 provider）
 type PlaygroundReq struct {
-	Model       string   `json:"model"`                // 必填：模型名
-	Messages    []any    `json:"messages"`             // 必填：消息列表
-	Temperature *float64 `json:"temperature,optional"` // 可选：温度
-	MaxTokens   *int     `json:"maxTokens,optional"`   // 可选：最大 token
+	Model       string        `json:"model"`                // 必填：模型名
+	Messages    []ChatMessage `json:"messages"`             // 必填：消息列表
+	Temperature *float64      `json:"temperature,optional"` // 可选：温度
+	MaxTokens   *int          `json:"maxTokens,optional"`   // 可选：最大 token
+}
+
+// ChatMessage Playground 对话消息（role + content）
+type ChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
 }
 
 // PlaygroundResp Playground 响应（含延迟 + token 用量）
