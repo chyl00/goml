@@ -40,7 +40,14 @@ export async function request<T = unknown>(method: string, path: string, body?: 
 
   if (res.status === 401) {
     clearToken()
-    window.location.reload()
+    // 仅在认证页之外才整页跳转登录页：已在登录/注册等公开页时静默失败，
+    // 否则"任意请求 401 → reload → 再次 401"会形成无限刷新循环。
+    const p = window.location.pathname
+    const onAuthPage = ['/web/login', '/web/register', '/web/forgot-password', '/web/reset-password'].some((s) =>
+      p === s || p.startsWith(s + '?'))
+    if (!onAuthPage) {
+      window.location.href = '/web/login'
+    }
     throw new ApiError(401, '登录已过期，请重新登录')
   }
 
