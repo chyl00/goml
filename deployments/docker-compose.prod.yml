@@ -166,16 +166,27 @@ services:
     container_name: vllm-server
     restart: unless-stopped
     profiles: ["llm"]
-    gpus: all
+    # 60 未装 nvidia-container-toolkit（CDI 不可用），改用设备透传 + 驱动库挂载
+    devices:
+      - /dev/nvidia0
+      - /dev/nvidia1
+      - /dev/nvidia2
+      - /dev/nvidia3
+      - /dev/nvidiactl
+      - /dev/nvidia-uvm
+      - /dev/nvidia-uvm-tools
     ipc: host
     volumes:
       - /home/cyl/vLLM-Qwen/models:/models:ro # 60 服务器本地模型（只读挂载）
+      - /usr/lib/x86_64-linux-gnu/libcuda.so.1:/usr/lib/x86_64-linux-gnu/libcuda.so.1:ro # 宿主驱动库透传
+      - /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1:/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1:ro
+      - hf-cache:/root/.cache/huggingface
     environment:
       HF_ENDPOINT: https://hf-mirror.com
       VLLM_ATTENTION_BACKEND: XFORMERS
+      LD_LIBRARY_PATH: /usr/lib/x86_64-linux-gnu
     command:
-      - --model
-      - /models/Qwen2-7B-Instruct
+      - /models/Qwen2-7B-Instruct # 位置参数传模型（新版 vllm serve 要求）
       - --served-model-name
       - qwen-7b
       - --host
@@ -187,12 +198,9 @@ services:
       - --max-model-len
       - "4096"
       - --gpu-memory-utilization
-      - "0.95"
+      - "0.72" # 共享 GPU：wangtao 进程占 ~6.4GB，0.72×23.56≈16.9GB < 空闲 17.1GB
       - --enable-prefix-caching
-      - --enforce-eager
-      - --disable-frontend-multiprocessing
-    volumes:
-      - hf-cache:/root/.cache/huggingface
+      - --enforce-eager # 共享 GPU 规避 CUDA graphs 显存挤占
     ports:
       - "8001:8000"
     healthcheck:
