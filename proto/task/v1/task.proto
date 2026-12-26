@@ -1,0 +1,165 @@
+// task-service：算力任务域（任务 / 定时任务 / 模板 / 队列 / 集群 / 调度统计）。
+// 数据归属：task, cron_job, task_template, queue, cluster, task_sensor
+syntax = "proto3";
+
+package task.v1;
+
+option go_package = "base/gen/task/v1;taskv1";
+
+import "common/v1/common.proto";
+
+service TaskService {
+  // ---- 任务 ----
+  rpc SubmitTask(SubmitTaskRequest) returns (Task);
+  rpc GetTask(GetTaskRequest) returns (Task);
+  rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
+  rpc CancelTask(CancelTaskRequest) returns (Task);
+  rpc StreamTaskLogs(StreamTaskLogsRequest) returns (stream LogChunk);
+  rpc StreamTaskProgress(StreamTaskProgressRequest) returns (stream ProgressEvent);
+  rpc GetTaskStats(GetTaskStatsRequest) returns (TaskStats);
+
+  // ---- 定时任务 ----
+  rpc CreateCronJob(CreateCronJobRequest) returns (CronJob);
+  rpc GetCronJob(GetCronJobRequest) returns (CronJob);
+  rpc ListCronJobs(ListCronJobsRequest) returns (ListCronJobsResponse);
+  rpc DeleteCronJob(DeleteCronJobRequest) returns (common.v1.Empty);
+
+  // ---- 任务模板 ----
+  rpc CreateTemplate(CreateTemplateRequest) returns (TaskTemplate);
+  rpc GetTemplate(GetTemplateRequest) returns (TaskTemplate);
+  rpc ListTemplates(ListTemplatesRequest) returns (ListTemplatesResponse);
+  rpc DeleteTemplate(DeleteTemplateRequest) returns (common.v1.Empty);
+}
+
+message Task {
+  string id = 1;                  // 幂等键
+  string uid = 2;
+  string job_name = 3;
+  string queue_id = 4;
+  string phase = 5;               // Pending/Queued/Blocked/Running/Succeeded/Failed/Cancelled/TimedOut
+  int32 attempt = 6;
+  string message = 7;
+  int32 priority = 8;
+  repeated string depends_on = 9;
+  string image = 10;
+  repeated string command = 11;
+  int32 timeout_seconds = 12;
+  int32 backoff_limit = 13;
+  string concurrency_group = 14;
+  bool spot = 15;
+  string callback_url = 16;
+  map<string, string> labels = 17;
+  int32 gang_size = 18;
+  map<string, string> resources = 19;
+  bool cancel_requested = 20;
+  string submitter = 21;
+  string created_at = 22;         // RFC3339
+  string updated_at = 23;
+}
+
+message SubmitTaskRequest {
+  string id = 1;                  // 必填：幂等键（客户端生成）
+  string image = 2;               // 必填
+  repeated string command = 3;
+  int32 timeout_seconds = 4;      // 0 → 默认 600
+  int32 backoff_limit = 5;        // 0 → 默认 2
+  string concurrency_group = 6;
+  string queue_id = 7;
+  int32 priority = 8;
+  repeated string depends_on = 9;
+  string submitter = 10;
+  int32 array_size = 11;
+  bool spot = 12;
+  string callback_url = 13;
+  map<string, string> labels = 14;
+  int32 gang_size = 15;
+  map<string, string> resources = 16;
+}
+
+message GetTaskRequest { string id = 1; }
+message ListTasksRequest {
+  string phase = 1;
+  common.v1.PageRequest page = 2;
+  string labels = 3;              // "team=ml,env=prod"
+}
+message ListTasksResponse { repeated Task items = 1; }
+message CancelTaskRequest { string id = 1; }
+
+message StreamTaskLogsRequest { string id = 1; bool follow = 2; }
+message LogChunk {
+  string task_id = 1;
+  bytes data = 2;
+  bool eof = 3;
+}
+
+message StreamTaskProgressRequest { string id = 1; }
+message ProgressEvent {
+  string type = 1;                // progress/loss/epoch/eta/status/complete
+  map<string, string> data = 2;
+}
+
+message GetTaskStatsRequest {}
+message TaskStats {
+  map<string, int32> by_phase = 1;
+  map<string, int32> running_by_group = 2;
+}
+
+message CronJob {
+  string id = 1;
+  string name = 2;
+  string expression = 3;
+  TaskSpec task_spec = 4;
+  bool enabled = 5;
+  string last_run_at = 6;
+  string created_at = 7;
+  string updated_at = 8;
+}
+message TaskSpec {
+  string image = 1;
+  repeated string command = 2;
+  int32 timeout_seconds = 3;
+  int32 backoff_limit = 4;
+  string concurrency_group = 5;
+  string queue_id = 6;
+  int32 priority = 7;
+  bool spot = 8;
+  string callback_url = 9;
+  map<string, string> labels = 10;
+}
+message CreateCronJobRequest {
+  string id = 1;
+  string name = 2;
+  string expression = 3;
+  TaskSpec task_spec = 4;
+}
+message GetCronJobRequest { string id = 1; }
+message ListCronJobsRequest {}
+message ListCronJobsResponse { repeated CronJob items = 1; }
+message DeleteCronJobRequest { string id = 1; }
+
+message TaskTemplate {
+  string id = 1;
+  string name = 2;
+  string image = 3;
+  repeated string command = 4;
+  int32 timeout_seconds = 5;
+  int32 backoff_limit = 6;
+  string concurrency_group = 7;
+  string submitter = 8;
+  string created_at = 9;
+  string updated_at = 10;
+}
+message CreateTemplateRequest {
+  string id = 1;
+  string name = 2;
+  string image = 3;
+  repeated string command = 4;
+  int32 timeout_seconds = 5;
+  int32 backoff_limit = 6;
+  string concurrency_group = 7;
+  string submitter = 8;
+}
+message GetTemplateRequest { string id = 1; }
+message ListTemplatesRequest { common.v1.PageRequest page = 1; }
+message ListTemplatesResponse { repeated TaskTemplate items = 1; }
+message DeleteTemplateRequest { string id = 1; }

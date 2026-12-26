@@ -3,8 +3,6 @@ package handler
 import (
 	"net/http"
 
-	"github.com/zeromicro/go-zero/rest/httpx"
-
 	"base/internal/errcode"
 	"base/internal/logic"
 	"base/internal/svc"
@@ -15,7 +13,7 @@ import (
 func AIAssistHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.AIAssistReq
-		if err := httpx.Parse(r, &req); err != nil {
+		if err := decodeJSONBody(r, &req); err != nil {
 			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
 			return
 		}

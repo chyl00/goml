@@ -165,7 +165,8 @@ func fireSensor(ctx context.Context, st store.Store, r store.SensorRow) error {
 	t := &model.Task{
 		ID: taskID, Image: spec.Image, Command: spec.Command,
 		TimeoutSeconds: spec.TimeoutSeconds, BackoffLimit: spec.BackoffLimit,
-		ConcurrencyGroup: spec.ConcurrencyGroup, Spot: spec.Spot,
+		ConcurrencyGroup: spec.ConcurrencyGroup, QueueID: spec.QueueID, Priority: spec.Priority,
+		Spot: spec.Spot, CallbackURL: spec.CallbackURL,
 		Labels: spec.Labels, Phase: model.PhasePending, // 初始态：Pending
 	}
 	return st.Submit(ctx, t)
@@ -192,7 +193,8 @@ func fireCronJob(ctx context.Context, st store.Store, r store.CronJobRow) error 
 	t := &model.Task{
 		ID: taskID, Image: spec.Image, Command: spec.Command,
 		TimeoutSeconds: spec.TimeoutSeconds, BackoffLimit: spec.BackoffLimit,
-		ConcurrencyGroup: spec.ConcurrencyGroup, Spot: spec.Spot,
+		ConcurrencyGroup: spec.ConcurrencyGroup, QueueID: spec.QueueID, Priority: spec.Priority,
+		Spot: spec.Spot, CallbackURL: spec.CallbackURL,
 		Labels: spec.Labels, Phase: model.PhasePending,
 	}
 	return st.Submit(ctx, t)

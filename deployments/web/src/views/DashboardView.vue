@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { apiGet } from '@/api/endpoints'
 import { ApiError } from '@/api/client'
 
@@ -12,6 +12,18 @@ const phaseColor: Record<string, string> = {
   Pending: 'default', Queued: 'processing', Blocked: 'warning', Running: 'processing',
   Succeeded: 'success', Failed: 'error', Cancelled: 'default', TimedOut: 'error',
 }
+
+// 对齐后端 types.StatsResp：{ byPhase: Record<phase, count>, runningByGroup }
+const cards = computed(() => {
+  const byPhase: Record<string, number> = stats.value.byPhase ?? {}
+  const total = Object.values(byPhase).reduce((a, n) => a + n, 0)
+  return [
+    { title: '任务总数', value: total },
+    { title: '运行中', value: byPhase.Running ?? 0 },
+    { title: '排队中', value: byPhase.Queued ?? 0 },
+    { title: '训练作业', value: trainings.value.length },
+  ]
+})
 
 async function load() {
   loading.value = true
@@ -34,12 +46,7 @@ onMounted(load)
 <template>
   <div class="page">
     <a-row :gutter="16">
-      <a-col :xs="12" :sm="12" :md="6" v-for="card in [
-        { title: '任务总数', value: stats.totalTasks ?? tasks.length },
-        { title: '运行中', value: stats.runningTasks ?? 0 },
-        { title: '训练作业', value: stats.totalTrainingJobs ?? trainings.length },
-        { title: '推理服务', value: stats.inferenceServices ?? 0 },
-      ]" :key="card.title">
+      <a-col :xs="12" :sm="12" :md="6" v-for="card in cards" :key="card.title">
         <a-card>
           <a-statistic :title="card.title" :value="card.value" />
         </a-card>

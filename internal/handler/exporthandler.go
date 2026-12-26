@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/zeromicro/go-zero/rest/httpx"
+	"github.com/zeromicro/go-zero/rest/pathvar"
 
 	"base/internal/errcode"
 	"base/internal/logic"
@@ -16,7 +16,7 @@ import (
 func ExportCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.CreateExportJobReq
-		if err := httpx.Parse(r, &req); err != nil {
+		if err := decodeJSONBody(r, &req); err != nil {
 			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
 			return
 		}
@@ -30,10 +30,14 @@ func ExportCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	}
 }
 
-// ExportGetHandler GET /api/v1/exports?id=xxx —— 导出任务详情
+// ExportGetHandler GET /api/v1/exports/:id —— 导出任务详情
+// 兼容旧调用：优先取路径参数 :id，缺失时回退 query ?id=
 func ExportGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id := r.URL.Query().Get("id")
+		id := pathvar.Vars(r)["id"]
+		if id == "" {
+			id = r.URL.Query().Get("id")
+		}
 		if id == "" {
 			errcode.WriteError(w, errcode.ErrInvalidRequest, "id is required")
 			return

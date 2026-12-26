@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/zeromicro/go-zero/rest/httpx"
 	"github.com/zeromicro/go-zero/rest/pathvar"
 
 	"base/internal/auth"
@@ -19,7 +18,7 @@ func RepoCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		workspaceID := pathvar.Vars(r)["id"]
 		var req types.CreateRepositoryReq
-		if err := httpx.Parse(r, &req); err != nil {
+		if err := decodeJSONBody(r, &req); err != nil {
 			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
 			return
 		}
@@ -84,7 +83,7 @@ func RepoSaveFileHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		repoID := vars["id"]
 		filePath := vars["path"]
 		var req types.SaveRepoFileReq
-		if err := httpx.Parse(r, &req); err != nil {
+		if err := decodeJSONBody(r, &req); err != nil {
 			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
 			return
 		}
@@ -143,7 +142,7 @@ func CommitCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		repoID := pathvar.Vars(r)["id"]
 		var req types.CreateCommitReq
-		if err := httpx.Parse(r, &req); err != nil {
+		if err := decodeJSONBody(r, &req); err != nil {
 			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
 			return
 		}
@@ -197,7 +196,7 @@ func ExperimentRunCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		repoID := pathvar.Vars(r)["id"]
 		var req types.CreateExperimentRunReq
-		if err := httpx.Parse(r, &req); err != nil {
+		if err := decodeJSONBody(r, &req); err != nil {
 			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
 			return
 		}

@@ -4,13 +4,15 @@ import { useRoute, useRouter } from 'vue-router'
 import { apiGet, apiPost, apiPut } from '@/api/endpoints'
 import { useConfirm, withSubmit } from '@/composables/useCrud'
 import { ApiError } from '@/api/client'
+import { genId } from '@/utils/id'
 import { message } from 'ant-design-vue'
 
 const route = useRoute()
 const router = useRouter()
 const confirm = useConfirm()
 
-const repoId = computed(() => Number(route.query.repo) || 0)
+// 仓库 ID 为后端字符串幂等键（非数字），直接沿用 query 值
+const repoId = computed(() => String(route.query.repo ?? ''))
 const repoName = computed(() => (route.query.name as string) || '未命名仓库')
 
 // 文件树
@@ -27,7 +29,7 @@ const dirty = computed(() => content.value !== originalContent.value)
 // 提交
 const commits = ref<any[]>([])
 const commitModalOpen = ref(false)
-const commitForm = reactive({ message: '', author: 'dev' })
+const commitForm = reactive({ message: '' })
 const committing = ref(false)
 
 // 实验运行
@@ -80,7 +82,7 @@ async function loadCommits() {
 }
 
 function openCommitModal() {
-  Object.assign(commitForm, { message: '', author: 'dev' })
+  Object.assign(commitForm, { message: '' })
   commitModalOpen.value = true
 }
 
@@ -88,7 +90,11 @@ async function doCommit() {
   committing.value = true
   try {
     await withSubmit(committing, async () => {
-      await apiPost.commitRepo(repoId.value, { message: commitForm.message, author: commitForm.author, changes: [{ path: currentPath.value, content: content.value }] })
+      // 对齐后端 types.CreateCommitReq：message + files[{path, action}]（作者由 JWT 取）
+      await apiPost.commitRepo(repoId.value, {
+        message: commitForm.message,
+        files: [{ path: currentPath.value, action: 'modified' }],
+      })
       commitModalOpen.value = false
       originalContent.value = content.value
       message.success('提交成功')
@@ -103,7 +109,13 @@ async function doRun() {
   running.value = true
   try {
     await withSubmit(running, async () => {
-      await apiPost.experimentRun(repoId.value, { name: runForm.name, command: runForm.command.split(/\s+/), image: runForm.image })
+      // 对齐后端 types.CreateExperimentRunReq：id(幂等键) + type(training|inference) + params/envConfig
+      await apiPost.experimentRun(repoId.value, {
+        id: genId('run'),
+        type: 'training',
+        params: { name: runForm.name, command: runForm.command.split(/\s+/).filter(Boolean) },
+        envConfig: { image: runForm.image },
+      })
       runModalOpen.value = false
       message.success('实验已提交')
     })
@@ -188,7 +200,6 @@ onMounted(() => {
     <a-modal v-model:open="commitModalOpen" title="提交变更" :confirm-loading="committing" @ok="doCommit" width="480px">
       <a-form layout="vertical">
         <a-form-item label="提交信息" required><a-input v-model:value="commitForm.message" placeholder="简短描述本次变更" /></a-form-item>
-        <a-form-item label="作者"><a-input v-model:value="commitForm.author" /></a-form-item>
       </a-form>
     </a-modal>
 

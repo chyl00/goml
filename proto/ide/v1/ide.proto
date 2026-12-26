@@ -1,0 +1,155 @@
+// ide-service：在线 IDE 域（工作空间 / 仓库 / 文件 / 版本控制 / 实验运行 / AI 辅助）。
+// 数据归属：workspace, repository, repo_file, repo_commit, experiment_run
+syntax = "proto3";
+
+package ide.v1;
+
+option go_package = "base/gen/ide/v1;idev1";
+
+import "common/v1/common.proto";
+
+service IdeService {
+  // ---- 工作空间 ----
+  rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace);
+  rpc GetWorkspace(GetWorkspaceRequest) returns (Workspace);
+  rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
+  rpc DeleteWorkspace(DeleteWorkspaceRequest) returns (common.v1.Empty);
+
+  // ---- 仓库 ----
+  rpc CreateRepo(CreateRepoRequest) returns (Repo);
+  rpc GetRepo(GetRepoRequest) returns (Repo);
+  rpc ListRepos(ListReposRequest) returns (ListReposResponse);
+  rpc DeleteRepo(DeleteRepoRequest) returns (common.v1.Empty);
+
+  // ---- 文件 ----
+  rpc SaveFile(SaveFileRequest) returns (common.v1.Empty);
+  rpc GetFile(GetFileRequest) returns (RepoFile);
+  rpc ListFiles(ListFilesRequest) returns (ListFilesResponse);
+  rpc DeleteFile(DeleteFileRequest) returns (common.v1.Empty);
+
+  // ---- 版本控制 ----
+  rpc CreateCommit(CreateCommitRequest) returns (Commit);
+  rpc ListCommits(ListCommitsRequest) returns (ListCommitsResponse);
+
+  // ---- 实验运行 ----
+  rpc CreateExperimentRun(CreateExperimentRunRequest) returns (ExperimentRun);
+  rpc ListExperimentRuns(ListExperimentRunsRequest) returns (ListExperimentRunsResponse);
+
+  // ---- AI 辅助 ----
+  rpc Assist(AssistRequest) returns (AssistResponse);
+}
+
+message Workspace {
+  string id = 1;
+  string user_id = 2;
+  string name = 3;
+  string description = 4;
+  string config_json = 5;
+  string created_at = 6;
+  string updated_at = 7;
+}
+message CreateWorkspaceRequest {
+  string id = 1;                  // 必填：幂等键
+  string name = 2;                // 必填
+  string description = 3;
+  string config_json = 4;
+}
+message GetWorkspaceRequest { string id = 1; }
+message ListWorkspacesRequest { common.v1.PageRequest page = 1; }
+message ListWorkspacesResponse { repeated Workspace items = 1; }
+message DeleteWorkspaceRequest { string id = 1; }
+
+message Repo {
+  string id = 1;
+  string workspace_id = 2;
+  string name = 3;
+  string description = 4;
+  string language = 5;
+  string config_json = 6;
+  string created_at = 7;
+  string updated_at = 8;
+}
+message CreateRepoRequest {
+  string workspace_id = 1;
+  string id = 2;                  // 必填：幂等键
+  string name = 3;                // 必填
+  string description = 4;
+  string language = 5;
+  string config_json = 6;
+}
+message GetRepoRequest { string id = 1; }
+message ListReposRequest { string workspace_id = 1; common.v1.PageRequest page = 2; }
+message ListReposResponse { repeated Repo items = 1; }
+message DeleteRepoRequest { string id = 1; }
+
+message RepoFile {
+  int64 id = 1;
+  string repo_id = 2;
+  string path = 3;
+  string content = 4;
+  bool is_dir = 5;
+  string created_at = 6;
+  string updated_at = 7;
+}
+message SaveFileRequest { string repo_id = 1; string path = 2; string content = 3; }
+message GetFileRequest { string repo_id = 1; string path = 2; }
+message ListFilesRequest { string repo_id = 1; }
+message ListFilesResponse { repeated RepoFile items = 1; }
+message DeleteFileRequest { string repo_id = 1; string path = 2; }
+
+message Commit {
+  int64 id = 1;
+  string repo_id = 2;
+  string hash = 3;
+  string parent_hash = 4;
+  string message = 5;
+  string author = 6;
+  string files_json = 7;
+  string created_at = 8;
+}
+message CommitFile { string path = 1; string action = 2; }
+message CreateCommitRequest {
+  string repo_id = 1;
+  string message = 2;             // 必填
+  repeated CommitFile files = 3;  // 必填
+}
+message ListCommitsRequest { string repo_id = 1; common.v1.PageRequest page = 2; }
+message ListCommitsResponse { repeated Commit items = 1; }
+
+message ExperimentRun {
+  string id = 1;
+  string repo_id = 2;
+  string commit_hash = 3;
+  string type = 4;                // training | inference
+  string model_weight = 5;
+  string params_json = 6;
+  string env_config_json = 7;
+  string training_job_id = 8;
+  string status = 9;
+  string result_json = 10;
+  string created_at = 11;
+  string updated_at = 12;
+}
+message CreateExperimentRunRequest {
+  string repo_id = 1;
+  string id = 2;                  // 必填：幂等键
+  string type = 3;                // 必填：training | inference
+  string commit_hash = 4;
+  string model_weight = 5;
+  string params_json = 6;
+  string env_config_json = 7;
+}
+message ListExperimentRunsRequest { string repo_id = 1; common.v1.PageRequest page = 2; }
+message ListExperimentRunsResponse { repeated ExperimentRun items = 1; }
+
+message AssistRequest {
+  string action = 1;              // complete | fix | generate | explain
+  string code = 2;
+  string language = 3;
+  string context = 4;
+  string prompt = 5;
+}
+message AssistResponse {
+  string suggestion = 1;
+  string explanation = 2;
+}

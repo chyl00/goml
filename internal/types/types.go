@@ -117,8 +117,10 @@ type TaskSpec struct {
 	TimeoutSeconds   int32             `json:"timeoutSeconds,optional"`   // 可选：默认 600
 	BackoffLimit     int32             `json:"backoffLimit,optional"`     // 可选：默认 2
 	ConcurrencyGroup string            `json:"concurrencyGroup,optional"` // 可选：并发分组
+	QueueID          string            `json:"queueId,optional"`          // 可选：绑定队列
 	Priority         int               `json:"priority,optional"`         // 可选：优先级
 	Spot             bool              `json:"spot,optional"`             // 可选：Spot 实例
+	CallbackURL      string            `json:"callbackUrl,optional"`      // 可选：终态 Webhook 回调 URL
 	Labels           map[string]string `json:"labels,optional"`           // 可选：标签
 }
 
@@ -545,6 +547,7 @@ type InferenceRequestLogResp struct {
 	PromptTokens     int       `json:"promptTokens"`
 	CompletionTokens int       `json:"completionTokens"`
 	CachedTokens     int       `json:"cachedTokens,omitempty"`
+	PromptLength     int       `json:"promptLength,omitempty"`
 	TTFTMs           float64   `json:"ttftMs"`
 	TPOTMs           float64   `json:"tpotMs"`
 	LatencyMs        float64   `json:"latencyMs"`

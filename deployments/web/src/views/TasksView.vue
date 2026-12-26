@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { apiGet, apiPost } from '@/api/endpoints'
+import { TOKEN_KEY } from '@/api/client'
 import { useList, useConfirm, withSubmit } from '@/composables/useCrud'
+import { genId } from '@/utils/id'
 
 const { loading, data, reload } = useList(apiGet.tasks)
 const confirm = useConfirm()
 
 const modalOpen = ref(false)
 const submitting = ref(false)
-const form = reactive({ id: '', image: 'mini-ml-trainer:latest', command: 'echo hello', submitter: 'dev', timeout: 3600, group: 'default' })
+// 对齐后端 types.SubmitReq：id(必填幂等键) / image / command[] / submitter / timeoutSeconds / concurrencyGroup
+const form = reactive({ id: '', image: 'mini-ml-trainer:latest', command: 'echo hello', submitter: 'dev', timeoutSeconds: 3600, concurrencyGroup: 'default' })
 const logs = ref<string>('')
 const logsOpen = ref(false)
 const logsLoading = ref(false)
@@ -21,13 +24,17 @@ const phaseColor: Record<string, string> = {
 onMounted(reload)
 
 function openModal() {
-  Object.assign(form, { id: '', image: 'mini-ml-trainer:latest', command: 'echo hello', submitter: 'dev', timeout: 3600, group: 'default' })
+  Object.assign(form, { id: '', image: 'mini-ml-trainer:latest', command: 'echo hello', submitter: 'dev', timeoutSeconds: 3600, concurrencyGroup: 'default' })
   modalOpen.value = true
 }
 
 async function submit() {
   await withSubmit(submitting, async () => {
-    const created = await apiPost.createTask({ ...form, command: form.command.split(/\s+/) })
+    const created = await apiPost.createTask({
+      ...form,
+      id: form.id || genId('task'),
+      command: form.command.split(/\s+/).filter(Boolean),
+    })
     modalOpen.value = false
     reload()
     if (created?.id) viewLogs(created.id)
@@ -47,7 +54,7 @@ async function viewLogs(id: string) {
   logs.value = ''
   try {
     const res = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}/logs`, {
-      headers: { Authorization: `Bearer ${localStorage.getItem('mcp_token') ?? ''}` },
+      headers: { Authorization: `Bearer ${localStorage.getItem(TOKEN_KEY) ?? ''}` },
     })
     const reader = res.body?.getReader()
     const decoder = new TextDecoder()
@@ -93,12 +100,12 @@ async function viewLogs(id: string) {
         <a-form-item label="镜像" required><a-input v-model:value="form.image" /></a-form-item>
         <a-form-item label="启动命令" required><a-input v-model:value="form.command" /></a-form-item>
         <a-form-item label="提交人"><a-input v-model:value="form.submitter" /></a-form-item>
-        <a-form-item label="超时（秒）"><a-input-number v-model:value="form.timeout" :min="1" style="width: 100%" /></a-form-item>
-        <a-form-item label="分组"><a-input v-model:value="form.group" /></a-form-item>
+        <a-form-item label="超时（秒）"><a-input-number v-model:value="form.timeoutSeconds" :min="1" style="width: 100%" /></a-form-item>
+        <a-form-item label="并发分组"><a-input v-model:value="form.concurrencyGroup" /></a-form-item>
       </a-form>
     </a-modal>
 
-    <a-modal v-model:open="logsOpen" title="任务日志（SSE 实时流）" :footer="null" width="720px">
+    <a-modal v-model:open="logsOpen" title="任务日志（实时流）" :footer="null" width="720px">
       <pre v-if="logsLoading" class="skeleton-row" style="height: 200px" />
       <pre v-else class="code-block" style="max-height: 480px">{{ logs || '(暂无日志)' }}</pre>
     </a-modal>

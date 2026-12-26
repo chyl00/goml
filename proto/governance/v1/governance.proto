@@ -1,0 +1,124 @@
+// governance-service：治理域（多租户项目 / 审计日志 / 仪表盘 / 收藏 / Webhook 模板）。
+// 数据归属：project, audit_log, dashboard, favorite, webhook_template
+syntax = "proto3";
+
+package governance.v1;
+
+option go_package = "base/gen/governance/v1;governancev1";
+
+import "common/v1/common.proto";
+
+service GovernanceService {
+  // ---- 多租户项目 ----
+  rpc CreateProject(CreateProjectRequest) returns (Project);
+  rpc GetProject(GetProjectRequest) returns (Project);
+  rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
+  rpc UpdateProject(UpdateProjectRequest) returns (Project);
+  rpc DeleteProject(DeleteProjectRequest) returns (common.v1.Empty);
+
+  // ---- 审计日志 ----
+  rpc ListAuditLogs(ListAuditLogsRequest) returns (ListAuditLogsResponse);
+
+  // ---- 仪表盘 ----
+  rpc CreateDashboard(CreateDashboardRequest) returns (Dashboard);
+  rpc ListDashboards(ListDashboardsRequest) returns (ListDashboardsResponse);
+
+  // ---- 收藏 ----
+  rpc CreateFavorite(CreateFavoriteRequest) returns (Favorite);
+  rpc ListFavorites(ListFavoritesRequest) returns (ListFavoritesResponse);
+
+  // ---- Webhook 模板 ----
+  rpc CreateWebhookTemplate(CreateWebhookTemplateRequest) returns (WebhookTemplate);
+  rpc ListWebhookTemplates(ListWebhookTemplatesRequest) returns (ListWebhookTemplatesResponse);
+}
+
+message Project {
+  string id = 1;
+  string name = 2;
+  string namespace = 3;
+  string owner = 4;
+  int64 token_budget_daily = 5;
+  int32 tpm_limit = 6;
+  int64 cpu_request = 7;
+  int64 gpu_request = 8;
+  bool enabled = 9;
+  string created_at = 10;
+  string updated_at = 11;
+}
+message CreateProjectRequest {
+  string id = 1;                  // 必填：幂等键
+  string name = 2;                // 必填（K8s namespace 名）
+  string namespace = 3;
+  string owner = 4;
+  int64 token_budget_daily = 5;
+  int32 tpm_limit = 6;
+  int64 cpu_request = 7;
+  int64 gpu_request = 8;
+  bool enabled = 9;
+}
+message GetProjectRequest { string id = 1; }
+message ListProjectsRequest { common.v1.PageRequest page = 1; }
+message ListProjectsResponse { repeated Project items = 1; }
+message UpdateProjectRequest {
+  string id = 1;
+  string name = 2;
+  string namespace = 3;
+  string owner = 4;
+  int64 token_budget_daily = 5;
+  int32 tpm_limit = 6;
+  int64 cpu_request = 7;
+  int64 gpu_request = 8;
+  bool enabled = 9;
+}
+message DeleteProjectRequest { string id = 1; }
+
+message AuditLog {
+  int64 id = 1;
+  string actor = 2;
+  string action = 3;
+  string resource_type = 4;
+  string resource_id = 5;
+  string detail_json = 6;
+  string ip_address = 7;
+  string created_at = 8;
+}
+message ListAuditLogsRequest { common.v1.PageRequest page = 1; }
+message ListAuditLogsResponse { repeated AuditLog items = 1; }
+
+message Dashboard {
+  string id = 1;
+  string name = 2;
+  string config_json = 3;
+  string user_id = 4;
+  string created_at = 5;
+}
+message CreateDashboardRequest { string id = 1; string name = 2; string config_json = 3; }
+message ListDashboardsRequest { common.v1.PageRequest page = 1; }
+message ListDashboardsResponse { repeated Dashboard items = 1; }
+
+message Favorite {
+  string id = 1;
+  string user_id = 2;
+  string type = 3;
+  string spec_json = 4;
+  string created_at = 5;
+}
+message CreateFavoriteRequest { string id = 1; string type = 2; string spec_json = 3; }
+message ListFavoritesRequest { common.v1.PageRequest page = 1; }
+message ListFavoritesResponse { repeated Favorite items = 1; }
+
+message WebhookTemplate {
+  string id = 1;
+  string name = 2;
+  string event_type = 3;
+  string url_template = 4;
+  string created_at = 5;
+}
+message CreateWebhookTemplateRequest {
+  string id = 1;
+  string name = 2;
+  string event_type = 3;
+  string url_template = 4;
+}
+message ListWebhookTemplatesRequest { common.v1.PageRequest page = 1; }
+message ListWebhookTemplatesResponse { repeated WebhookTemplate items = 1; }

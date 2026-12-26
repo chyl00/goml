@@ -230,7 +230,7 @@ func ModelDeployHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		resp, status, err := l.DeployModelVersion(vars["name"], vars["version"], &req, actorFromRequest(r))
 		if err != nil {
 			if errors.Is(err, logic.ErrMLflowUnavailable) {
-				errcode.WriteError(w, errcode.ErrInternal, "mlflow unavailable")
+				errcode.WriteError(w, errcode.ErrServiceUnavailable, "mlflow unavailable")
 				return
 			}
 			if errors.Is(err, logic.ErrInvalidArgument) {

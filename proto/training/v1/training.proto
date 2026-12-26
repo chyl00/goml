@@ -1,0 +1,205 @@
+// training-service：训练与实验域（训练作业 / 流水线 / MLflow / 模型版本 / 实验数据 / 导出）。
+// 数据归属：training_job, training_pipeline, training_pipeline_step, model_version, experiment_data, export_job
+syntax = "proto3";
+
+package training.v1;
+
+option go_package = "base/gen/training/v1;trainingv1";
+
+import "common/v1/common.proto";
+
+service TrainingService {
+  // ---- 训练作业 ----
+  rpc SubmitTraining(SubmitTrainingRequest) returns (TrainingJob);
+  rpc GetTraining(GetTrainingRequest) returns (TrainingJob);
+  rpc ListTrainings(ListTrainingsRequest) returns (ListTrainingsResponse);
+  rpc CancelTraining(CancelTrainingRequest) returns (TrainingJob);
+  rpc RetryTraining(RetryTrainingRequest) returns (TrainingJob);
+  rpc CloneTraining(CloneTrainingRequest) returns (TrainingJob);
+  rpc StreamTrainingLogs(StreamTrainingLogsRequest) returns (stream LogChunk);
+
+  // ---- 流水线 ----
+  rpc SubmitPipeline(SubmitPipelineRequest) returns (Pipeline);
+  rpc GetPipeline(GetPipelineRequest) returns (Pipeline);
+  rpc ListPipelines(ListPipelinesRequest) returns (ListPipelinesResponse);
+  rpc RetryPipeline(RetryPipelineRequest) returns (Pipeline);
+
+  // ---- 模型版本（M1）----
+  rpc CreateModelVersion(CreateModelVersionRequest) returns (ModelVersion);
+  rpc GetModelVersion(GetModelVersionRequest) returns (ModelVersion);
+  rpc ListModelVersions(ListModelVersionsRequest) returns (ListModelVersionsResponse);
+  rpc CompareAblationGroup(CompareAblationGroupRequest) returns (AblationCompareResponse);
+
+  // ---- 实验数据（M2）----
+  rpc CreateExperimentData(CreateExperimentDataRequest) returns (ExperimentData);
+  rpc GetExperimentData(GetExperimentDataRequest) returns (ExperimentData);
+  rpc ListExperimentData(ListExperimentDataRequest) returns (ListExperimentDataResponse);
+  rpc FindExperimentDataByModel(FindExperimentDataByModelRequest) returns (ListExperimentDataResponse);
+
+  // ---- 导出（M3）----
+  rpc CreateExport(CreateExportRequest) returns (ExportJob);
+  rpc GetExport(GetExportRequest) returns (ExportJob);
+  rpc ListExports(ListExportsRequest) returns (ListExportsResponse);
+}
+
+message TrainingJob {
+  string id = 1;
+  string name = 2;
+  string image = 3;
+  repeated string command = 4;
+  string config = 5;
+  int32 workers = 6;
+  int32 gpu_per_worker = 7;
+  map<string, string> resources = 8;
+  int32 timeout_seconds = 9;
+  int32 backoff_limit = 10;
+  bool resume = 11;
+  bool spot = 12;
+  string checkpoint_s3_uri = 13;
+  string experiment_name = 14;
+  string mlflow_experiment_id = 15;
+  string mlflow_run_id = 16;
+  string model_name = 17;
+  string model_version = 18;
+  string phase = 19;
+  int32 attempt = 20;
+  string message = 21;
+  string job_name = 22;
+  bool cancel_requested = 23;
+  string submitter = 24;
+  string created_at = 25;
+  string updated_at = 26;
+}
+
+message SubmitTrainingRequest {
+  string id = 1;                  // 必填：幂等键
+  string name = 2;
+  string image = 3;
+  repeated string command = 4;
+  string config = 5;              // YAML 文本
+  int32 workers = 6;
+  int32 gpu_per_worker = 7;
+  map<string, string> resources = 8;
+  int32 timeout_seconds = 9;
+  int32 backoff_limit = 10;
+  bool resume = 11;
+  bool spot = 12;
+  string checkpoint_s3_uri = 13;
+  string experiment_name = 14;
+  string model_name = 15;
+  string submitter = 16;
+}
+message GetTrainingRequest { string id = 1; }
+message ListTrainingsRequest { string phase = 1; common.v1.PageRequest page = 2; }
+message ListTrainingsResponse { repeated TrainingJob items = 1; }
+message CancelTrainingRequest { string id = 1; }
+message RetryTrainingRequest { string id = 1; }
+message CloneTrainingRequest { string from = 1; string id = 2; string name = 3; }
+message StreamTrainingLogsRequest { string id = 1; bool follow = 2; }
+message LogChunk { string training_id = 1; bytes data = 2; bool eof = 3; }
+
+message Pipeline {
+  string id = 1;
+  string model_name = 2;
+  string phase = 3;
+  string failed_stage = 4;
+  string created_at = 5;
+  string updated_at = 6;
+}
+message SubmitPipelineRequest {
+  string id = 1;                  // 必填：幂等键
+  string model_name = 2;          // 必填
+  string dataset = 3;
+  string image = 4;
+  map<string, string> hyperparams = 5;
+}
+message GetPipelineRequest { string id = 1; }
+message ListPipelinesRequest { common.v1.PageRequest page = 1; }
+message ListPipelinesResponse { repeated Pipeline items = 1; }
+message RetryPipelineRequest { string id = 1; }
+
+message ModelVersion {
+  string id = 1;
+  string model_name = 2;
+  string version = 3;
+  string training_job_id = 4;
+  string weight_path = 5;
+  string metrics_json = 6;        // JSON 文本（对应 REST 的 metrics 任意结构）
+  string hyperparams_json = 7;
+  string ablation_group = 8;
+  string ablation_vars_json = 9;
+  string experimenter = 10;
+  string description = 11;
+  string created_at = 12;
+}
+message CreateModelVersionRequest {
+  string id = 1;                  // 必填：幂等键
+  string model_name = 2;          // 必填
+  string version = 3;             // 必填
+  string training_job_id = 4;
+  string weight_path = 5;
+  string metrics_json = 6;
+  string hyperparams_json = 7;
+  string ablation_group = 8;
+  string ablation_vars_json = 9;
+  string experimenter = 10;
+  string description = 11;
+}
+message GetModelVersionRequest { string id = 1; }
+message ListModelVersionsRequest { string model_name = 1; common.v1.PageRequest page = 2; }
+message ListModelVersionsResponse { repeated ModelVersion items = 1; }
+message CompareAblationGroupRequest { string group = 1; int32 limit = 2; }
+message AblationCompareResponse { string group = 1; repeated ModelVersion versions = 2; }
+
+message ExperimentData {
+  string id = 1;
+  string data_version = 2;
+  string source_dataset = 3;
+  string model_version_id = 4;
+  string weight_path = 5;
+  string hyperparams_json = 6;
+  string training_env_json = 7;
+  string experimenter = 8;
+  string metrics_json = 9;
+  string description = 10;
+  string created_at = 11;
+}
+message CreateExperimentDataRequest {
+  string id = 1;                  // 必填：幂等键
+  string data_version = 2;        // 必填
+  string source_dataset = 3;
+  string model_version_id = 4;
+  string weight_path = 5;
+  string hyperparams_json = 6;
+  string training_env_json = 7;
+  string experimenter = 8;
+  string metrics_json = 9;
+  string description = 10;
+}
+message GetExperimentDataRequest { string id = 1; }
+message ListExperimentDataRequest { string experimenter = 1; string model_version_id = 2; common.v1.PageRequest page = 3; }
+message ListExperimentDataResponse { repeated ExperimentData items = 1; }
+message FindExperimentDataByModelRequest { string model_version_id = 1; int32 limit = 2; }
+
+message ExportJob {
+  string id = 1;
+  string type = 2;                // model_version | experiment_data | batch
+  repeated string target_ids = 3;
+  string format = 4;
+  string dest_path = 5;
+  string status = 6;
+  string result_path = 7;
+  string error = 8;
+  string created_at = 9;
+  string updated_at = 10;
+}
+message CreateExportRequest {
+  string id = 1;                  // 必填：幂等键
+  string type = 2;                // 必填
+  repeated string target_ids = 3; // 必填
+  string format = 4;
+  string dest_path = 5;
+}
+message GetExportRequest { string id = 1; }
+message ListExportsRequest { common.v1.PageRequest page = 1; }
+message ListExportsResponse { repeated ExportJob items = 1; }

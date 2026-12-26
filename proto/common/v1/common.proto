@@ -1,0 +1,32 @@
+// 公共类型：分页、错误详情、空响应。
+// 约定：所有服务共享本文件，字段命名采用 proto 官方 snake_case，
+// 经 gRPC-JSON transcoding 自动映射为 REST 契约的 lowerCamelCase（如 timeout_seconds ↔ timeoutSeconds）。
+syntax = "proto3";
+
+package common.v1;
+
+option go_package = "base/gen/common/v1;commonv1";
+
+// 空响应（DELETE / 无返回体场景）
+message Empty {}
+
+// 分页请求：与现有 util.NormalizeListLimit 语义对齐（默认 50，上限 200）
+message PageRequest {
+  int32 limit = 1;  // <=0 或 >200 时由服务端回落默认值 50
+  int32 offset = 2; // <0 时回落 0
+}
+
+// 分页响应元数据
+message PageResponse {
+  int32 total = 1;
+  int32 limit = 2;
+  int32 offset = 3;
+}
+
+// 统一错误详情：随 gRPC status details 返回，映射到现有 errcode 包
+message ErrorDetail {
+  int32 code = 1;       // 业务错误码（errcode.ErrCode）
+  string message = 2;   // 人类可读信息
+  string trace_id = 3;  // 链路追踪 ID（OpenTelemetry trace_id）
+  string reason = 4;    // 机器可读原因（如 IDEMPOTENT_CONFLICT）
+}

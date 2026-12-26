@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased] — API 契约对齐 + 微服务拆分与 gRPC 规范
+
+### API 双向对齐（修复前后端字段错配与后端契约缺陷）
+- 前端 14 类视图契约修复：任务（`timeoutSeconds`/`concurrencyGroup`）、训练（`config`/`workers`/`gpuPerWorker`）、推理（`modelName`/`phase`/按 `id` 发布回滚）、工作空间/仓库（`config`）、模型版本（`hyperparams`/`ablationVars`/`trainingJobId`）、实验数据（`dataVersion`/`trainingEnv`）、导出（`targetIds`/`destPath`/枚举）、API Key（`scopes[]`/`apiKey`/`project`）、项目（`namespace`/配额）、IDE（字符串 repoId/`files[]`/`id+type+params+envConfig`）、Playground（`content`）、网关（`stats.models`/用量字段）、仪表盘（`byPhase`）、快速上手（`message`/`exampleSpec`）
+- 幂等键：前端新增 `utils/id.ts` 自动生成 `id`；`utils/json.ts` 安全解析 JSON 表单字段
+- 后端契约修复：新增 `handler/jsonbody.go` 标准库 JSON 解析（修复 go-zero `httpx.Parse` 无法解析 `any` 字段/强制必填导致的 422）；注册 `GET /model-versions/:id`、`/experiment-data/:id`、`/exports/:id`；分页统一 `util.NormalizeListLimit`；`ModelDeployHandler` 503 映射统一；`TaskSpec` 补 `queueId`/`callbackUrl` 并在 scheduler 透传；`InferenceRequestLogResp` 补 `promptLength`
+- 交付文档：`docs/api-alignment-report.md`
+
+### 微服务拆分与 gRPC 规范
+- 拆分方案：bff-gateway + task / training / inference / ide / governance 五个领域服务，明确职责边界、数据归属与依赖关系 → `docs/microservice-split.md`
+- 接口定义：`proto/{common,task,training,inference,ide,governance}/v1/*.proto`
+- 通信规范：服务发现（K8s Headless/Consul）、负载均衡（round_robin）、超时/重试/熔断/限流、mTLS、错误码映射、可观测性 → `docs/grpc-communication-spec.md`
+
 ## [Unreleased] — Web UI 技术栈重构（Vue 3 + Vite 6，0.8.0 → 0.9.0）
 
 ### 技术栈升级（vanilla JS → Vue 3 工程化体系）

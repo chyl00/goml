@@ -15,6 +15,7 @@ import (
 	"base/internal/store"   // 状态机仓储接口
 	"base/internal/svc"     // 依赖容器
 	"base/internal/types"   // HTTP 契约
+	"base/internal/util"    // 分页归一化
 	"base/internal/webhook" // 终态回调（第一梯队-3）
 )
 
@@ -171,9 +172,7 @@ func (l *TaskLogic) GetTask(id string) (*types.TaskResp, error) {
 // ListTasks 分页列表：收敛 limit/offset 边界（1~100，默认 20），支持标签过滤。
 func (l *TaskLogic) ListTasks(phase string, limit, offsetStr, labels string) ([]*types.TaskResp, error) {
 	limitN, _ := strconv.Atoi(limit)
-	if limitN <= 0 || limitN > 100 {
-		limitN = 20
-	}
+	limitN = util.NormalizeListLimit(limitN)
 	offsetN, _ := strconv.Atoi(offsetStr)
 	if offsetN < 0 {
 		offsetN = 0

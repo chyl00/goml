@@ -11,6 +11,7 @@ import (
 	"base/internal/store"
 	"base/internal/svc"
 	"base/internal/types"
+	"base/internal/util"
 )
 
 // PipelineLogic 封装训练流水线 API 业务方法
@@ -115,9 +116,7 @@ func (l *PipelineLogic) GetPipeline(id string) (*types.PipelineResp, error) {
 // ListPipelines 分页列表（不含步骤时间线）
 func (l *PipelineLogic) ListPipelines(limitStr, offsetStr string) ([]*types.PipelineResp, error) {
 	limit, _ := strconv.Atoi(limitStr)
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
+	limit = util.NormalizeListLimit(limit)
 	offset, _ := strconv.Atoi(offsetStr)
 	if offset < 0 {
 		offset = 0

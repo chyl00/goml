@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/zeromicro/go-zero/rest/httpx"
+	"github.com/zeromicro/go-zero/rest/pathvar"
 
 	"base/internal/errcode"
 	"base/internal/logic"
@@ -16,7 +16,7 @@ import (
 func ExperimentDataCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.CreateExperimentDataReq
-		if err := httpx.Parse(r, &req); err != nil {
+		if err := decodeJSONBody(r, &req); err != nil {
 			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
 			return
 		}
@@ -30,10 +30,14 @@ func ExperimentDataCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	}
 }
 
-// ExperimentDataGetHandler GET /api/v1/experiment-data?id=xxx —— 实验数据详情
+// ExperimentDataGetHandler GET /api/v1/experiment-data/:id —— 实验数据详情
+// 兼容旧调用：优先取路径参数 :id，缺失时回退 query ?id=
 func ExperimentDataGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id := r.URL.Query().Get("id")
+		id := pathvar.Vars(r)["id"]
+		if id == "" {
+			id = r.URL.Query().Get("id")
+		}
 		if id == "" {
 			errcode.WriteError(w, errcode.ErrInvalidRequest, "id is required")
 			return

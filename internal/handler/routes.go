@@ -129,13 +129,16 @@ var RoleTable = auth.RoleTable{
 	"POST /api/v1/model-versions":        {"submit"},
 	"GET /api/v1/model-versions":         {"viewer"},
 	"GET /api/v1/model-versions/compare": {"viewer"},
+	"GET /api/v1/model-versions/:id":     {"viewer"},
 	// ---- M2：实验数据全链路关联 ----
 	"POST /api/v1/experiment-data":         {"submit"},
 	"GET /api/v1/experiment-data":          {"viewer"},
 	"GET /api/v1/experiment-data/by-model": {"viewer"},
+	"GET /api/v1/experiment-data/:id":      {"viewer"},
 	// ---- M3：导出工具集 ----
-	"POST /api/v1/exports": {"submit"},
-	"GET /api/v1/exports":  {"viewer"},
+	"POST /api/v1/exports":    {"submit"},
+	"GET /api/v1/exports":     {"viewer"},
+	"GET /api/v1/exports/:id": {"viewer"},
 	// ---- IDE：工作空间 ----
 	"POST /api/v1/workspaces":       {"submit"},
 	"GET /api/v1/workspaces":        {"viewer"},
@@ -343,13 +346,16 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/model-versions", Handler: ModelVersionCreateHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/model-versions", Handler: ModelVersionListHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/model-versions/compare", Handler: ModelVersionCompareHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/model-versions/:id", Handler: ModelVersionGetHandler(svcCtx)},
 		// ---- M2：实验数据全链路关联 ----
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/experiment-data", Handler: ExperimentDataCreateHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/experiment-data", Handler: ExperimentDataListHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/experiment-data/by-model", Handler: ExperimentDataFindByModelHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/experiment-data/:id", Handler: ExperimentDataGetHandler(svcCtx)},
 		// ---- M3：导出工具集 ----
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/exports", Handler: ExportCreateHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/exports", Handler: ExportListHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/exports/:id", Handler: ExportGetHandler(svcCtx)},
 		// ---- IDE：工作空间 ----
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/workspaces", Handler: WorkspaceCreateHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/workspaces", Handler: WorkspaceListHandler(svcCtx)},

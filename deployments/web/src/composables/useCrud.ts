@@ -49,7 +49,7 @@ export async function withSubmit(loading: { value: boolean }, fn: () => Promise<
   try {
     await fn()
   } catch (e) {
-    const msg = e instanceof ApiError ? e.message : '提交失败'
+    const msg = e instanceof ApiError ? e.message : e instanceof Error ? e.message : '提交失败'
     message.error(msg)
   } finally {
     loading.value = false

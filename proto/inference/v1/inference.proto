@@ -1,0 +1,230 @@
+// inference-service：推理与网关域（推理服务管理 / OpenAI 兼容网关 / 用量 / API Key / 评测 / Playground）。
+// 数据归属：inference_service, inference_api_key, inference_usage, inference_request_log, inference_evaluation
+syntax = "proto3";
+
+package inference.v1;
+
+option go_package = "base/gen/inference/v1;inferencev1";
+
+import "common/v1/common.proto";
+
+// 推理服务生命周期管理
+service InferenceService {
+  rpc SubmitInferenceService(SubmitInferenceServiceRequest) returns (InferenceServiceInfo);
+  rpc GetInferenceService(GetInferenceServiceRequest) returns (InferenceServiceInfo);
+  rpc ListInferenceServices(ListInferenceServicesRequest) returns (ListInferenceServicesResponse);
+  rpc UpdateInferenceService(UpdateInferenceServiceRequest) returns (InferenceServiceInfo);
+  rpc DeleteInferenceService(DeleteInferenceServiceRequest) returns (common.v1.Empty);
+  rpc ScaleInferenceService(ScaleInferenceServiceRequest) returns (InferenceServiceInfo);
+  rpc ReleaseInferenceService(ReleaseInferenceServiceRequest) returns (InferenceServiceInfo);
+  rpc RollbackInferenceService(RollbackInferenceServiceRequest) returns (InferenceServiceInfo);
+}
+
+// 网关运行时（OpenAI 兼容入口 / 统计 / 用量 / API Key / 评测 / Playground）
+service GatewayService {
+  rpc ChatCompletions(ChatCompletionsRequest) returns (stream ChatCompletionChunk);
+  rpc GetGatewayStats(GetGatewayStatsRequest) returns (GatewayStats);
+  rpc ListUsage(ListUsageRequest) returns (ListUsageResponse);
+  rpc CreateAPIKey(CreateAPIKeyRequest) returns (APIKey);
+  rpc ListAPIKeys(ListAPIKeysRequest) returns (ListAPIKeysResponse);
+  rpc RevokeAPIKey(RevokeAPIKeyRequest) returns (common.v1.Empty);
+  rpc Playground(PlaygroundRequest) returns (PlaygroundResponse);
+  rpc CreateEvaluation(CreateEvaluationRequest) returns (Evaluation);
+  rpc GetEvaluation(GetEvaluationRequest) returns (Evaluation);
+}
+
+message InferenceServiceInfo {
+  string id = 1;
+  string name = 2;
+  string model_name = 3;
+  string model_version = 4;
+  string engine = 5;
+  string backend = 6;
+  string image = 7;
+  int32 port = 8;
+  int32 replicas = 9;
+  int32 min_replicas = 10;
+  int32 max_replicas = 11;
+  int32 gpu_per_replica = 12;
+  map<string, string> env = 13;
+  string endpoint = 14;
+  string service_type = 15;
+  int32 node_port = 16;
+  string health_path = 17;
+  int32 max_concurrency = 18;
+  string crd_name = 19;
+  string phase = 20;
+  int32 ready_replicas = 21;
+  int32 current_replicas = 22;
+  string message = 23;
+  string submitter = 24;
+  string created_at = 25;
+  string updated_at = 26;
+}
+message SubmitInferenceServiceRequest {
+  string id = 1;                  // 必填：幂等键
+  string name = 2;
+  string model_name = 3;          // 必填：网关路由键（唯一）
+  string model_version = 4;
+  string engine = 5;              // vllm | openai-compatible | mock
+  string backend = 6;             // k8s | external
+  string image = 7;
+  repeated string command = 8;
+  repeated string args = 9;
+  int32 port = 10;
+  int32 replicas = 11;
+  int32 min_replicas = 12;
+  int32 max_replicas = 13;
+  int32 gpu_per_replica = 14;
+  map<string, string> resources = 15;
+  map<string, string> env = 16;
+  string endpoint = 17;
+  string service_type = 18;
+  int32 node_port = 19;
+  string health_path = 20;
+  int32 max_concurrency = 21;
+  string submitter = 22;
+}
+message GetInferenceServiceRequest { string id = 1; }
+message ListInferenceServicesRequest { common.v1.PageRequest page = 1; }
+message ListInferenceServicesResponse { repeated InferenceServiceInfo items = 1; }
+message UpdateInferenceServiceRequest {
+  string id = 1;
+  string name = 2;
+  string model_name = 3;
+  string model_version = 4;
+  string image = 5;
+  int32 replicas = 6;
+  map<string, string> env = 7;
+}
+message DeleteInferenceServiceRequest { string id = 1; }
+message ScaleInferenceServiceRequest { string id = 1; int32 replicas = 2; }
+message ReleaseInferenceServiceRequest { string id = 1; }
+message RollbackInferenceServiceRequest { string id = 1; }
+
+message ChatMessage { string role = 1; string content = 2; }
+message ChatCompletionsRequest {
+  string model = 1;
+  repeated ChatMessage messages = 2;
+  double temperature = 3;
+  int32 max_tokens = 4;
+  bool stream = 5;
+  string api_key = 6;             // 经 metadata 亦可传递，body 兼容 OpenAI 协议
+}
+message ChatCompletionChunk {
+  string id = 1;
+  string model = 2;
+  string delta = 3;
+  bool done = 4;
+  int32 prompt_tokens = 5;
+  int32 completion_tokens = 6;
+  double latency_ms = 7;
+}
+
+message GetGatewayStatsRequest {}
+message GatewayStats { map<string, ModelTrafficSnapshot> models = 1; }
+message ModelTrafficSnapshot {
+  string model = 1;
+  int32 inflight = 2;
+  int32 queue_depth = 3;
+  double p95_latency_ms = 4;
+  double avg_ttft_ms = 5;
+  double avg_tpot_ms = 6;
+  int64 requests = 7;
+  int64 errors = 8;
+  int64 tokens = 9;
+  string last_request_at = 10;
+}
+
+message ListUsageRequest { common.v1.PageRequest page = 1; }
+message ListUsageResponse { repeated UsageRecord items = 1; }
+message UsageRecord {
+  int64 id = 1;
+  string request_id = 2;
+  string provider = 3;
+  string model = 4;
+  string model_version = 5;
+  string service_id = 6;
+  string api_key_id = 7;
+  string project = 8;
+  int32 prompt_tokens = 9;
+  int32 completion_tokens = 10;
+  int32 cached_tokens = 11;
+  double input_cost = 12;
+  double output_cost = 13;
+  double total_cost = 14;
+  double latency_ms = 15;
+  double ttft_ms = 16;
+  double tpot_ms = 17;
+  int32 status = 18;
+  bool stream = 19;
+  string error = 20;
+  string created_at = 21;
+}
+
+message APIKey {
+  string id = 1;
+  string name = 2;
+  string key_prefix = 3;
+  string project = 4;
+  repeated string scopes = 5;
+  repeated string allowed_models = 6;
+  repeated string allowed_projects = 7;
+  int32 rpm_limit = 8;
+  int32 tpm_limit = 9;
+  int64 token_budget = 10;
+  bool enabled = 11;
+  string expires_at = 12;
+  string created_by = 13;
+  string created_at = 14;
+  string api_key = 15;            // 明文仅创建时返回一次
+}
+message CreateAPIKeyRequest {
+  string name = 1;
+  string project = 2;
+  repeated string scopes = 3;
+  repeated string allowed_models = 4;
+  repeated string allowed_projects = 5;
+  int32 rpm_limit = 6;
+  int32 tpm_limit = 7;
+  int64 token_budget = 8;
+  string created_by = 9;
+}
+message ListAPIKeysRequest { string project = 1; common.v1.PageRequest page = 2; }
+message ListAPIKeysResponse { repeated APIKey items = 1; }
+message RevokeAPIKeyRequest { string id = 1; }
+
+message PlaygroundRequest {
+  string model = 1;
+  repeated ChatMessage messages = 2;
+  double temperature = 3;
+  int32 max_tokens = 4;
+}
+message PlaygroundResponse {
+  string content = 1;
+  string model = 2;
+  string provider = 3;
+  double latency_ms = 4;
+  int32 prompt_tokens = 5;
+  int32 completion_tokens = 6;
+  double total_cost = 7;
+}
+
+message Evaluation {
+  string id = 1;
+  string model = 2;
+  string status = 3;
+  int32 total_samples = 4;
+  double pass_rate = 5;
+  double avg_latency_ms = 6;
+  string created_at = 7;
+}
+message CreateEvaluationRequest {
+  string model = 1;
+  repeated string samples = 2;
+  int32 max_tokens = 3;
+  double temperature = 4;
+  double pass_rate_min = 5;
+  double avg_latency_max_ms = 6;
+}
+message GetEvaluationRequest { string id = 1; }

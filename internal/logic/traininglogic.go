@@ -16,6 +16,7 @@ import (
 	"base/internal/store"
 	"base/internal/svc"
 	"base/internal/types"
+	"base/internal/util"
 )
 
 // ErrMLflowUnavailable MLflow 未配置或不可达（handler 映射 503）
@@ -271,9 +272,7 @@ func diagnoseTrainingError(message, config string) *types.TrainingDiagnosis {
 // ListTrainingJobs 分页列表（phase 过滤）
 func (l *TrainingLogic) ListTrainingJobs(phase, limitStr, offsetStr string) ([]*types.TrainingJobResp, error) {
 	limit, _ := strconv.Atoi(limitStr)
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
+	limit = util.NormalizeListLimit(limit)
 	offset, _ := strconv.Atoi(offsetStr)
 	if offset < 0 {
 		offset = 0

@@ -435,7 +435,7 @@ func (l *InferenceLogic) Requests(modelName, limitStr string) ([]*types.Inferenc
 			Provider: item.Provider, ModelVersion: item.ModelVersion, APIKeyID: item.APIKeyID,
 			Project: item.Project, IsCanary: item.IsCanary, Status: item.Status, Stream: item.Stream,
 			PromptTokens: item.PromptTokens, CompletionTokens: item.CompletionTokens,
-			CachedTokens: item.CachedTokens, TTFTMs: item.TTFTMs, TPOTMs: item.TPOTMs,
+			CachedTokens: item.CachedTokens, PromptLength: item.PromptLength, TTFTMs: item.TTFTMs, TPOTMs: item.TPOTMs,
 			LatencyMs: item.LatencyMs, TotalCost: item.TotalCost, ClientIP: item.ClientIP,
 			Error: item.Error, CreatedAt: item.CreatedAt,
 		})

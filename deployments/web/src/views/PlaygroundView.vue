@@ -20,7 +20,8 @@ async function run() {
       temperature: temp.value,
       messages: [{ role: 'user', content: messages.value }],
     })
-    output.value = data?.output ?? JSON.stringify(data)
+    // 对齐后端 types.PlaygroundResp：content 为模型输出
+    output.value = data?.content ?? JSON.stringify(data)
     message.success('推理完成')
   } catch (e) {
     message.error(e instanceof ApiError ? e.message : '推理失败')
