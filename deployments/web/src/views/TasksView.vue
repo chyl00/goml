@@ -59,10 +59,18 @@ async function viewLogs(id: string) {
     const reader = res.body?.getReader()
     const decoder = new TextDecoder()
     if (!reader) return
+    let buffer = ''
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
-      logs.value += decoder.decode(value, { stream: true })
+      buffer += decoder.decode(value, { stream: true })
+      // 标准 SSE：按空行分帧，取 data: 前缀内容
+      const frames = buffer.split('\n\n')
+      buffer = frames.pop() ?? ''
+      for (const frame of frames) {
+        const line = frame.startsWith('data: ') ? frame.slice(6) : frame
+        logs.value += line
+      }
     }
   } finally {
     logsLoading.value = false

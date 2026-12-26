@@ -48,6 +48,7 @@ import (
 	"base/internal/store"
 	"base/internal/svc" // 依赖容器（go-zero 约定）
 	"base/internal/tracing"
+	"base/internal/util" // 退避时长统一计算
 )
 
 // concurrencyLimit 单个并发分组允许同时运行的任务数上限
@@ -300,6 +301,7 @@ func runDriftSensor(ctx context.Context, st store.Store) {
 				if d.SampleCount >= 100 {
 					baselines[d.Model] = d
 				}
+				metrics.ObserveDriftPromptLength(d.Model, d.AvgLength, base.AvgLength)
 			}
 		}
 	}
@@ -344,7 +346,7 @@ func retryFailedTasks(ctx context.Context, q *queue.Queue, st store.Store, kc *k
 		if int(t.Attempt) > int(t.BackoffLimit) {
 			continue // 达到重试上限
 		}
-		backoff := time.Duration(1<<uint(t.Attempt)) * time.Second
+		backoff := util.Backoff(int(t.Attempt))
 		if time.Since(t.UpdatedAt) < backoff {
 			continue
 		}
@@ -473,7 +475,7 @@ func runTrainingReconcileLoop(ctx context.Context, st store.Store, kc *k8s.Clien
 				// PG 已终态：Failed 且仍有重试预算时按退避自动重试（清理旧资源 → 重置 Pending）
 				if t.Phase.IsTerminal() {
 					if t.Phase == model.PhaseFailed && t.Attempt <= t.BackoffLimit {
-						backoff := time.Duration(1<<uint(t.Attempt)) * time.Second
+						backoff := util.Backoff(int(t.Attempt))
 						if time.Since(t.UpdatedAt) >= backoff {
 							if err := kc.DeleteTrainingJobResources(ctx, namespace, id); err != nil {
 								log.Printf("training auto-retry %s: cleanup: %v", id, err)

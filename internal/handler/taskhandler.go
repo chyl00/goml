@@ -311,13 +311,35 @@ func TaskLogsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
+		// 日志按标准 SSE 帧封装（data: <chunk>\n\n），前端按事件帧解析
+		fw := &sseFrameWriter{ResponseWriter: w}
 		// 调 K8s API 流式获取日志
-		if err := svcCtx.K8s.StreamLogs(r.Context(), task.JobName, w); err != nil {
+		if err := svcCtx.K8s.StreamLogs(r.Context(), task.JobName, fw); err != nil {
 			log.Printf("stream logs %s: %v", req.ID, err)
-			errcode.WriteError(w, errcode.ErrInternal, "logs unavailable")
+			// 头已发出，不能再写 JSON envelope —— 以 SSE 错误事件通知客户端
+			_, _ = fw.Write([]byte("data: {\"error\":\"logs unavailable\"}\n\n"))
+			if f, ok := fw.ResponseWriter.(http.Flusher); ok {
+				f.Flush()
+			}
 			return
 		}
 	}
+}
+
+// sseFrameWriter 将原始字节流封装为标准 SSE 事件帧（data: <chunk>\n\n）
+type sseFrameWriter struct {
+	http.ResponseWriter
+}
+
+func (s *sseFrameWriter) Write(p []byte) (int, error) {
+	if _, err := s.ResponseWriter.Write([]byte("data: ")); err != nil {
+		return 0, err
+	}
+	n, err := s.ResponseWriter.Write(p)
+	if _, err := s.ResponseWriter.Write([]byte("\n\n")); err != nil {
+		return n, err
+	}
+	return n, err
 }
 
 // ---- 审计日志（第三梯队-15，对标 CloudTrail）----

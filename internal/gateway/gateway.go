@@ -577,13 +577,13 @@ func (g *Gateway) recordCanaryAttempt(modelName, providerName string, success bo
 	}
 	log.Printf("gateway: canary auto rollback model=%s provider=%s reason=%s", modelName, providerName, reason)
 	if a, ok := g.st.(interface {
-		CreateAuditLog(ctx context.Context, actor, action, resource, resourceID string, detail any) error
+		CreateAuditLog(ctx context.Context, actor, action, resource, resourceID string, detail any, ip string) error
 	}); ok {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			_ = a.CreateAuditLog(ctx, "gateway", "canary_auto_rollback", "llm_model", modelName,
-				map[string]any{"provider": providerName, "reason": reason})
+				map[string]any{"provider": providerName, "reason": reason}, "")
 		}()
 	}
 }

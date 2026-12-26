@@ -19,6 +19,7 @@ import (
 	"base/internal/model"        // 领域模型（Phase）
 	"base/internal/store"        // 仓储接口
 	"base/internal/types"        // TaskSpec（cron task_spec 解析）
+	"base/internal/util"         // 退避时长统一计算
 )
 
 // Run 启动调度循环：在独立 goroutine 中运行，直到 ctx 取消。
@@ -413,8 +414,8 @@ func retryBackoff(ctx context.Context, cfg *config.Config, st store.Store) {
 		if int(t.Attempt) > int(t.BackoffLimit) {
 			continue
 		}
-		// 指数退避：2^attempt 秒（1<<uint(attempt) 即 2 的 attempt 次方）
-		backoff := time.Duration(1<<uint(t.Attempt)) * time.Second
+		// 指数退避：2^attempt 秒
+		backoff := util.Backoff(int(t.Attempt))
 		if now.Sub(t.UpdatedAt) < backoff {
 			continue // 还没到退避时间
 		}

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { apiGet } from '@/api/endpoints'
 import { ApiError } from '@/api/client'
+import StatCards from '@/components/StatCards.vue'
 
 const loading = ref(false)
 const tasks = ref<any[]>([])
@@ -45,13 +46,7 @@ onMounted(load)
 
 <template>
   <div class="page">
-    <a-row :gutter="16">
-      <a-col :xs="12" :sm="12" :md="6" v-for="card in cards" :key="card.title">
-        <a-card>
-          <a-statistic :title="card.title" :value="card.value" />
-        </a-card>
-      </a-col>
-    </a-row>
+    <StatCards :cards="cards" />
 
     <a-card title="最近任务" style="margin-top: 16px">
       <a-table :data-source="tasks" :loading="loading" :pagination="false" size="small" row-key="id">

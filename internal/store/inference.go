@@ -292,7 +292,7 @@ func (s *pgStore) PromptLengthDistribution(ctx context.Context, minutes int) ([]
 			percentile_cont(0.95) within group (order by prompt_length) as p95,
 			max(prompt_length) as max_len
 		FROM inference_request_log
-		WHERE prompt_length > 0 AND created_at > now() - ($1 || ' minutes')::interval
+		WHERE prompt_length > 0 AND created_at > now() - $1 * interval '1 minute'
 		GROUP BY model`, minutes)
 	if err != nil {
 		return nil, err

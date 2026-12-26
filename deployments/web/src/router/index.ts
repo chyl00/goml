@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
 
 // 路由级懒加载：每个页面独立 chunk，按需加载（配合 manualChunks 实现代码分割）
 export interface MenuItem {
@@ -80,4 +81,19 @@ const routes: RouteRecordRaw[] = [
 export const router = createRouter({
   history: createWebHistory('/web/'),
   routes,
+})
+
+// 404 兜底
+router.addRoute({
+  path: '/:pathMatch(.*)*',
+  redirect: '/dashboard',
+})
+
+// 鉴权守卫：未登录访问受保护路由时跳回仪表盘（MENU 与 routes 同源，避免手写第二份路径表）
+router.beforeEach((to) => {
+  const auth = useAuthStore()
+  if (!auth.isAuthed() && to.path !== '/dashboard') {
+    return '/dashboard'
+  }
+  return true
 })

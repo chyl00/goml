@@ -94,6 +94,23 @@ var concurrencyInUse = prometheus.NewGaugeVec(
 	[]string{"group"},
 )
 
+// driftPromptLengthAvg 数据漂移监控：模型近窗平均 prompt 长度（基线）
+var driftPromptLengthAvg = prometheus.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Name: "drift_prompt_length_avg",
+		Help: "Average prompt length per model in the drift window.",
+	},
+	[]string{"model"},
+)
+
+// driftAlertsTotal 数据漂移告警次数（超过基线 1.5 倍）
+var driftAlertsTotal = prometheus.NewCounter(
+	prometheus.CounterOpts{
+		Name: "drift_alerts_total",
+		Help: "Total data drift alerts (prompt length > 1.5x baseline).",
+	},
+)
+
 // trainingJobsByPhase 阶段 B：各状态机阶段训练任务数
 var trainingJobsByPhase = prometheus.NewGaugeVec(
 	prometheus.GaugeOpts{
@@ -244,6 +261,8 @@ func init() {
 		reconcileErrorsTotal,
 		concurrencyInUse,
 		trainingJobsByPhase,
+		driftPromptLengthAvg,
+		driftAlertsTotal,
 		inferenceRequestsTotal,
 		inferenceRequestDuration,
 		inferenceTTFT,
@@ -379,6 +398,14 @@ func IncReconcileError() { reconcileErrorsTotal.Inc() }
 // SetConcurrencyInUse 刷新分组占用数（worker Acquire/Release 调用）
 func SetConcurrencyInUse(group string, n int) {
 	concurrencyInUse.WithLabelValues(group).Set(float64(n))
+}
+
+// ObserveDriftPromptLength 记录模型近窗平均 prompt 长度；超过基线 1.5 倍计一次漂移告警
+func ObserveDriftPromptLength(model string, avgLen float64, baseline float64) {
+	driftPromptLengthAvg.WithLabelValues(model).Set(avgLen)
+	if baseline > 0 && avgLen > baseline*1.5 {
+		driftAlertsTotal.Inc()
+	}
 }
 
 // ---- HTTP 端点 ----

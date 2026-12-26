@@ -14,6 +14,19 @@
   --mcp-radius: 8px;
   --mcp-sidebar-w: 220px;
   --mcp-sidebar-w-collapsed: 64px;
+  /* 补充 token：白色 / 次级文本 / 间距栅格 / 层级 / 阴影（消除视图魔法值） */
+  --mcp-white: #ffffff;
+  --mcp-text-muted: #94a3b8;
+  --mcp-text-faint: #64748b;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --z-drawer: 1000;
+  --z-scrim: 999;
+  --shadow-1: 0 1px 2px rgba(15, 23, 42, 0.06);
 }
 
 * { box-sizing: border-box; }

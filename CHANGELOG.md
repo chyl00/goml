@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased] — 架构迭代实施（运行时缺陷 / 组件化 / 可观测）
+
+### 运行时缺陷修复
+- drift sensor SQL 参数类型修复（`($1 || ' minutes')::interval` → `$1 * interval '1 minute'`），消除每 5 分钟复现的 `failed to encode args[0]` 运行时故障
+- 任务日志 SSE 规范化：后端按标准 `data:` 帧封装，前端按空行分帧解析；错误以 SSE 事件返回（不再在已发出的头后写 JSON）
+
+### 前端组件化与类型契约
+- 新增 `components/ListPage.vue`（列表页骨架）、`components/StatCards.vue`（统计卡片行）、`composables/useFormModal.ts`（表单弹窗状态机）
+- 新增 `types/index.ts`：Task/TrainingJob/InferenceService/Workspace/Repo/Project/ApiKey/AuditLog/UsageRecord/StatsResp/PlaygroundResp 契约，`endpoints.ts` 泛型化（消除 any）
+- 路由：`beforeEach` 鉴权守卫 + 404 兜底重定向
+- `global.css` 补 token：白色/次级文本/间距栅格/层级/阴影
+
+### 可观测与审计
+- `CreateAuditLog` 增加 IP 参数，审计中间件采集 `X-Forwarded-For`/`RemoteAddr` 写入 `ip_address`
+- 新增 `metrics.ObserveDriftPromptLength`（drift_prompt_length_avg gauge + drift_alerts_total counter），drift sensor 每轮上报
+- util 收编：`util.Backoff` 统一 scheduler/main 三处指数退避计算
+
 ## [Unreleased] — API 契约对齐 + 微服务拆分与 gRPC 规范
 
 ### API 双向对齐（修复前后端字段错配与后端契约缺陷）

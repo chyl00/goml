@@ -89,7 +89,7 @@ func (l *InferenceLogic) CreateAPIKey(req *types.CreateInferenceAPIKeyReq, actor
 		l.svcCtx.Gateway.InvalidateAPIKeyCache()
 	}
 	_ = l.svcCtx.Store.CreateAuditLog(l.ctx, actorOr(actor), "create_inference_api_key", "inference_api_key", k.ID,
-		map[string]any{"name": k.Name, "project": k.Project, "keyPrefix": k.KeyPrefix, "allowedModels": k.AllowedModels})
+		map[string]any{"name": k.Name, "project": k.Project, "keyPrefix": k.KeyPrefix, "allowedModels": k.AllowedModels}, "")
 	resp := inferenceAPIKeyToResp(k)
 	resp.APIKey = plaintext
 	return resp, nil
@@ -117,7 +117,7 @@ func (l *InferenceLogic) RevokeAPIKey(id, actor string) error {
 	if l.svcCtx.Gateway != nil {
 		l.svcCtx.Gateway.InvalidateAPIKeyCache()
 	}
-	_ = l.svcCtx.Store.CreateAuditLog(l.ctx, actorOr(actor), "revoke_inference_api_key", "inference_api_key", id, nil)
+	_ = l.svcCtx.Store.CreateAuditLog(l.ctx, actorOr(actor), "revoke_inference_api_key", "inference_api_key", id, nil, "")
 	return nil
 }
 
@@ -215,7 +215,7 @@ func (l *InferenceLogic) CreateEvaluation(req *types.CreateInferenceEvaluationRe
 		e = created
 	}
 	_ = l.svcCtx.Store.CreateAuditLog(l.ctx, actorOr(actor), "create_inference_evaluation", "inference_evaluation", e.ID,
-		map[string]any{"model": req.Model, "samples": len(req.Samples)})
+		map[string]any{"model": req.Model, "samples": len(req.Samples)}, "")
 
 	samples := make([]gateway.EvalSample, 0, len(req.Samples))
 	for _, s := range req.Samples {
@@ -331,7 +331,7 @@ func (l *InferenceLogic) Release(id string, req *types.ReleaseInferenceServiceRe
 		return nil, err
 	}
 	_ = l.svcCtx.Store.CreateAuditLog(l.ctx, actorOr(actor), "release_inference_service", "inference_service", id,
-		map[string]any{"modelVersion": req.ModelVersion, "image": req.Image, "modelVersionRef": req.ModelVersionRef})
+		map[string]any{"modelVersion": req.ModelVersion, "image": req.Image, "modelVersionRef": req.ModelVersionRef}, "")
 	return resp, nil
 }
 
@@ -368,7 +368,7 @@ func (l *InferenceLogic) Rollback(id, actor string) (*types.InferenceServiceResp
 		l.svcCtx.Gateway.InvalidateServiceCache(svc.ModelName)
 	}
 	_ = l.svcCtx.Store.CreateAuditLog(l.ctx, actorOr(actor), "rollback_inference_service", "inference_service", id,
-		map[string]any{"fromVersion": curVersion, "toVersion": svc.ModelVersion})
+		map[string]any{"fromVersion": curVersion, "toVersion": svc.ModelVersion}, "")
 	updated, err := l.svcCtx.Store.GetInferenceService(l.ctx, id)
 	if err != nil {
 		return nil, err
@@ -456,7 +456,7 @@ func (l *InferenceLogic) DeployModelVersion(name, version string, req *types.Dep
 		return nil, status, err
 	}
 	_ = l.svcCtx.Store.CreateAuditLog(l.ctx, actorOr(actor), "deploy_model_version", "inference_service", resp.ID,
-		map[string]any{"model": name, "version": version, "runId": runID})
+		map[string]any{"model": name, "version": version, "runId": runID}, "")
 	return resp, status, nil
 }
 

@@ -102,7 +102,7 @@ type Store interface {
 	DeleteSensor(ctx context.Context, id string) error
 	UpdateSensorLastCheck(ctx context.Context, id string) error // 更新 last_check 时间戳
 	// ---- 审计日志（第三梯队-15，对标 CloudTrail）----
-	CreateAuditLog(ctx context.Context, actor, action, resource, resourceID string, detail any) error
+	CreateAuditLog(ctx context.Context, actor, action, resource, resourceID string, detail any, ip string) error
 	ListAuditLogs(ctx context.Context, resource, resourceID string, limit int) ([]any, error)
 	// ---- 多集群（第三梯队-11，对标 K8s Federation）----
 	CreateCluster(ctx context.Context, id, name, namespace, endpoint string, enabled bool) error
@@ -1181,13 +1181,13 @@ type AuditLogRow struct {
 	CreatedAt  time.Time
 }
 
-// CreateAuditLog 记录审计日志
-func (s *pgStore) CreateAuditLog(ctx context.Context, actor, action, resource, resourceID string, detail any) error {
+// CreateAuditLog 记录审计日志（ip 为请求来源 IP，取自 X-Forwarded-For 或 RemoteAddr）
+func (s *pgStore) CreateAuditLog(ctx context.Context, actor, action, resource, resourceID string, detail any, ip string) error {
 	detailJSON, _ := json.Marshal(detail)
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO audit_log (actor, action, resource, resource_id, detail)
-		VALUES ($1, $2, $3, $4, $5)`,
-		actor, action, resource, resourceID, detailJSON)
+		INSERT INTO audit_log (actor, action, resource, resource_id, detail, ip_address)
+		VALUES ($1, $2, $3, $4, $5, $6)`,
+		actor, action, resource, resourceID, detailJSON, ip)
 	return err
 }
 

@@ -411,7 +411,11 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 					actor = claims.Subject
 				}
 				resource := r.URL.Path
-				if logErr := svcCtx.Store.CreateAuditLog(r.Context(), actor, "read", resource, "", nil); logErr != nil {
+				ip := r.Header.Get("X-Forwarded-For")
+				if ip == "" {
+					ip = r.RemoteAddr
+				}
+				if logErr := svcCtx.Store.CreateAuditLog(r.Context(), actor, "read", resource, "", nil, ip); logErr != nil {
 					log.Printf("audit log write failed: %v", logErr)
 				}
 			}
