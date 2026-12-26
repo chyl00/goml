@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"math"
 	"net/http"
@@ -53,6 +54,18 @@ import (
 
 // concurrencyLimit 单个并发分组允许同时运行的任务数上限
 const concurrencyLimit = 100
+
+// spaFS 包装内嵌 dist/：文件存在则返回原文件，否则回退 index.html。
+// 前端 history 模式路由（/web/login、/web/tasks 等）无对应静态文件，
+// 由前端路由接管，避免直接访问深链路由时 http.FileServer 返回 404。
+type spaFS struct{ inner fs.FS }
+
+func (s spaFS) Open(name string) (fs.File, error) {
+	if f, err := s.inner.Open(name); err == nil {
+		return f, nil
+	}
+	return s.inner.Open("index.html")
+}
 
 func main() {
 	// ---- CLI 参数：-migrate 执行迁移后退出（Helm release hook Job 调用）----
@@ -156,7 +169,9 @@ func main() {
 	// ---- go-zero REST Server（Config 内嵌 RestConf，直接用）----
 	// Web UI：Vite 构建产物（dist/）通过 go:embed 内嵌，WithFileServer 以 /web 前缀挂载
 	// http.FileServer 自动处理 index.html、Content-Type 与资源路径
-	server := rest.MustNewServer(cfg.RestConf, rest.WithFileServer("/web", http.FS(web.DistFS())))
+	// SPA fallback：前端 history 模式路由（/web/login、/web/tasks 等）无对应文件，
+	// 回退到 index.html 由前端路由接管，否则直接访问深链路由会 404。
+	server := rest.MustNewServer(cfg.RestConf, rest.WithFileServer("/web", http.FS(spaFS{web.DistFS()})))
 	defer server.Stop()
 
 	// 注册路由（ratelimit → auth → metrics 中间件在 handler.RegisterRoutes 内部包裹）
