@@ -323,6 +323,16 @@ func Load() (*Config, error) {
 		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
 			return nil, fmt.Errorf("read config: %w", err)
 		}
+		// 兼容 .yml：SetConfigType("yaml") 使 viper 只搜索 config.yaml，
+		// 此处显式回退到 config.yml（项目约定文件名）。
+		for _, p := range []string{"configs/config.yml", "config.yml"} {
+			if _, statErr := os.Stat(p); statErr == nil {
+				viper.SetConfigFile(p)
+				if err := viper.ReadInConfig(); err == nil {
+					break
+				}
+			}
+		}
 	}
 
 	var c Config

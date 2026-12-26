@@ -106,8 +106,21 @@ gateway:
       type: openai_compatible # 本地 mock 上游（压测用）
       baseUrl: http://localhost:9999
       timeoutSeconds: 5
+    - name: vllm
+      type: openai_compatible # 60 服务器本地 vLLM（Qwen2-7B-Instruct，GPU 推理）
+      baseUrl: http://10.105.2.60:8000
+      timeoutSeconds: 120
   # 模型别名目录：bindings 顺序即 fallback 顺序；Weight 用于灰度/Canary 加权
   models:
+    - alias: qwen-7b
+      capabilities: [chat, completion]
+      contextWindow: 4096
+      bindings:
+        - provider: vllm
+          upstreamModel: qwen-7b
+          weight: 100
+          inputPricePerMillion: 0
+          outputPricePerMillion: 0
     - alias: mock-model
       capabilities: [chat, completion]
       contextWindow: 32768
