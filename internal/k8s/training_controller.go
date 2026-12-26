@@ -37,6 +37,12 @@ func RunTrainingController(ctx context.Context, c *Client, namespace string) {
 
 // reconcileTraining 单轮调和：确保每个非终态 TrainingJob 的底层资源存在，并聚合 worker 状态回写 CRD
 func reconcileTraining(ctx context.Context, c *Client, namespace string) {
+	// 顶层 recover：控制器在独立 goroutine 的 for 循环里执行，panic 会终止整个进程
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("training controller panic recovered: %v", r)
+		}
+	}()
 	crds, err := c.ListTrainingJobCRDs(ctx, namespace)
 	if err != nil {
 		log.Printf("training controller: list crds: %v", err)

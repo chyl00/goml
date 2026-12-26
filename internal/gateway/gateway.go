@@ -862,7 +862,9 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 					select {
 					case <-time.After(backoff * time.Duration(try)):
 					case <-r.Context().Done():
-						// 客户端断开不算上游失败，不记熔断
+						// 客户端断开不算上游失败，不记熔断；但必须复位半开探测标记，
+						// 否则 probeInFlight 永真，该 provider+model 被永久熔断
+						g.breaker.RecordAbort(route.Provider, modelName)
 						finalStatus = 499
 						lastProvider = route.Provider
 						lastErrMsg = "client canceled"
@@ -874,7 +876,8 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 				if sendErr != nil {
 					cancel()
 					if r.Context().Err() != nil {
-						// 客户端断开不算上游失败，不记熔断
+						// 客户端断开不算上游失败，不记熔断；复位半开探测标记防永久熔断
+						g.breaker.RecordAbort(route.Provider, modelName)
 						finalStatus = 499
 						lastProvider = route.Provider
 						lastErrMsg = "client canceled"
@@ -1143,8 +1146,8 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 				msg = "all inference providers failed"
 			}
 			writeOpenAIError(w, finalStatus, msg, errType, errCode)
-		} else if finalResp != nil {
-			// 成功响应：透传上游 body + headers
+		} else {
+			// 成功响应：透传上游 body + headers（finalResp != nil 已在上方 return，此分支仅成功路径）
 			if finalCT != "" {
 				w.Header().Set("Content-Type", finalCT)
 			}

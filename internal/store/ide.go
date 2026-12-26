@@ -9,7 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strings"
+	"strconv"
+	"time"
 
 	"base/internal/model"
 	"base/internal/util"
@@ -260,19 +261,25 @@ func (s *pgStore) CreateCommit(ctx context.Context, repoID, message, author stri
 	var parentHash string
 	_ = s.db.QueryRowContext(ctx, `SELECT hash FROM repo_commit WHERE repo_id = $1 ORDER BY created_at DESC LIMIT 1`, repoID).Scan(&parentHash)
 
-	// 生成 hash：sha256(repoID + parentHash + message + timestamp)
+	// 生成 hash：sha256(repoID + parentHash + message + timestamp)。
+	// timestamp 必须纳入哈希——否则同一 parent 下两条相同 message 的 commit
+	// 生成相同 hash，第二条被 ON CONFLICT DO NOTHING 静默丢弃（返回第一条的旧数据）。
 	h := sha256.New()
 	h.Write([]byte(repoID + parentHash + message))
+	h.Write([]byte(strconv.FormatInt(time.Now().UnixNano(), 10)))
 	hash := hex.EncodeToString(h.Sum(nil))[:12]
 
 	filesJSON, _ := json.Marshal(filesChanged)
-	_, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO repo_commit (repo_id, hash, parent_hash, message, author, files_added)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (repo_id, hash) DO NOTHING`,
 		repoID, hash, parentHash, message, author, filesJSON)
 	if err != nil {
 		return nil, fmt.Errorf("create commit: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrCommitConflict // 哈希碰撞（极小概率）：拒绝而非静默返回旧数据
 	}
 	return &model.RepoCommit{
 		RepoID:     repoID,
@@ -425,6 +432,3 @@ func (s *pgStore) UpdateExperimentRunStatus(ctx context.Context, id, status stri
 	}
 	return nil
 }
-
-// strings import placeholder (used by ListWorkspaces conditional building)
-var _ = strings.Join

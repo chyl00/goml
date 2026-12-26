@@ -302,6 +302,12 @@ func TaskLogsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			errcode.WriteError(w, errcode.ErrInternal, "internal error")
 			return
 		}
+		// 未下发任务（JobName 为空）无 K8s 资源可查，直接返回错误而非
+		// StreamLogs("") 必然失败再走 SSE 错误帧
+		if task.JobName == "" {
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "task has no k8s job (not dispatched)")
+			return
+		}
 		// 流式转发 K8s Pod 日志（需要 K8s client）
 		if svcCtx.K8s == nil {
 			errcode.WriteError(w, errcode.ErrServiceUnavailable, "k8s not connected")

@@ -6,6 +6,7 @@ package config
 import (
 	"fmt"     // 校验失败 + DSN 拼接
 	"net"     // splitHostPort：把 ":8080" 拆成 Host + Port
+	"net/url" // Userinfo：DSN 对 user/password 做 URL 编码
 	"os"      // Getenv：读取 CONFIG_PATH / CONCURRENCY_LIMITS
 	"strconv" // Atoi：解析并发上限
 	"strings" // Split：解析 CONCURRENCY_LIMITS
@@ -141,6 +142,9 @@ type RedisConfig struct {
 type AuthConfig struct {
 	Secret   string `yaml:"secret" json:"secret"`     // HS256 密钥（空 = dev 模式不鉴权）
 	TTLHours int    `yaml:"ttlHours" json:"ttlHours"` // token 有效期（小时）
+	// DevResetToken dev 模式：密码找回接口直接回传重置令牌（无邮件通道降级）。
+	// 生产必须保持 false——令牌经邮件/内部通道下发，否则任意用户可重置他人密码。
+	DevResetToken bool `yaml:"devResetToken" json:"devResetToken"`
 }
 
 // SchedulerConfig 调度器配置
@@ -222,10 +226,18 @@ type Config struct {
 	AI        AIConfig        `yaml:"ai" json:"ai"`
 }
 
-// DSN 拼接 pgx 可用的连接串
+// DSN 拼接 pgx 可用的连接串（URL 编码 user/password，含 @ : / 等特殊字符不破坏解析）
 func (d DatabaseConfig) DSN() string {
-	return fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=%s",
-		d.User, d.Password, d.Host, d.Port, d.DBName, d.SSLMode)
+	u := &url.URL{
+		Scheme: "postgres",
+		Host:   fmt.Sprintf("%s:%d", d.Host, d.Port),
+		Path:   d.DBName,
+		RawQuery: "sslmode=" + d.SSLMode,
+	}
+	if d.User != "" || d.Password != "" {
+		u.User = url.UserPassword(d.User, d.Password)
+	}
+	return u.String()
 }
 
 // Load 读取配置文件 + 默认值 + 环境变量覆盖，末尾把 addr 拆分灌进 RestConf。
@@ -250,6 +262,7 @@ func Load() (*Config, error) {
 	viper.SetDefault("redis.db", 0)
 	viper.SetDefault("auth.secret", "dev-secret-change-in-production") // 生产必须通过 AUTH_SECRET 环境变量覆盖
 	viper.SetDefault("auth.ttlHours", 24)
+	viper.SetDefault("auth.devResetToken", false) // 密码找回令牌仅 dev 模式回传，生产必须 false
 	viper.SetDefault("scheduler.simulate", false)      // 生产默认关闭学习模式
 	viper.SetDefault("scheduler.tickInterval", 500)    // 默认 500ms
 	viper.SetDefault("scheduler.terminalTTLHours", 24) // 终态任务保留 24h
@@ -366,6 +379,10 @@ func Load() (*Config, error) {
 	// ---- 必填校验 ----
 	if c.Database.DBName == "" {
 		return nil, fmt.Errorf("database.dbname must not be empty")
+	}
+	// JWT 密钥 fail-fast：非 dev 模式使用公开默认密钥时任何人可伪造 admin token
+	if c.Auth.Secret == "" || c.Auth.Secret == "dev-secret-change-in-production" {
+		return nil, fmt.Errorf("auth.secret must be set via AUTH_SECRET env or config (default dev secret is rejected)")
 	}
 	return &c, nil
 }

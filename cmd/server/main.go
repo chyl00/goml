@@ -245,11 +245,17 @@ func main() {
 
 	// ---- 启动监听（go-zero server.Start() 阻塞直到 Stop()）----
 	log.Printf("listening on %s", cfg.Addr)
+	// 优雅关闭：信号 ctx 取消时调用 server.Stop() 解除 Start() 阻塞，
+	// 否则 NotifyContext 吞掉 SIGTERM 默认终止行为，进程既不退出也不打日志，
+	// K8s 滚动发布期间旧进程不摘流量。
+	go func() {
+		<-ctx.Done()
+		log.Println("shutting down: draining in-flight requests (10s timeout) ...")
+		server.Stop()
+	}()
 	server.Start()
 
-	// ---- 收到信号时 server.Stop() 触发 Start() 返回，主 goroutine 继续向下 ----
-	log.Println("shutting down: draining in-flight requests (10s timeout) ...")
-	// 给在途流式请求最多 10s 完成，避免长流被截断
+	// Stop() 已解除阻塞：给在途流式请求最多 10s 完成，避免长流被截断
 	time.Sleep(10 * time.Second)
 	log.Println("bye")
 }
@@ -368,9 +374,6 @@ func retryFailedTasks(ctx context.Context, q *queue.Queue, st store.Store, kc *k
 		return
 	}
 	for _, t := range tasks {
-		if t.JobName == "" { // 非 K8s 托管：由 scheduler retryBackoff 处理
-			continue
-		}
 		if int(t.Attempt) > int(t.BackoffLimit) {
 			continue // 达到重试上限
 		}
@@ -378,9 +381,12 @@ func retryFailedTasks(ctx context.Context, q *queue.Queue, st store.Store, kc *k
 		if time.Since(t.UpdatedAt) < backoff {
 			continue
 		}
-		if err := kc.DeleteTask(ctx, namespace, t.ID); err != nil {
-			log.Printf("retry %s: delete k8s resource: %v", t.ID, err)
-			continue
+		// K8s 托管任务：先删除旧 CRD/Job 再重置；simulator 任务直接重置
+		if t.JobName != "" {
+			if err := kc.DeleteTask(ctx, namespace, t.ID); err != nil {
+				log.Printf("retry %s: delete k8s resource: %v", t.ID, err)
+				continue
+			}
 		}
 		if err := st.RetryFailed(ctx, t.ID); err != nil {
 			log.Printf("retry %s: reset failed: %v", t.ID, err)
@@ -904,11 +910,17 @@ func processCancelRequests(ctx context.Context, kc *k8s.Client, st store.Store,
 			log.Printf("cancel %s: transition: %v", t.ID, err)
 			continue
 		}
-		if t.ConcurrencyGroup != "" {
+		// 仅 Running 态任务真正占用过名额（Queued/Pending/Blocked 取消时从未 Acquire），
+		// 只有它才需要释放，否则释放从未占用的名额导致计数漂移、并发超发（M1）。
+		if t.Phase == model.PhaseRunning && t.ConcurrencyGroup != "" {
+			release := 1
+			if t.GangSize > 1 {
+				release = t.GangSize // gang 任务按 GangSize 释放
+			}
 			if err := lim.Release(ctx, t.ConcurrencyGroup); err != nil {
 				log.Printf("cancel %s: release limiter: %v", t.ID, err)
 			}
-			if err := st.ReleaseSlot(ctx, t.ConcurrencyGroup); err != nil {
+			if err := st.ReleaseSlot(ctx, t.ConcurrencyGroup, release); err != nil {
 				log.Printf("cancel %s: release slot: %v", t.ID, err)
 			}
 		}
@@ -955,11 +967,16 @@ func reconcileOne(ctx context.Context, st store.Store, lim *limiter.Limiter,
 	}
 	metrics.IncReconcile()
 
-	if t.ConcurrencyGroup != "" {
+	// 仅从 Running 终态化的任务占用过名额（Queued→Failed 等路径从未 Acquire，不释放）
+	if t.Phase == model.PhaseRunning && t.ConcurrencyGroup != "" {
+		release := 1
+		if t.GangSize > 1 {
+			release = t.GangSize
+		}
 		if err := lim.Release(ctx, t.ConcurrencyGroup); err != nil {
 			log.Printf("reconcile %s: release limiter: %v", j.JobName, err)
 		}
-		if err := st.ReleaseSlot(ctx, t.ConcurrencyGroup); err != nil {
+		if err := st.ReleaseSlot(ctx, t.ConcurrencyGroup, release); err != nil {
 			log.Printf("reconcile %s: release slot: %v", j.JobName, err)
 		}
 	}

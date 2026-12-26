@@ -420,26 +420,29 @@ func Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		IncInflight() // 在途 +1
+		// defer 保证 Dec 必然执行：handler panic 时 net/http 兜底恢复，
+		// 但 ObserveHTTPRequest（含 Dec）若不兜底就永不执行，指标单调虚高。
+		status := 0 // 占位：0 = handler 未写状态码，defer 时按 200 兜底
+		defer func() {
+			if status == 0 {
+				status = http.StatusOK
+			}
+			ObserveHTTPRequest(r.Method, r.URL.Path, status, start)
+		}()
 
-		// statusRecorder 捕获状态码（默认 200：handler 未显式 WriteHeader 时）
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		rec := &statusRecorder{ResponseWriter: w, status: &status}
 		next.ServeHTTP(rec, r)
-
-		ObserveHTTPRequest(r.Method, r.URL.Path, rec.statusCode(), start)
 	})
 }
 
 // statusRecorder 包装 ResponseWriter 捕获状态码（prometheus 中间件标准手法）
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status *int // 共享变量：WriteHeader 时写入，defer 直接读取
 }
 
 // WriteHeader 记录状态码后透传给底层（handler 真正写响应的时刻）
 func (s *statusRecorder) WriteHeader(code int) {
-	s.status = code
+	*s.status = code
 	s.ResponseWriter.WriteHeader(code)
 }
-
-// statusCode 返回捕获的状态码（handler 未调 WriteHeader 时保持 200）
-func (s *statusRecorder) statusCode() int { return s.status }

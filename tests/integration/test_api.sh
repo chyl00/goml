@@ -34,7 +34,7 @@ check "GET /api/v1/stats (no auth)" "401" "$code"
 # 4. 登录
 TOKEN=$(curl -s -X POST "$API_BASE/api/v1/auth/login" \
   -H "Content-Type: application/json" \
-  -d '{"username":"bob","password":"bob-pass"}' | python3 -c "import sys,json;print(json.load(sys.stdin)['data']['token'])" 2>/dev/null || true)
+  -d '{"username":"bob","password":"bob12345"}' | python3 -c "import sys,json;print(json.load(sys.stdin)['data']['token'])" 2>/dev/null || true)
 if [ -n "$TOKEN" ]; then
   echo "  PASS  POST /auth/login (token obtained)"
   ((PASS++))

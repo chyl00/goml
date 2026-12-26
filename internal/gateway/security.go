@@ -68,12 +68,13 @@ type keyCacheEntry struct {
 func (g *Gateway) authenticate(r *http.Request) (Identity, int, string) {
 	key := extractAPIKey(r)
 	if key != "" {
-		// 常数时间比较：累积所有比较结果后统一判断，不提前退出（防时序攻击泄露 key 数量/位置）
+		// 常数时间比较：累积所有比较结果后统一判断，不提前退出（防时序攻击泄露 key 数量/位置）。
+		// 注意判断必须 != 0：配置含重复 key 时 matched 累积为 2，== 1 会误拒合法 key。
 		matched := 0
 		for _, k := range g.keys {
 			matched |= subtle.ConstantTimeCompare([]byte(key), []byte(k))
 		}
-		if matched == 1 {
+		if matched != 0 {
 			return Identity{APIKeyID: "env-static", Project: "default", Static: true}, 0, ""
 		}
 		if g.st != nil {

@@ -84,6 +84,9 @@ func (l *TaskLogic) Submit(req *types.SubmitReq) (*types.TaskResp, int, error) {
 		if err != nil {
 			return nil, 500, err
 		}
+		if len(created) == 0 {
+			return nil, 500, errors.New("array job creation produced no tasks") // 全部子任务创建失败
+		}
 		// 入队（降级：Redis 不可用时跳过）
 		if l.svcCtx.Queue != nil {
 			for _, ct := range created {
@@ -229,15 +232,17 @@ func (l *TaskLogic) Stats() (*types.StatsResp, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 防御性类型断言：store 契约变化（如返回 nil）时不 panic
+	byPhase, _ := data["byPhase"].(map[string]int)
+	runningByGroup, _ := data["runningByGroup"].(map[string]int)
 	return &types.StatsResp{
-		ByPhase:        data["byPhase"].(map[string]int),
-		RunningByGroup: data["runningByGroup"].(map[string]int),
+		ByPhase:         byPhase,
+		RunningByGroup:  runningByGroup,
 	}, nil
 }
 
 // ---- Cron 定时任务（第一梯队-1，对标 Argo Workflows CronWorkflows）----
 
-// CreateCron 创建定时任务
 // CreateCron 创建定时任务
 func (l *TaskLogic) CreateCron(req *types.CronJobReq) (*types.CronJobResp, error) {
 	if req.ID == "" || req.Expression == "" || req.TaskSpec.Image == "" {

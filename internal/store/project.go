@@ -49,7 +49,7 @@ func (s *pgStore) CreateProject(ctx context.Context, p *model.Project) error {
 func (s *pgStore) GetProject(ctx context.Context, id string) (*model.Project, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+projectColumns+` FROM project WHERE id = $1`, id)
 	p, err := rowToProject(row.Scan)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	return p, err
@@ -59,7 +59,7 @@ func (s *pgStore) GetProject(ctx context.Context, id string) (*model.Project, er
 func (s *pgStore) GetProjectByName(ctx context.Context, name string) (*model.Project, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+projectColumns+` FROM project WHERE name = $1`, name)
 	p, err := rowToProject(row.Scan)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	return p, err
@@ -146,7 +146,7 @@ func (s *pgStore) CreateDashboard(ctx context.Context, d *model.Dashboard) error
 func (s *pgStore) GetDashboard(ctx context.Context, id string) (*model.Dashboard, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+dashboardColumns+` FROM dashboard WHERE id = $1`, id)
 	d, err := rowToDashboard(row.Scan)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	return d, err

@@ -131,10 +131,11 @@ func (c *SemanticCache) Get(ctx context.Context, model string, payload map[strin
 }
 
 // Set 写入缓存（TTL 过期；内存模式超 1000 条按插入顺序淘汰）
-// 仅缓存 temperature==0 的确定性响应（temperature>0 的随机输出被缓存后持续返回陈旧内容）
+// 仅缓存显式 temperature==0 的确定性响应：字段缺失时各厂商缺省多为 1.0（非确定性），
+// 同样不缓存——否则相同 prompt 的后续请求持续拿到陈旧/重复内容。
 func (c *SemanticCache) Set(ctx context.Context, model string, payload map[string]any, body []byte) {
-	// temperature > 0 = 非确定性输出，不缓存
-	if v, ok := payload["temperature"].(float64); ok && v > 0 {
+	// temperature 缺失或 > 0 = 非确定性输出，不缓存
+	if v, ok := payload["temperature"].(float64); !ok || v > 0 {
 		return
 	}
 	key := semanticCacheKey(model, payload)

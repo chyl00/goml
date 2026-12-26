@@ -137,13 +137,22 @@ func ForgotHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			errcode.WriteOK(w, http.StatusOK, types.ForgotResp{})
 			return
 		}
-		token := randomToken(32)
+		token, err := randomToken(32)
+		if err != nil {
+			errcode.WriteError(w, errcode.ErrInternal, "generate reset token failed")
+			return
+		}
 		if err := svcCtx.UserStore.CreateResetToken(r.Context(), req.Username, token, time.Now().Add(30*time.Minute)); err != nil {
 			errcode.WriteError(w, errcode.ErrInternal, "create reset token failed")
 			return
 		}
-		// dev 模式（无邮件通道）：直接回传令牌供前端演示；生产由邮件服务发送
-		errcode.WriteOK(w, http.StatusOK, types.ForgotResp{Token: token})
+		// dev 模式（auth.devResetToken=true，无邮件通道）：回传令牌供前端演示；
+		// 生产模式只返回成功——令牌经邮件/内部通道下发，否则任意用户可重置他人密码。
+		if svcCtx.Config.Auth.DevResetToken {
+			errcode.WriteOK(w, http.StatusOK, types.ForgotResp{Token: token})
+			return
+		}
+		errcode.WriteOK(w, http.StatusOK, types.ForgotResp{})
 	}
 }
 
@@ -204,11 +213,12 @@ func validUsername(name string) bool {
 	return true
 }
 
-// randomToken 生成密码学安全的十六进制令牌
-func randomToken(n int) string {
+// randomToken 生成密码学安全的十六进制令牌；rand 失败时返回错误（fail-closed，
+// 不用可预测的时间戳回退——否则重置令牌可被枚举，配合找回接口直接接管账户）
+func randomToken(n int) (string, error) {
 	b := make([]byte, n)
 	if _, err := rand.Read(b); err != nil {
-		return time.Now().Format("20060102150405")
+		return "", err
 	}
-	return hex.EncodeToString(b)
+	return hex.EncodeToString(b), nil
 }

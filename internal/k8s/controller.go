@@ -40,6 +40,13 @@ func RunController(ctx context.Context, c *Client, namespace string) {
 // 这是 Operator 模式的"level-triggered"实现：不依赖事件序列，
 // 每次 reconcile 看当前状态，把期望（spec）和实际（status）拉齐。
 func reconcile(ctx context.Context, c *Client, namespace string) {
+	// 顶层 recover：控制器在独立 goroutine 的 for 循环里执行，panic 会终止整个进程
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("controller reconcile panic recovered: %v", r)
+		}
+	}()
+
 	// ① 扫描所有 Task CRD（ListCRDs 按 label 过滤平台下发的 CRD）
 	crds, err := c.ListCRDs(ctx, namespace)
 	if err != nil {

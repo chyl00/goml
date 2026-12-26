@@ -418,19 +418,10 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 	// auth：per-route 鉴权中间件。每条路由按 RoleTable 查自己的角色列表构造，
 	// 彻底消除"按具体 URL 反查 pattern"的脆弱匹配（参数化路由永不命中旧实现）。
 	// 未在 RoleTable 中的业务路由：fail-closed（拒绝），防新增路由漏配角色被放行。
-	for i := range routes {
-		key := routes[i].Method + " " + routes[i].Path
-		roles := RoleTable[key]
-		if roles == nil {
-			roles = []string{} // 未配置角色 = 拒绝（fail-closed）
-		}
-		routes[i].Handler = authSvc.AuthMiddleware(roles)(routes[i].Handler)
-	}
-	// metrics.Middleware: func(http.Handler) http.Handler（标准库签名）→ rest.ToMiddleware 转
-	routes = rest.WithMiddleware(rest.ToMiddleware(metrics.Middleware), routes...)
-
-	// 读操作审计中间件：GET 请求记录 actor + resource + timestamp（合规场景）
-	routes = rest.WithMiddleware(rest.ToMiddleware(func(next http.Handler) http.Handler {
+	// 读操作审计中间件：GET 请求记录 actor + resource + timestamp（合规场景）。
+	// 必须包在 auth 之内执行——auth 先把 claims 写入 context，audit 才能读到真实 actor，
+	// 否则 actor 恒为 "anonymous"（此前 audit 在外层，auth.FromContext 必为 nil）。
+	auditMW := func(next http.Handler) http.HandlerFunc {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodGet {
 				actor := "anonymous"
@@ -448,7 +439,18 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 			}
 			next.ServeHTTP(w, r)
 		})
-	}), routes...)
+	}
+	for i := range routes {
+		key := routes[i].Method + " " + routes[i].Path
+		roles := RoleTable[key]
+		if roles == nil {
+			roles = []string{} // 未配置角色 = 拒绝（fail-closed）
+		}
+		// 内层：audit（读已认证 actor）→ 外层：auth 鉴权 + RBAC
+		routes[i].Handler = authSvc.AuthMiddleware(roles)(auditMW(routes[i].Handler))
+	}
+	// metrics.Middleware: func(http.Handler) http.Handler（标准库签名）→ rest.ToMiddleware 转
+	routes = rest.WithMiddleware(rest.ToMiddleware(metrics.Middleware), routes...)
 
 	// OTel 追踪中间件：每个请求创建 span（trace_id 贯穿网关 → 上游 provider）
 	routes = rest.WithMiddleware(rest.ToMiddleware(func(next http.Handler) http.Handler {

@@ -94,7 +94,7 @@ func scanUser(row *sql.Row) (*UserRow, error) {
 	var u UserRow
 	var rolesStr string
 	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &rolesStr, &u.Email, &u.CreatedAt); err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrUserNotFound
 		}
 		return nil, fmt.Errorf("query user: %w", err)
@@ -131,7 +131,7 @@ func (s *pgUserStore) CreateUser(ctx context.Context, username, passwordHash str
 		username, passwordHash, roles, email,
 	).Scan(&id)
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return 0, ErrUserExists
 		}
 		return 0, fmt.Errorf("create user %s: %w", username, err)
@@ -218,31 +218,20 @@ func (s *pgUserStore) CreateResetToken(ctx context.Context, username, token stri
 
 // ConsumeResetToken 消费重置令牌：未使用且未过期才返回 username，并标记已使用
 func (s *pgUserStore) ConsumeResetToken(ctx context.Context, token string) (string, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return "", fmt.Errorf("begin tx: %w", err)
-	}
-	defer tx.Rollback()
 	var username string
-	err = tx.QueryRowContext(ctx,
-		`SELECT username FROM password_reset_tokens
-		 WHERE token = $1 AND used_at IS NULL AND expires_at > now()`,
+	// 原子消费：单条 UPDATE ... WHERE used_at IS NULL ... RETURNING，
+	// READ COMMITTED 下并发双请求只有一个命中（另一个 used_at 已非 NULL），消除双花窗口。
+	err := s.db.QueryRowContext(ctx,
+		`UPDATE password_reset_tokens SET used_at = now()
+		 WHERE token = $1 AND used_at IS NULL AND expires_at > now()
+		 RETURNING username`,
 		token,
 	).Scan(&username)
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrInvalidToken
 		}
-		return "", fmt.Errorf("query reset token: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE password_reset_tokens SET used_at = now() WHERE token = $1`,
-		token,
-	); err != nil {
 		return "", fmt.Errorf("consume reset token: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return "", fmt.Errorf("commit tx: %w", err)
 	}
 	return username, nil
 }

@@ -62,6 +62,12 @@ func RunInferenceController(ctx context.Context, c *Client, namespace string, st
 }
 
 func reconcileInferenceServices(ctx context.Context, c *Client, namespace string, stats TrafficStatsProvider, state *inferenceScaleState) {
+	// 顶层 recover：控制器在独立 goroutine 的 for 循环里执行，panic 会终止整个进程
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("inference controller panic recovered: %v", r)
+		}
+	}()
 	crds, err := c.ListInferenceServiceCRDs(ctx, namespace)
 	if err != nil {
 		log.Printf("inference controller: list crds: %v", err)

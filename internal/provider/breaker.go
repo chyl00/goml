@@ -106,6 +106,16 @@ func (b *Breaker) RecordFailure(provider, model string) BreakerState {
 	return e.state
 }
 
+// RecordAbort 客户端断连等"请求未真正完成"场景：复位半开探测标记但不计失败。
+// 若不调用，probeInFlight 永远为 true，Allow 恒拒绝，该 provider+model 被永久熔断
+// 直到进程重启（janitor 只清理 closed 条目）。
+func (b *Breaker) RecordAbort(provider, model string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.entry(breakerKey(provider, model))
+	e.probeInFlight = false
+}
+
 // State 查询当前状态（用于指标观测）
 func (b *Breaker) State(provider, model string) BreakerState {
 	b.mu.Lock()

@@ -29,6 +29,9 @@ var ErrIllegalTransition = errors.New("illegal phase transition")
 // ErrNoSlot 并发分组名额已满（AcquireSlot 失败）
 var ErrNoSlot = errors.New("no slot available")
 
+// ErrCommitConflict commit 哈希碰撞（同 repo 下 hash 重复）
+var ErrCommitConflict = errors.New("commit hash conflict")
+
 // Store 是 PG 状态机的仓储接口（便于测试时替换为内存实现）。
 // 设计：上层（logic/handler/scheduler）只见接口不见实现，依赖倒置便于单测 mock。
 type Store interface {
@@ -55,9 +58,9 @@ type Store interface {
 	SetInitialPhase(ctx context.Context, id string, depsMet bool, hasConcurrencyGroup bool, limit int) error
 	// AcquireSlot 尝试占用并发分组名额：成功返回 true，名额满返回 false
 	// 参数：group → 并发分组名；limit → 分组上限（running < limit 才 +1）
-	AcquireSlot(ctx context.Context, group string, limit int) (bool, error)
+	AcquireSlot(ctx context.Context, group string, limit, count int) (bool, error)
 	// ReleaseSlot 释放并发分组名额（与 AcquireSlot 配对，任务完成时调用）
-	ReleaseSlot(ctx context.Context, group string) error
+	ReleaseSlot(ctx context.Context, group string, count int) error
 	// Complete 任务完成（终态）：同事务释放 slot + 唤醒依赖此任务的下游
 	// 与 Transition 的区别：Complete 额外处理并发计数和 DAG 唤醒
 	Complete(ctx context.Context, id string, to model.Phase, msg string) error
@@ -513,9 +516,12 @@ func (s *pgStore) SetInitialPhase(ctx context.Context, id string, depsMet bool, 
 //   - 先 INSERT ON CONFLICT DO NOTHING 确保 counter 行存在
 //   - 再 UPDATE concurrency_counter SET running = running + 1 WHERE running < limit
 //   - 影响行数 0 = 名额已满，返回 false
-func (s *pgStore) AcquireSlot(ctx context.Context, group string, limit int) (bool, error) {
-	if group == "" {
-		return true, nil // 无分组：不受限
+func (s *pgStore) AcquireSlot(ctx context.Context, group string, limit, count int) (bool, error) {
+	if group == "" || count <= 0 {
+		return true, nil // 无分组或零需求：不受限
+	}
+	if count > limit {
+		count = limit // 需求超上限不可能满足，直接按上限判定
 	}
 	// 确保 counter 行存在（并发下多请求同时 INSERT，ON CONFLICT 保证不报错）
 	_, _ = s.db.ExecContext(ctx, `
@@ -523,12 +529,13 @@ func (s *pgStore) AcquireSlot(ctx context.Context, group string, limit int) (boo
 		VALUES ($1, 0)
 		ON CONFLICT (concurrency_group) DO NOTHING`, group)
 
-	// 条件 UPDATE：running < limit 才 +1，影响行数 0 = 名额满
+	// 条件 UPDATE：running + count <= limit 才加 count，影响行数 0 = 名额不足。
+	// gang 任务（count=GangSize）必须一次拿全，否则破坏"全有或全无"语义。
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE concurrency_counter
-		SET running = running + 1
-		WHERE concurrency_group = $1 AND running < $2`,
-		group, limit)
+		SET running = running + $2
+		WHERE concurrency_group = $1 AND running + $2 <= $3`,
+		group, count, limit)
 	if err != nil {
 		return false, err
 	}
@@ -536,19 +543,19 @@ func (s *pgStore) AcquireSlot(ctx context.Context, group string, limit int) (boo
 	if err != nil {
 		return false, err
 	}
-	return n > 0, nil // n>0 = 拿到名额
+	return n > 0, nil // n>0 = 拿到全部名额
 }
 
-// ReleaseSlot 释放并发分组名额（与 AcquireSlot 配对）
-func (s *pgStore) ReleaseSlot(ctx context.Context, group string) error {
-	if group == "" {
-		return nil // 无分组：无需释放
+// ReleaseSlot 释放并发分组名额（与 AcquireSlot 配对，count 与获取时一致）
+func (s *pgStore) ReleaseSlot(ctx context.Context, group string, count int) error {
+	if group == "" || count <= 0 {
+		return nil // 无分组或零需求：无需释放
 	}
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE concurrency_counter
-		SET running = running - 1
-		WHERE concurrency_group = $1 AND running > 0`,
-		group)
+		SET running = running - $2
+		WHERE concurrency_group = $1 AND running >= $2`,
+		group, count)
 	return err
 }
 
@@ -597,13 +604,18 @@ func (s *pgStore) Complete(ctx context.Context, id string, to model.Phase, msg s
 		return err
 	}
 
-	// 3. 释放并发名额（同事务，保证计数不漂移）
+	// 3. 释放并发名额（同事务，保证计数不漂移）。
+	// gang 任务获取时占 GangSize 席，必须按 GangSize 释放，否则计数永久漂移。
 	if t.ConcurrencyGroup != "" {
+		release := 1
+		if t.GangSize > 1 {
+			release = t.GangSize
+		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE concurrency_counter
-			SET running = running - 1
-			WHERE concurrency_group = $1 AND running > 0`,
-			t.ConcurrencyGroup); err != nil {
+			SET running = running - $2
+			WHERE concurrency_group = $1 AND running >= $2`,
+			t.ConcurrencyGroup, release); err != nil {
 			return err
 		}
 	}
@@ -851,7 +863,7 @@ func (s *pgStore) RetryFailed(ctx context.Context, id string) error {
 
 	res, err := tx.ExecContext(ctx, `
 		UPDATE task SET phase = 'Pending', job_name = NULL, terminal_at = NULL,
-		               message = '', updated_at = now()
+		               message = '', cancel_requested = FALSE, updated_at = now()
 		WHERE id = $1 AND phase = 'Failed'`, id)
 	if err != nil {
 		return err

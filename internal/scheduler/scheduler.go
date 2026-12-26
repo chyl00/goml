@@ -56,6 +56,14 @@ func Run(ctx context.Context, cfg *config.Config, st store.Store) {
 // 设计：每一步独立执行，单步失败不影响其他步骤（best-effort 调度）。
 // 参数：ctx → 上下文；cfg → 配置；st → 仓储接口
 func tick(ctx context.Context, cfg *config.Config, st store.Store) {
+	// 顶层 recover：tick 在独立 goroutine 的 for 循环里执行，任一步骤 panic
+	// 都会终止整个进程（Go 语义），单步失败必须只记日志不杀进程。
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("scheduler tick panic recovered: %v", r)
+		}
+	}()
+
 	// ⓪ Cron 定时任务触发（第一梯队-1，对标 Argo Workflows CronWorkflows）
 	// 到点自动创建任务，cronEnabled=false 时跳过
 	checkCron(ctx, cfg, st)
@@ -240,16 +248,20 @@ func wakeGang(ctx context.Context, cfg *config.Config, st store.Store) {
 		if t.GangSize <= 1 {
 			continue // 非 Gang 任务，跳过（普通任务由 wakeQueued 处理）
 		}
-		// Gang 任务用 gangSize 作为所需名额数（全有或全无）
-		// AcquireSlot(group, gangSize)：尝试占用 gangSize 个并发名额
-		ok, err := st.AcquireSlot(ctx, t.ConcurrencyGroup, t.GangSize)
+		// Gang 任务用 gangSize 作为所需名额数（全有或全无）。
+		// AcquireSlot(group, limit, count)：一次拿全 gangSize 席，否则全等。
+		gangLimit := 100 // 分组上限默认（无配置时）
+		if l, ok := cfg.Scheduler.ConcurrencyLimits[t.ConcurrencyGroup]; ok && l > 0 {
+			gangLimit = l
+		}
+		ok, err := st.AcquireSlot(ctx, t.ConcurrencyGroup, gangLimit, t.GangSize)
 		if err != nil || !ok {
 			continue // 名额不够，下个 tick 再试（保持 Queued）
 		}
 		// 拿到全部名额：Transition Queued→Running
 		if err := st.Transition(ctx, t.ID, model.PhaseQueued, model.PhaseRunning, "gang slot acquired"); err != nil {
-			// 转移失败：释放刚拿到的名额（防名额泄漏）
-			_ = st.ReleaseSlot(ctx, t.ConcurrencyGroup)
+			// 转移失败：释放刚拿到的名额（防名额泄漏，按 gangSize 释放）
+			_ = st.ReleaseSlot(ctx, t.ConcurrencyGroup, t.GangSize)
 		}
 	}
 }
@@ -282,10 +294,9 @@ func preempt(ctx context.Context, cfg *config.Config, st store.Store) {
 	if l, ok := cfg.Scheduler.ConcurrencyLimits[highest.ConcurrencyGroup]; ok && l > 0 {
 		limit = l // 用配置的分组上限
 	}
-	ok, _ := st.AcquireSlot(ctx, highest.ConcurrencyGroup, limit)
-	if ok {
-		return // 拿到名额，无需抢占
-	}
+	// 注意：不能在此试探性 AcquireSlot——AcquireSlot 是真实占用名额（UPDATE running+1），
+	// 拿了不 Transition/Release 就是每 tick 泄漏 1 个名额，最终整组死锁。
+	// 名额由 wakeQueued 在 Queued→Running 时正常获取；抢占只负责取消低优任务释放名额。
 	_ = limit // limit 用于日志（保留引用避免 unused 编译错误）
 	// 没拿到名额：找同分组低优 Running 任务抢占
 	running, err := st.List(ctx, string(model.PhaseRunning), 100, 0)
@@ -320,12 +331,15 @@ func wakeQueued(ctx context.Context, cfg *config.Config, st store.Store) {
 		return
 	}
 	for _, t := range tasks {
+		if t.GangSize > 1 {
+			continue // Gang 任务由 wakeGang 按 GangSize 全有或全无处理，此处只占 1 席会破坏语义
+		}
 		limit := 100 // 默认上限（无分组配置时）
 		if l, ok := cfg.Scheduler.ConcurrencyLimits[t.ConcurrencyGroup]; ok && l > 0 {
 			limit = l // 用配置的分组上限
 		}
-		// AcquireSlot：尝试占用并发名额（Redis INCR + 上限检查）
-		ok, err := st.AcquireSlot(ctx, t.ConcurrencyGroup, limit)
+		// AcquireSlot：尝试占用 1 个并发名额
+		ok, err := st.AcquireSlot(ctx, t.ConcurrencyGroup, limit, 1)
 		if err != nil {
 			log.Printf("scheduler: acquire slot %s: %v", t.ID, err)
 			continue
@@ -336,7 +350,7 @@ func wakeQueued(ctx context.Context, cfg *config.Config, st store.Store) {
 		// 拿到名额：Transition Queued→Running
 		if err := st.Transition(ctx, t.ID, model.PhaseQueued, model.PhaseRunning, "slot acquired"); err != nil {
 			// 转移失败（可能已被并发改走）：释放刚拿到的名额（防泄漏）
-			_ = st.ReleaseSlot(ctx, t.ConcurrencyGroup)
+			_ = st.ReleaseSlot(ctx, t.ConcurrencyGroup, 1)
 			log.Printf("scheduler: transition queued→running %s: %v", t.ID, err)
 		}
 	}
