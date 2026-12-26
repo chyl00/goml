@@ -20,6 +20,7 @@ import (
 	"math"
 	"net/http"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -55,16 +56,19 @@ import (
 // concurrencyLimit 单个并发分组允许同时运行的任务数上限
 const concurrencyLimit = 100
 
-// spaFS 包装内嵌 dist/：文件存在则返回原文件，否则回退 index.html。
-// 前端 history 模式路由（/web/login、/web/tasks 等）无对应静态文件，
-// 由前端路由接管，避免直接访问深链路由时 http.FileServer 返回 404。
+// spaFS 包装内嵌 dist/：文件存在则返回原文件；路由请求（无扩展名，如
+// /web/login、/web/tasks）回退 index.html 由前端路由接管；带扩展名的静态资源
+// 缺失时返回真实 404（避免把 HTML 当 JS/CSS 返回给浏览器导致 MIME 解析错误）。
 type spaFS struct{ inner fs.FS }
 
 func (s spaFS) Open(name string) (fs.File, error) {
 	if f, err := s.inner.Open(name); err == nil {
 		return f, nil
 	}
-	return s.inner.Open("index.html")
+	if filepath.Ext(name) == "" {
+		return s.inner.Open("index.html")
+	}
+	return nil, fs.ErrNotExist
 }
 
 func main() {
