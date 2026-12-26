@@ -2,6 +2,8 @@ package config
 
 import (
 	"os"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -48,6 +50,48 @@ func TestSchedulerEnvBinding(t *testing.T) {
 	}
 }
 
+// TestEnvBindingTable 校验 envBindings 表结构：
+// 1. 键名与环境变量名非空且各自唯一（重复 env 名会静默遮蔽另一个键的绑定）
+// 2. 命名约定：viper 键的层级前缀应与环境变量名对齐（scheduler.* → SCHEDULER_*），
+//    防 "SIMULATE" vs "SCHEDULER_SIMULATE" 这类错配静默失效复发。
+func TestEnvBindingTable(t *testing.T) {
+	seenKey := map[string]bool{}
+	seenEnv := map[string]bool{}
+	for _, b := range envBindings {
+		key, env := b[0], b[1]
+		if key == "" || env == "" {
+			t.Errorf("envBindings 存在空条目: %v", b)
+		}
+		if seenKey[key] {
+			t.Errorf("viper 键重复绑定: %s", key)
+		}
+		seenKey[key] = true
+		if seenEnv[env] {
+			t.Errorf("环境变量名重复绑定（会静默遮蔽）: %s", env)
+		}
+		seenEnv[env] = true
+		// 命名约定：key 的第一段（module）应体现在 env 大写形式中。
+		// 缩写白名单：database→DB、training→TRAIN 为历史约定的缩写形式。
+		module := key
+		if i := strings.IndexByte(key, '.'); i >= 0 {
+			module = key[:i]
+		}
+		abbr, ok := moduleAbbrev[module]
+		if !ok {
+			abbr = strings.ToUpper(module)
+		}
+		if !strings.Contains(env, abbr) {
+			t.Errorf("命名约定违反：键 %s 的模块 %s（缩写 %s）未体现在环境变量 %s（层级错配风险）", key, module, abbr, env)
+		}
+	}
+}
+
+// moduleAbbrev 模块名 → 环境变量缩写白名单（历史约定）
+var moduleAbbrev = map[string]string{
+	"database": "DB",
+	"training": "TRAIN",
+}
+
 // TestEffectiveLines 验证启动回显反映最终生效值（env 覆盖应体现在回显行中）。
 // 运维依赖此回显核对部署意图：曾因 env 绑定名不匹配导致 simulate 静默失效，
 // 而启动日志毫无异常——回显后同类问题在启动阶段即可发现。
@@ -71,14 +115,7 @@ func TestEffectiveLines(t *testing.T) {
 		"scheduler.tickIntervalMs=250",
 	}
 	for _, w := range want {
-		found := false
-		for _, l := range lines {
-			if l == w {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !slices.Contains(lines, w) {
 			t.Errorf("effective lines 缺少 %q（回显未反映 env 覆盖值）", w)
 		}
 	}

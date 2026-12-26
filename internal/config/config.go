@@ -262,6 +262,49 @@ func (c *Config) EffectiveLines() []string {
 	}
 }
 
+// envBindings 配置键 → 环境变量名对照表（表驱动集中管理）。
+// 设计动机：此前 28 项 BindEnv 散落在 Load() 中，新增键容易漏绑或绑错名——
+// 曾因 "SIMULATE" vs "SCHEDULER_SIMULATE" 名字不匹配导致 simulate 开关静默失效。
+// 收敛为单表后：新增绑定只需加一行；TestEnvBindingTable 校验键名/环境变量名唯一性。
+// 约定：环境变量名与 viper 键的层级前缀对齐（scheduler.* → SCHEDULER_*），防同类错配。
+var envBindings = [][2]string{
+	{"database.host", "DB_HOST"},
+	{"database.port", "DB_PORT"},
+	{"database.user", "DB_USER"},
+	{"database.password", "DB_PASSWORD"},
+	{"database.dbname", "DB_NAME"},
+	{"database.sslmode", "DB_SSLMODE"},
+	{"addr", "ADDR"},
+	{"k8s.namespace", "K8S_NAMESPACE"},
+	{"redis.addr", "REDIS_ADDR"},
+	{"redis.password", "REDIS_PASSWORD"},
+	{"redis.db", "REDIS_DB"},
+	{"auth.secret", "AUTH_SECRET"},
+	{"auth.ttlHours", "AUTH_TTL_HOURS"},
+	{"scheduler.simulate", "SCHEDULER_SIMULATE"},
+	{"scheduler.tickInterval", "SCHEDULER_TICK_INTERVAL"},
+	{"scheduler.cronEnabled", "SCHEDULER_CRON_ENABLED"},
+	{"scheduler.terminalTtlHours", "SCHEDULER_TERMINAL_TTL_HOURS"},
+	{"mlflow.trackingUri", "MLFLOW_TRACKING_URI"},
+	{"mlflow.podTrackingUri", "MLFLOW_POD_TRACKING_URI"},
+	{"minio.endpoint", "MINIO_ENDPOINT"},
+	{"minio.podEndpoint", "MINIO_POD_ENDPOINT"},
+	{"minio.accessKey", "MINIO_ACCESS_KEY"},
+	{"minio.secretKey", "MINIO_SECRET_KEY"},
+	{"training.image", "TRAIN_IMAGE"},
+	{"training.namespace", "TRAIN_NAMESPACE"},
+	{"gateway.apiKeys", "GATEWAY_API_KEYS"},
+	{"gateway.timeoutSeconds", "GATEWAY_TIMEOUT_SECONDS"},
+	{"gateway.queueTimeoutMs", "GATEWAY_QUEUE_TIMEOUT_MS"},
+}
+
+// bindAllEnv 按表逐项 BindEnv（viper 绑定环境变量覆盖）
+func bindAllEnv() {
+	for _, b := range envBindings {
+		viper.BindEnv(b[0], b[1])
+	}
+}
+
 // Load 读取配置文件 + 默认值 + 环境变量覆盖，末尾把 addr 拆分灌进 RestConf。
 // Config 文件路径优先级：CONFIG_PATH env > configs/config.yml > 当前目录 config.yml > 默认值。
 func Load() (*Config, error) {
@@ -323,35 +366,8 @@ func Load() (*Config, error) {
 	viper.SetDefault("tracing.exporter", "")
 	viper.SetDefault("tracing.sampleRatio", 1.0)
 
-	// ---- 环境变量绑定 ----
-	viper.BindEnv("database.host", "DB_HOST")
-	viper.BindEnv("database.port", "DB_PORT")
-	viper.BindEnv("database.user", "DB_USER")
-	viper.BindEnv("database.password", "DB_PASSWORD")
-	viper.BindEnv("database.dbname", "DB_NAME")
-	viper.BindEnv("database.sslmode", "DB_SSLMODE")
-	viper.BindEnv("addr", "ADDR")
-	viper.BindEnv("k8s.namespace", "K8S_NAMESPACE")
-	viper.BindEnv("redis.addr", "REDIS_ADDR")
-	viper.BindEnv("redis.password", "REDIS_PASSWORD")
-	viper.BindEnv("redis.db", "REDIS_DB")
-	viper.BindEnv("auth.secret", "AUTH_SECRET")
-	viper.BindEnv("auth.ttlHours", "AUTH_TTL_HOURS")
-	viper.BindEnv("scheduler.simulate", "SCHEDULER_SIMULATE")
-	viper.BindEnv("scheduler.tickInterval", "SCHEDULER_TICK_INTERVAL")
-	viper.BindEnv("scheduler.cronEnabled", "SCHEDULER_CRON_ENABLED")
-	viper.BindEnv("scheduler.terminalTtlHours", "SCHEDULER_TERMINAL_TTL_HOURS")
-	viper.BindEnv("mlflow.trackingUri", "MLFLOW_TRACKING_URI")
-	viper.BindEnv("mlflow.podTrackingUri", "MLFLOW_POD_TRACKING_URI")
-	viper.BindEnv("minio.endpoint", "MINIO_ENDPOINT")
-	viper.BindEnv("minio.podEndpoint", "MINIO_POD_ENDPOINT")
-	viper.BindEnv("minio.accessKey", "MINIO_ACCESS_KEY")
-	viper.BindEnv("minio.secretKey", "MINIO_SECRET_KEY")
-	viper.BindEnv("training.image", "TRAIN_IMAGE")
-	viper.BindEnv("training.namespace", "TRAIN_NAMESPACE")
-	viper.BindEnv("gateway.apiKeys", "GATEWAY_API_KEYS")
-	viper.BindEnv("gateway.timeoutSeconds", "GATEWAY_TIMEOUT_SECONDS")
-	viper.BindEnv("gateway.queueTimeoutMs", "GATEWAY_QUEUE_TIMEOUT_MS")
+	// ---- 环境变量绑定（表驱动，见 envBindings）----
+	bindAllEnv()
 
 	if path := os.Getenv("CONFIG_PATH"); path != "" {
 		viper.SetConfigFile(path)
