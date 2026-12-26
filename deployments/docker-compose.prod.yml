@@ -162,29 +162,31 @@ services:
 
   # ---- GPU 推理（vLLM，OpenAI 兼容）：模型下载较重，按需 --profile llm 启动 ----
   vllm:
-    image: vllm/vllm-openai:v0.6.6
+    image: vllm/vllm-openai:v0.36.0
     container_name: vllm-server
     profiles: ["llm"]
     gpus: all
     ipc: host
+    volumes:
+      - /home/cyl/vLLM-Qwen/models:/models:ro # 60 服务器本地模型（只读挂载）
     environment:
       HF_ENDPOINT: https://hf-mirror.com
       VLLM_ATTENTION_BACKEND: XFORMERS
     command:
       - --model
-      - Qwen/Qwen2.5-0.5B-Instruct
+      - /models/Qwen2-7B-Instruct
       - --served-model-name
-      - qwen2.5-0.5b
+      - qwen-7b
       - --host
       - 0.0.0.0
       - --port
       - "8000"
       - --dtype
-      - float16
+      - bfloat16
       - --max-model-len
-      - "2048"
+      - "4096"
       - --gpu-memory-utilization
-      - "0.55"
+      - "0.95"
       - --enable-prefix-caching
       - --enforce-eager
       - --disable-frontend-multiprocessing
