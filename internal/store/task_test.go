@@ -2,102 +2,13 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
-
-	_ "github.com/jackc/pgx/v5/stdlib" // pgx 驱动注册到 database/sql
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	"base/internal/model"
 )
-
-// setupTestDB 用 testcontainers-go 起 PostgreSQL，跑全部 migrations，返回 store
-func setupTestDB(t *testing.T) Store {
-	t.Helper()
-	ctx := context.Background()
-
-	req := testcontainers.GenericContainerRequest{
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        "postgres:16-alpine",
-			ExposedPorts: []string{"5432/tcp"},
-			Env: map[string]string{
-				"POSTGRES_USER":     "postgres",
-				"POSTGRES_PASSWORD": "postgres",
-				"POSTGRES_DB":       "compute",
-			},
-			WaitingFor: wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(30 * time.Second),
-		},
-		Started: true,
-	}
-	container, err := testcontainers.GenericContainer(ctx, req)
-	if err != nil {
-		t.Fatalf("start postgres container: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = container.Terminate(ctx)
-	})
-
-	host, err := container.Host(ctx)
-	if err != nil {
-		t.Fatalf("container host: %v", err)
-	}
-	port, err := container.MappedPort(ctx, "5432")
-	if err != nil {
-		t.Fatalf("mapped port: %v", err)
-	}
-
-	dsn := fmt.Sprintf("postgres://postgres:postgres@%s:%s/compute?sslmode=disable", host, port.Port())
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-
-	if err := db.Ping(); err != nil {
-		// 容器日志已就绪但 DB 连接可能尚未可用，重试 5 次
-		var pingErr error
-		for i := 0; i < 5; i++ {
-			time.Sleep(2 * time.Second)
-			if pingErr = db.Ping(); pingErr == nil {
-				break
-			}
-		}
-		if pingErr != nil {
-			t.Fatalf("ping db after retries: %v", pingErr)
-		}
-	}
-
-	// 跑 migrations（按文件名排序执行）
-	migrationsDir := "../../migrations"
-	entries, err := os.ReadDir(migrationsDir)
-	if err != nil {
-		t.Fatalf("read migrations dir: %v", err)
-	}
-	for _, e := range entries {
-		if filepath.Ext(e.Name()) != ".sql" {
-			continue
-		}
-		path := filepath.Join(migrationsDir, e.Name())
-		content, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read migration %s: %v", e.Name(), err)
-		}
-		if _, err := db.ExecContext(ctx, string(content)); err != nil {
-			t.Fatalf("run migration %s: %v", e.Name(), err)
-		}
-	}
-
-	return New(db)
-}
 
 // TestConcurrentTransition 并发回写测试：10 goroutine 同时 Transition 同一 task，
 // 断言只有 1 次成功、9 次 ErrIllegalTransition、task_event 表仅 1 行
