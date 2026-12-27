@@ -18,8 +18,8 @@ import (
 	"base/internal/constants" // APIPrefix 等集中常量
 	"base/internal/metrics"   // Prometheus 指标中间件
 	"base/internal/ratelimit" // API 限流中间件（对标 AWS Batch TPS）
-	"base/internal/swagger"   // OpenAPI 文档 + Swagger UI（免鉴权）
 	"base/internal/svc"       // 依赖容器
+	"base/internal/swagger"   // OpenAPI 文档 + Swagger UI（免鉴权）
 )
 
 // RoleTable 是路由 pattern → 所需角色列表（auth 中间件查这张表做 RBAC）。
@@ -192,7 +192,7 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 	// ---- Swagger UI（免鉴权）：浏览器访问 /swagger 直接浏览交互式 API 文档 ----
 	server.AddRoute(rest.Route{
 		Method: http.MethodGet,
-		Path:  "/swagger/",
+		Path:   "/swagger/",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Write(swagger.UIHTML())

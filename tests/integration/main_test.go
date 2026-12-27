@@ -14,7 +14,9 @@ import (
 
 // TestMain 集成测试入口：连接 PG（env 驱动），运行迁移，执行全部测试后清理。
 // 环境变量：
-//   TEST_PG_DSN — PostgreSQL DSN（必需，如 postgres://user:pass@host:5432/db?sslmode=disable）
+//
+//	TEST_PG_DSN — PostgreSQL DSN（必需，如 postgres://user:pass@host:5432/db?sslmode=disable）
+//
 // 未设置时跳过全部集成测试（CI 非 Docker 环境不阻塞）。
 func TestMain(m *testing.M) {
 	dsn := os.Getenv("TEST_PG_DSN")

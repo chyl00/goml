@@ -51,9 +51,9 @@ func TestSchedulerEnvBinding(t *testing.T) {
 }
 
 // TestEnvBindingTable 校验 envBindings 表结构：
-// 1. 键名与环境变量名非空且各自唯一（重复 env 名会静默遮蔽另一个键的绑定）
-// 2. 命名约定：viper 键的层级前缀应与环境变量名对齐（scheduler.* → SCHEDULER_*），
-//    防 "SIMULATE" vs "SCHEDULER_SIMULATE" 这类错配静默失效复发。
+//  1. 键名与环境变量名非空且各自唯一（重复 env 名会静默遮蔽另一个键的绑定）
+//  2. 命名约定：viper 键的层级前缀应与环境变量名对齐（scheduler.* → SCHEDULER_*），
+//     防 "SIMULATE" vs "SCHEDULER_SIMULATE" 这类错配静默失效复发。
 func TestEnvBindingTable(t *testing.T) {
 	seenKey := map[string]bool{}
 	seenEnv := map[string]bool{}

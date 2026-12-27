@@ -167,16 +167,16 @@ type SchedulerConfig struct {
 
 // ElasticScalingConfig 弹性伸缩配置（第三梯队-13）
 type ElasticScalingConfig struct {
-	Enabled            bool    `yaml:"enabled" json:"enabled"`                       // 是否启用弹性伸缩
-	MinReplicas        int     `yaml:"minReplicas" json:"minReplicas"`               // 最小 worker 副本数
-	MaxReplicas        int     `yaml:"maxReplicas" json:"maxReplicas"`               // 最大 worker 副本数
+	Enabled     bool `yaml:"enabled" json:"enabled"`         // 是否启用弹性伸缩
+	MinReplicas int  `yaml:"minReplicas" json:"minReplicas"` // 最小 worker 副本数
+	MaxReplicas int  `yaml:"maxReplicas" json:"maxReplicas"` // 最大 worker 副本数
 	// ScaleUpThreshold 扩容阈值：量纲为"队列深度 / maxReplicas"的比值（0-1，非绝对计数）。
 	// 队列深度占比 > 此值时扩容（如 0.8 = 队列已积压到最大容量的 80%）。旧注释误写为
 	// "队列深度 > 此值"，会让运维以为是绝对计数而填 80 之类——量纲澄清为比值。
-	ScaleUpThreshold   float64 `yaml:"scaleUpThreshold" json:"scaleUpThreshold"`
+	ScaleUpThreshold float64 `yaml:"scaleUpThreshold" json:"scaleUpThreshold"`
 	// ScaleDownThreshold 缩容阈值：同为队列深度占比（0-1），< 此值时缩容（如 0.2）。
 	ScaleDownThreshold float64 `yaml:"scaleDownThreshold" json:"scaleDownThreshold"`
-	CooldownSeconds    int     `yaml:"cooldownSeconds" json:"cooldownSeconds"`       // 伸缩冷却期（秒）
+	CooldownSeconds    int     `yaml:"cooldownSeconds" json:"cooldownSeconds"` // 伸缩冷却期（秒）
 }
 
 // QuotaConfig 租户资源配额（对标阿里云 RAM / AWS IAM 配额管理）
@@ -233,9 +233,9 @@ type Config struct {
 // DSN 拼接 pgx 可用的连接串（URL 编码 user/password，含 @ : / 等特殊字符不破坏解析）
 func (d DatabaseConfig) DSN() string {
 	u := &url.URL{
-		Scheme: "postgres",
-		Host:   fmt.Sprintf("%s:%d", d.Host, d.Port),
-		Path:   d.DBName,
+		Scheme:   "postgres",
+		Host:     fmt.Sprintf("%s:%d", d.Host, d.Port),
+		Path:     d.DBName,
 		RawQuery: "sslmode=" + d.SSLMode,
 	}
 	if d.User != "" || d.Password != "" {
@@ -355,7 +355,7 @@ func Load() (*Config, error) {
 	viper.SetDefault("redis.db", 0)
 	viper.SetDefault("auth.secret", "dev-secret-change-in-production") // 生产必须通过 AUTH_SECRET 环境变量覆盖
 	viper.SetDefault("auth.ttlHours", 24)
-	viper.SetDefault("auth.devResetToken", false) // 密码找回令牌仅 dev 模式回传，生产必须 false
+	viper.SetDefault("auth.devResetToken", false)      // 密码找回令牌仅 dev 模式回传，生产必须 false
 	viper.SetDefault("scheduler.simulate", false)      // 生产默认关闭学习模式
 	viper.SetDefault("scheduler.tickInterval", 500)    // 默认 500ms
 	viper.SetDefault("scheduler.terminalTTLHours", 24) // 终态任务保留 24h

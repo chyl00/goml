@@ -102,17 +102,17 @@ func TestCacheMarkDone(t *testing.T) {
 	ctx := context.Background()
 
 	id := fmt.Sprintf("task-%d", time.Now().UnixNano())
-	_ = cli.Del(ctx, "compute:done:"+id).Err()
+	_ = cli.Del(ctx, "compute:done:task:"+id).Err()
 
 	// 未打标：miss（回源 PG 路径）
-	if c.IsDone(ctx, id) {
+	if c.IsDone(ctx, "task", id) {
 		t.Fatal("is done before mark: want miss")
 	}
 	// 打标后：命中
-	if err := c.MarkDone(ctx, id); err != nil {
+	if err := c.MarkDone(ctx, "task", id); err != nil {
 		t.Fatalf("mark done: %v", err)
 	}
-	if !c.IsDone(ctx, id) {
+	if !c.IsDone(ctx, "task", id) {
 		t.Fatal("is done after mark: want hit")
 	}
 }

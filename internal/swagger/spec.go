@@ -17,32 +17,32 @@ import (
 
 // Route 一条 API 路由的文档元数据。
 type Route struct {
-	Method  string        // GET/POST/PUT/DELETE
-	Path    string        // 完整路径（含 /api/v1 前缀）
-	Summary string        // 端点说明
-	Req     reflect.Type  // 请求体类型（GET/DELETE 通常为路径参数类型，可为 nil）
-	Resp    reflect.Type  // 响应 data 载荷类型（nil = 通用 object）
-	Role    string        // 所需角色（admin/viewer/submit；空 = 免鉴权）
-	SSE     bool          // 是否流式（SSE）响应
+	Method  string       // GET/POST/PUT/DELETE
+	Path    string       // 完整路径（含 /api/v1 前缀）
+	Summary string       // 端点说明
+	Req     reflect.Type // 请求体类型（GET/DELETE 通常为路径参数类型，可为 nil）
+	Resp    reflect.Type // 响应 data 载荷类型（nil = 通用 object）
+	Role    string       // 所需角色（admin/viewer/submit；空 = 免鉴权）
+	SSE     bool         // 是否流式（SSE）响应
 }
 
 // OpenAPI 3.0 文档根对象
 type openAPIDoc struct {
-	OpenAPI    string                 `json:"openapi"`
-	Info       map[string]any         `json:"info"`
-	Servers    []map[string]any       `json:"servers"`
+	OpenAPI    string                   `json:"openapi"`
+	Info       map[string]any           `json:"info"`
+	Servers    []map[string]any         `json:"servers"`
 	Paths      map[string]map[string]op `json:"paths"`
-	Components map[string]any         `json:"components,omitempty"`
+	Components map[string]any           `json:"components,omitempty"`
 }
 
 // op 单个操作
 type op struct {
-	Summary     string     `json:"summary"`
-	OperationID string     `json:"operationId"`
+	Summary     string         `json:"summary"`
+	OperationID string         `json:"operationId"`
 	Responses   map[string]any `json:"responses"`
-	Tags        []string   `json:"tags,omitempty"`
-	Parameters  []param    `json:"parameters,omitempty"`
-	RequestBody any        `json:"requestBody,omitempty"`
+	Tags        []string       `json:"tags,omitempty"`
+	Parameters  []param        `json:"parameters,omitempty"`
+	RequestBody any            `json:"requestBody,omitempty"`
 }
 
 type param struct {
@@ -54,15 +54,15 @@ type param struct {
 }
 
 type schema struct {
-	Type          string             `json:"type,omitempty"`
-	Format        string             `json:"format,omitempty"`
-	Items         *schema            `json:"items,omitempty"`
-	Properties    map[string]*schema `json:"properties,omitempty"`
-	Required      []string           `json:"required,omitempty"`
-	AdditionalProps *schema          `json:"additionalProperties,omitempty"`
-	Ref           string             `json:"$ref,omitempty"`
-	Description   string             `json:"description,omitempty"`
-	Enum          []string           `json:"enum,omitempty"`
+	Type            string             `json:"type,omitempty"`
+	Format          string             `json:"format,omitempty"`
+	Items           *schema            `json:"items,omitempty"`
+	Properties      map[string]*schema `json:"properties,omitempty"`
+	Required        []string           `json:"required,omitempty"`
+	AdditionalProps *schema            `json:"additionalProperties,omitempty"`
+	Ref             string             `json:"$ref,omitempty"`
+	Description     string             `json:"description,omitempty"`
+	Enum            []string           `json:"enum,omitempty"`
 }
 
 // ---- 反射：从 reflect.Type 构建 schema ----

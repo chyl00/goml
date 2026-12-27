@@ -236,8 +236,8 @@ func (l *TaskLogic) Stats() (*types.StatsResp, error) {
 	byPhase, _ := data["byPhase"].(map[string]int)
 	runningByGroup, _ := data["runningByGroup"].(map[string]int)
 	return &types.StatsResp{
-		ByPhase:         byPhase,
-		RunningByGroup:  runningByGroup,
+		ByPhase:        byPhase,
+		RunningByGroup: runningByGroup,
 	}, nil
 }
 
