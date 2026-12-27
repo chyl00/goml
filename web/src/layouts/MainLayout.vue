@@ -138,7 +138,7 @@ function onUserMenuClick({ key }: { key: string }) {
               v-for="item in g.items"
               :key="item.key"
               mode="inline"
-              :class="{ active: activeKey === item.key }"
+              :selected-keys="activeKey === item.key ? [item.key] : []"
               @click="go(item.key)"
             >
               <a-menu-item :key="item.key">
@@ -164,7 +164,7 @@ function onUserMenuClick({ key }: { key: string }) {
               v-for="item in g.items"
               :key="item.key"
               mode="inline"
-              :class="{ active: activeKey === item.key }"
+              :selected-keys="activeKey === item.key ? [item.key] : []"
               @click="go(item.key)"
             >
               <a-menu-item :key="item.key">
