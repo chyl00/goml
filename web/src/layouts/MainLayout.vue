@@ -17,9 +17,11 @@ const auth = useAuthStore()
 // 响应式：≤1024px 折叠为图标；≤768px 抽屉式
 const collapsed = ref(window.innerWidth <= 1024)
 const mobileOpen = ref(false)
+const isMobile = ref(window.innerWidth <= 768)
 
 function onResize() {
   collapsed.value = window.innerWidth <= 1024
+  isMobile.value = window.innerWidth <= 768
   if (window.innerWidth > 768) mobileOpen.value = false
 }
 onMounted(() => {
@@ -116,6 +118,7 @@ function onUserMenuClick({ key }: { key: string }) {
     <div v-if="mobileOpen" class="scrim" @click="mobileOpen = false" />
 
     <a-drawer
+      v-if="isMobile"
       v-model:open="mobileOpen"
       placement="left"
       :width="260"
