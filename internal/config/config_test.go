@@ -92,6 +92,58 @@ var moduleAbbrev = map[string]string{
 	"training": "TRAIN",
 }
 
+// TestExtendedEnvBinding 验证重构后补全的 gateway/tracing/scheduler.elasticScaling
+// 绑定端到端生效（不仅表结构合法，env 覆盖要真正落到结构体字段）。
+// 背景：原表仅覆盖 28 项，gateway 熔断/重试/灰度、elasticScaling、ai、tracing 等
+// 24 个键无 env 覆盖路径——容器化部署时无法通过 env 调参，只能改 yaml 再重建镜像。
+func TestExtendedEnvBinding(t *testing.T) {
+	os.Setenv("AUTH_SECRET", "test-secret-for-extended-binding")
+	defer os.Unsetenv("AUTH_SECRET")
+	os.Setenv("DB_NAME", "compute")
+	defer os.Unsetenv("DB_NAME")
+
+	os.Setenv("GATEWAY_MAX_RETRIES", "3")
+	defer os.Unsetenv("GATEWAY_MAX_RETRIES")
+	os.Setenv("GATEWAY_CANARY_AUTO_ROLLBACK", "false")
+	defer os.Unsetenv("GATEWAY_CANARY_AUTO_ROLLBACK")
+	os.Setenv("SCHEDULER_ELASTIC_SCALING_ENABLED", "true")
+	defer os.Unsetenv("SCHEDULER_ELASTIC_SCALING_ENABLED")
+	os.Setenv("SCHEDULER_ELASTIC_SCALING_MAX_REPLICAS", "20")
+	defer os.Unsetenv("SCHEDULER_ELASTIC_SCALING_MAX_REPLICAS")
+	os.Setenv("TRACING_ENABLED", "true")
+	defer os.Unsetenv("TRACING_ENABLED")
+	os.Setenv("TRACING_SAMPLE_RATIO", "0.1")
+	defer os.Unsetenv("TRACING_SAMPLE_RATIO")
+	os.Setenv("AI_ASSIST_MODEL", "qwen-turbo")
+	defer os.Unsetenv("AI_ASSIST_MODEL")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.Gateway.MaxRetries != 3 {
+		t.Errorf("GATEWAY_MAX_RETRIES=3 应绑定 gateway.maxRetries=3，实际 %d", cfg.Gateway.MaxRetries)
+	}
+	if cfg.Gateway.CanaryAutoRollback {
+		t.Error("GATEWAY_CANARY_AUTO_ROLLBACK=false 应绑定 canaryAutoRollback=false")
+	}
+	if !cfg.Scheduler.ElasticScaling.Enabled {
+		t.Error("SCHEDULER_ELASTIC_SCALING_ENABLED=true 应绑定 elasticScaling.enabled=true")
+	}
+	if cfg.Scheduler.ElasticScaling.MaxReplicas != 20 {
+		t.Errorf("SCHEDULER_ELASTIC_SCALING_MAX_REPLICAS=20 应绑定 maxReplicas=20，实际 %d", cfg.Scheduler.ElasticScaling.MaxReplicas)
+	}
+	if !cfg.Tracing.Enabled {
+		t.Error("TRACING_ENABLED=true 应绑定 tracing.enabled=true")
+	}
+	if cfg.Tracing.SampleRatio != 0.1 {
+		t.Errorf("TRACING_SAMPLE_RATIO=0.1 应绑定 sampleRatio=0.1，实际 %v", cfg.Tracing.SampleRatio)
+	}
+	if cfg.AI.AssistModel != "qwen-turbo" {
+		t.Errorf("AI_ASSIST_MODEL=qwen-turbo 应绑定 assistModel=qwen-turbo，实际 %q", cfg.AI.AssistModel)
+	}
+}
+
 // TestEffectiveLines 验证启动回显反映最终生效值（env 覆盖应体现在回显行中）。
 // 运维依赖此回显核对部署意图：曾因 env 绑定名不匹配导致 simulate 静默失效，
 // 而启动日志毫无异常——回显后同类问题在启动阶段即可发现。
