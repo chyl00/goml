@@ -932,7 +932,7 @@ func processCancelRequests(ctx context.Context, kc *k8s.Client, st store.Store,
 		if err := kc.DeleteTask(ctx, namespace, t.ID); err != nil {
 			log.Printf("cancel %s: delete k8s resource: %v", t.ID, err)
 		}
-		_ = done.MarkDone(ctx, t.ID)
+		_ = done.MarkDone(ctx, "task", t.ID)
 		log.Printf("cancel %s: %s → Cancelled", t.ID, t.Phase)
 	}
 }
@@ -985,7 +985,7 @@ func reconcileOne(ctx context.Context, st store.Store, lim *limiter.Limiter,
 			log.Printf("reconcile %s: release slot: %v", j.JobName, err)
 		}
 	}
-	_ = done.MarkDone(ctx, j.TaskID)
+	_ = done.MarkDone(ctx, "task", j.TaskID)
 	log.Printf("reconcile %s: %s → %s", j.JobName, t.Phase, to)
 }
 

@@ -26,7 +26,18 @@ func keyFor(group string) string {
 	return "compute:concurrency:" + group
 }
 
-// Acquire 尝试占用一个并发名额：INCR 后检查是否超限，超限则回滚。
+// acquireScript 原子信号量：GET 当前计数，< limit 才 INCR 并返回 1，否则返回 0。
+// 动机：旧实现 INCR → 判断 → 超限 DECR 回滚，三步非原子——两个并发超限请求都 INCR
+// （计数到 limit+2）后各自 DECR，计数回到 limit，但期间可能短暂越过 limit 放行
+// （A 的 INCR 与 B 的 DECR 交错）。Lua 单脚本原子执行，杜绝该窗口。
+var acquireScript = redis.NewScript(`
+local n = tonumber(redis.call("GET", KEYS[1]) or "0")
+if n >= tonumber(ARGV[1]) then return 0 end
+redis.call("INCR", KEYS[1])
+return 1
+`)
+
+// Acquire 尝试占用一个并发名额：原子检查+占用（脚本内 GET→判断→INCR）。
 // 返回 true = 占用成功（调用方必须在收尾时配对调用 Release）。
 func (l *Limiter) Acquire(ctx context.Context, group string, limit int) (bool, error) {
 	if l.cli == nil {
@@ -35,18 +46,11 @@ func (l *Limiter) Acquire(ctx context.Context, group string, limit int) (bool, e
 	if group == "" {
 		return true, nil // 无分组：不受限
 	}
-	n, err := l.cli.Incr(ctx, keyFor(group)).Result() // 原子 +1（多实例一致）
+	res, err := acquireScript.Run(ctx, l.cli, []string{keyFor(group)}, limit).Int64()
 	if err != nil {
-		return false, fmt.Errorf("incr %s: %w", group, err)
+		return false, fmt.Errorf("acquire %s: %w", group, err)
 	}
-	if n <= int64(limit) {
-		return true, nil // 首次 INCR 即占用：返回值就是当前计数
-	}
-	// 超限：回滚刚才多加的 1（否则名额被永久泄漏）
-	if _, err := l.cli.Decr(ctx, keyFor(group)).Result(); err != nil {
-		return false, fmt.Errorf("decr rollback %s: %w", group, err)
-	}
-	return false, nil // 名额已满：调用方稍后重试
+	return res == 1, nil
 }
 
 // Release 释放一个名额：DECR 并防止减成负数（防重复释放把计数打穿）。

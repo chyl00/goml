@@ -170,8 +170,12 @@ type ElasticScalingConfig struct {
 	Enabled            bool    `yaml:"enabled" json:"enabled"`                       // 是否启用弹性伸缩
 	MinReplicas        int     `yaml:"minReplicas" json:"minReplicas"`               // 最小 worker 副本数
 	MaxReplicas        int     `yaml:"maxReplicas" json:"maxReplicas"`               // 最大 worker 副本数
-	ScaleUpThreshold   float64 `yaml:"scaleUpThreshold" json:"scaleUpThreshold"`     // 队列深度 > 此值时扩容（如 0.8）
-	ScaleDownThreshold float64 `yaml:"scaleDownThreshold" json:"scaleDownThreshold"` // 队列深度 < 此值时缩容（如 0.2）
+	// ScaleUpThreshold 扩容阈值：量纲为"队列深度 / maxReplicas"的比值（0-1，非绝对计数）。
+	// 队列深度占比 > 此值时扩容（如 0.8 = 队列已积压到最大容量的 80%）。旧注释误写为
+	// "队列深度 > 此值"，会让运维以为是绝对计数而填 80 之类——量纲澄清为比值。
+	ScaleUpThreshold   float64 `yaml:"scaleUpThreshold" json:"scaleUpThreshold"`
+	// ScaleDownThreshold 缩容阈值：同为队列深度占比（0-1），< 此值时缩容（如 0.2）。
+	ScaleDownThreshold float64 `yaml:"scaleDownThreshold" json:"scaleDownThreshold"`
 	CooldownSeconds    int     `yaml:"cooldownSeconds" json:"cooldownSeconds"`       // 伸缩冷却期（秒）
 }
 
@@ -421,6 +425,25 @@ func Load() (*Config, error) {
 	// 注意：viper.GetString("CONCURRENCY_LIMITS") 未 BindEnv 读不到环境变量，必须用 os.Getenv
 	if raw := os.Getenv("CONCURRENCY_LIMITS"); raw != "" {
 		c.Scheduler.ConcurrencyLimits = parseConcurrencyLimits(raw)
+	}
+
+	// ---- 弹性伸缩量纲校验：阈值是队列深度占比（0-1），非绝对计数 ----
+	// 旧注释误导为"队列深度 > 此值"，运维可能填绝对计数（如 80）致阈值恒真/恒假。
+	// 启用时 fail-fast，让量纲错误在启动即暴露而非静默错扩缩。
+	if c.Scheduler.ElasticScaling.Enabled {
+		es := c.Scheduler.ElasticScaling
+		if es.MinReplicas < 0 || es.MaxReplicas <= 0 || es.MinReplicas > es.MaxReplicas {
+			return nil, fmt.Errorf("scheduler.elasticScaling: minReplicas(%d) 须 ∈ [0, maxReplicas(%d))", es.MinReplicas, es.MaxReplicas)
+		}
+		if es.ScaleUpThreshold < 0 || es.ScaleUpThreshold > 1 {
+			return nil, fmt.Errorf("scheduler.elasticScaling.scaleUpThreshold(%v) 须 ∈ [0,1]（队列深度占比，非绝对计数）", es.ScaleUpThreshold)
+		}
+		if es.ScaleDownThreshold < 0 || es.ScaleDownThreshold > 1 {
+			return nil, fmt.Errorf("scheduler.elasticScaling.scaleDownThreshold(%v) 须 ∈ [0,1]（队列深度占比，非绝对计数）", es.ScaleDownThreshold)
+		}
+		if es.CooldownSeconds < 0 {
+			return nil, fmt.Errorf("scheduler.elasticScaling.cooldownSeconds(%d) 须 >= 0", es.CooldownSeconds)
+		}
 	}
 
 	// ---- 把 addr 拆分灌进 RestConf（go-zero 约定：RestConf.Host/Port 由调用方填）----

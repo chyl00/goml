@@ -144,6 +144,44 @@ func TestExtendedEnvBinding(t *testing.T) {
 	}
 }
 
+// TestElasticScalingValidation 验证弹性伸缩量纲校验：阈值须 ∈ [0,1]（队列深度占比，
+// 非绝对计数），minReplicas/maxReplicas/cooldown 合法。量纲错误启动 fail-fast。
+func TestElasticScalingValidation(t *testing.T) {
+	os.Setenv("AUTH_SECRET", "test-secret-for-es-validation")
+	defer os.Unsetenv("AUTH_SECRET")
+	os.Setenv("DB_NAME", "compute")
+	defer os.Unsetenv("DB_NAME")
+
+	// 合法配置：阈值 0-1，min<max
+	os.Setenv("SCHEDULER_ELASTIC_SCALING_ENABLED", "true")
+	defer os.Unsetenv("SCHEDULER_ELASTIC_SCALING_ENABLED")
+	os.Setenv("SCHEDULER_ELASTIC_SCALING_MIN_REPLICAS", "1")
+	defer os.Unsetenv("SCHEDULER_ELASTIC_SCALING_MIN_REPLICAS")
+	os.Setenv("SCHEDULER_ELASTIC_SCALING_MAX_REPLICAS", "10")
+	defer os.Unsetenv("SCHEDULER_ELASTIC_SCALING_MAX_REPLICAS")
+	os.Setenv("SCHEDULER_ELASTIC_SCALING_SCALE_UP_THRESHOLD", "0.8")
+	defer os.Unsetenv("SCHEDULER_ELASTIC_SCALING_SCALE_UP_THRESHOLD")
+
+	if _, err := Load(); err != nil {
+		t.Fatalf("合法弹性伸缩配置不应报错: %v", err)
+	}
+
+	// 非法：scaleUpThreshold=80（绝对计数误用，量纲错误）应 fail-fast
+	os.Setenv("SCHEDULER_ELASTIC_SCALING_SCALE_UP_THRESHOLD", "80")
+	_, err := Load()
+	if err == nil {
+		t.Fatal("scaleUpThreshold=80（>1）应 fail-fast，实际通过")
+	}
+
+	// 非法：minReplicas > maxReplicas
+	os.Setenv("SCHEDULER_ELASTIC_SCALING_SCALE_UP_THRESHOLD", "0.8")
+	os.Setenv("SCHEDULER_ELASTIC_SCALING_MIN_REPLICAS", "20")
+	os.Setenv("SCHEDULER_ELASTIC_SCALING_MAX_REPLICAS", "10")
+	if _, err := Load(); err == nil {
+		t.Fatal("minReplicas(20) > maxReplicas(10) 应 fail-fast，实际通过")
+	}
+}
+
 // TestEffectiveLines 验证启动回显反映最终生效值（env 覆盖应体现在回显行中）。
 // 运维依赖此回显核对部署意图：曾因 env 绑定名不匹配导致 simulate 静默失效，
 // 而启动日志毫无异常——回显后同类问题在启动阶段即可发现。
