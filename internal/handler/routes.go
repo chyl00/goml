@@ -18,6 +18,7 @@ import (
 	"base/internal/constants" // APIPrefix 等集中常量
 	"base/internal/metrics"   // Prometheus 指标中间件
 	"base/internal/ratelimit" // API 限流中间件（对标 AWS Batch TPS）
+	"base/internal/swagger"   // OpenAPI 文档 + Swagger UI（免鉴权）
 	"base/internal/svc"       // 依赖容器
 )
 
@@ -180,6 +181,22 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		Method:  http.MethodGet,
 		Path:    "/metrics",
 		Handler: promhttp.Handler().ServeHTTP,
+	})
+
+	// ---- OpenAPI 文档（免鉴权）：/api/v1/openapi.json 供客户端代码生成 / 文档工具消费 ----
+	server.AddRoute(rest.Route{
+		Method:  http.MethodGet,
+		Path:    constants.APIPrefix + "/openapi.json",
+		Handler: swagger.JSONHandler(swagger.Catalog),
+	})
+	// ---- Swagger UI（免鉴权）：浏览器访问 /swagger 直接浏览交互式 API 文档 ----
+	server.AddRoute(rest.Route{
+		Method: http.MethodGet,
+		Path:  "/swagger/",
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Write(swagger.UIHTML())
+		},
 	})
 
 	// ---- 登录/注册/找回密码：免鉴权（本身不能要求已有 token）----
