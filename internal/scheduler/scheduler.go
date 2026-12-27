@@ -124,9 +124,14 @@ func checkCron(ctx context.Context, cfg *config.Config, st store.Store) {
 			continue
 		}
 		// 解析 task_spec 并创建任务（best-effort，失败不阻塞其他 cron）
-		_ = fireCronJob(ctx, st, r)
+		if err := fireCronJob(ctx, st, r); err != nil {
+			log.Printf("scheduler: cron fire %s failed: %v (will retry next tick)", r.ID, err)
+			continue // 触发失败不更新 last_run，下个 tick 重试
+		}
 		// 更新 last_run_at（防止同一周期内重复触发）
-		_ = st.UpdateCronJobLastRun(ctx, r.ID)
+		if err := st.UpdateCronJobLastRun(ctx, r.ID); err != nil {
+			log.Printf("scheduler: cron update last_run %s: %v", r.ID, err)
+		}
 		log.Printf("scheduler: cron fired %s (expr=%s)", r.ID, r.Expression)
 	}
 }
@@ -253,6 +258,11 @@ func wakeGang(ctx context.Context, cfg *config.Config, st store.Store) {
 		gangLimit := 100 // 分组上限默认（无配置时）
 		if l, ok := cfg.Scheduler.ConcurrencyLimits[t.ConcurrencyGroup]; ok && l > 0 {
 			gangLimit = l
+		}
+		// GangSize > gangLimit：名额永远不够，跳过（否则 AcquireSlot 内部 cap 到 limit
+		// 只拿到部分名额却转 Running，Complete 时按 GangSize 释放超出计数 → 信号量永久泄漏）
+		if t.GangSize > gangLimit {
+			continue
 		}
 		ok, err := st.AcquireSlot(ctx, t.ConcurrencyGroup, gangLimit, t.GangSize)
 		if err != nil || !ok {

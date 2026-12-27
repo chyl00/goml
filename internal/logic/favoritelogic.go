@@ -39,8 +39,12 @@ func (l *FavoriteLogic) Add(req types.FavoriteReq) (*types.FavoriteResp, error) 
 	f := &model.Favorite{
 		ID: req.ID, UserID: l.userID(), Type: req.Type, Spec: req.Spec,
 	}
-	if err := l.svcCtx.Store.CreateFavorite(l.ctx, f); err != nil {
+	inserted, err := l.svcCtx.Store.CreateFavorite(l.ctx, f)
+	if err != nil {
 		return nil, err
+	}
+	if !inserted {
+		return nil, fmt.Errorf("%w: favorite %s already exists", ErrInvalidArgument, req.ID)
 	}
 	return favoriteToResp(f), nil
 }

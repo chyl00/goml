@@ -297,15 +297,16 @@ func (l *TrainingLogic) CancelTrainingJob(id string) (*types.TrainingJobResp, er
 	if t.Phase.IsTerminal() {
 		return convertTrainingJob(t), nil
 	}
-	if l.svcCtx.K8s != nil {
-		if err := l.svcCtx.K8s.DeleteTrainingJobResources(l.ctx, l.trainingNamespace(), t.ID); err != nil {
-			log.Printf("training cancel %s: cleanup k8s resources: %v", t.ID, err)
-		}
-	}
 	// cancel_requested 标志必须先落库：对账循环按它扫描未清理的取消任务。
 	// 失败时不得置终态，否则产生"终态但未标记取消"的脏数据，对账漏扫、资源泄漏。
 	if err := l.svcCtx.Store.RequestCancelTrainingJob(l.ctx, id); err != nil {
 		return nil, fmt.Errorf("request cancel training job %s: %w", id, err)
+	}
+	// 落库成功后再清理 K8s 资源：RequestCancel 失败时 K8s 资源保留，对账循环仍可扫描
+	if l.svcCtx.K8s != nil {
+		if err := l.svcCtx.K8s.DeleteTrainingJobResources(l.ctx, l.trainingNamespace(), t.ID); err != nil {
+			log.Printf("training cancel %s: cleanup k8s resources: %v", t.ID, err)
+		}
 	}
 	if _, err := l.svcCtx.Store.UpdateTrainingJobStatus(l.ctx, id, model.PhaseCancelled, "cancelled by user"); err != nil {
 		return nil, err
@@ -322,6 +323,11 @@ func (l *TrainingLogic) RetryTrainingJob(id string) (*types.TrainingJobResp, err
 	t, err := l.svcCtx.Store.GetTrainingJob(l.ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	// 先校验状态：仅 Failed/Cancelled/TimedOut 可重试。store.RetryTrainingJob 内部也校验，
+	// 但必须先于 K8s 资源清理——否则对 Running/Pending 任务先删资源再校验失败，资源丢失且状态卡死。
+	if t.Phase != model.PhaseFailed && t.Phase != model.PhaseCancelled && t.Phase != model.PhaseTimedOut {
+		return nil, fmt.Errorf("training job %s phase=%s: only Failed/Cancelled/TimedOut can retry", id, t.Phase)
 	}
 	if l.svcCtx.K8s != nil {
 		if err := l.svcCtx.K8s.DeleteTrainingJobResources(l.ctx, l.trainingNamespace(), t.ID); err != nil {

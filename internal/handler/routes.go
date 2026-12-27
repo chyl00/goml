@@ -418,6 +418,10 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/repos/:id/experiment-runs", Handler: ExperimentRunListHandler(svcCtx)},
 		// ---- IDE：AI 辅助 ----
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/ai/assist", Handler: AIAssistHandler(svcCtx)},
+		// ---- F12：收藏与快捷访问 ----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/favorites", Handler: FavoriteAddHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/favorites", Handler: FavoriteListHandler(svcCtx)},
+		{Method: http.MethodDelete, Path: constants.APIPrefix + "/favorites/:id", Handler: FavoriteDeleteHandler(svcCtx)},
 		// ---- 鉴权扩展：当前用户 / 用户管理 / 角色 ----
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/auth/me", Handler: MeHandler(svcCtx, authSvc)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/users", Handler: UserListHandler(svcCtx)},

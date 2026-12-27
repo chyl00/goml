@@ -138,8 +138,11 @@ func (l *TaskLogic) Submit(req *types.SubmitReq) (*types.TaskResp, int, error) {
 		}
 	}
 
-	// 回读拿全字段（默认值等）
-	created, _ := l.svcCtx.Store.Get(l.ctx, req.ID)
+	// 回读拿全字段（默认值等）；读失败返回错误而非静默 null 成功
+	created, err := l.svcCtx.Store.Get(l.ctx, req.ID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("submit %s: read back: %w", req.ID, err)
+	}
 	return convertTask(created), 201, nil
 }
 
@@ -222,7 +225,10 @@ func (l *TaskLogic) CancelTask(id string) (*types.TaskResp, error) {
 	if err := l.svcCtx.Store.RequestCancel(l.ctx, id); err != nil {
 		return nil, err
 	}
-	updated, _ := l.svcCtx.Store.Get(l.ctx, id)
+	updated, err := l.svcCtx.Store.Get(l.ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("cancel %s: read back: %w", id, err)
+	}
 	return convertTask(updated), nil
 }
 

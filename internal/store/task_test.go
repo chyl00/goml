@@ -157,3 +157,28 @@ func TestConcurrentTransitionToTerminal(t *testing.T) {
 		t.Errorf("revive terminal: err = %v, want ErrIllegalTransition", err)
 	}
 }
+
+// TestRetryTrainingJobAcceptsTerminalStates 验证 RetryTrainingJob 接受 Failed/Cancelled/TimedOut 三种终态。
+// 回归：旧实现仅接受 Failed，Cancelled/TimedOut 任务无法手动重试（卡死）。
+func TestRetryTrainingJobAcceptsTerminalStates(t *testing.T) {
+	st := setupTestDB(t)
+	ctx := context.Background()
+
+	for _, fromPhase := range []string{"Failed", "Cancelled", "TimedOut"} {
+		job := &model.TrainingJob{
+			ID:             "retry-test-" + fromPhase,
+			Phase:          model.PhaseFailed,
+			ExperimentName: "test",
+		}
+		if err := st.CreateTrainingJob(ctx, job); err != nil {
+			t.Fatalf("create %s: %v", fromPhase, err)
+		}
+		// 强制到目标终态
+		if _, err := st.UpdateTrainingJobStatus(ctx, job.ID, model.Phase(fromPhase), "forced"); err != nil {
+			t.Fatalf("force %s: %v", fromPhase, err)
+		}
+		if err := st.RetryTrainingJob(ctx, job.ID); err != nil {
+			t.Errorf("retry %s job: %v, want nil", fromPhase, err)
+		}
+	}
+}

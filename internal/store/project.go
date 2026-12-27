@@ -211,18 +211,19 @@ func rowToFavorite(scan func(dest ...any) error) (*model.Favorite, error) {
 	return f, nil
 }
 
-// CreateFavorite 幂等创建收藏（id 已存在则直接返回）
-func (s *pgStore) CreateFavorite(ctx context.Context, f *model.Favorite) error {
+// CreateFavorite 幂等创建收藏（id 已存在则返回 inserted=false）
+func (s *pgStore) CreateFavorite(ctx context.Context, f *model.Favorite) (bool, error) {
 	specJSON, _ := json.Marshal(f.Spec)
-	_, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO favorite (id, user_id, type, spec)
 		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (id) DO NOTHING`,
 		f.ID, f.UserID, f.Type, specJSON)
 	if err != nil {
-		return fmt.Errorf("create favorite %s: %w", f.ID, err)
+		return false, fmt.Errorf("create favorite %s: %w", f.ID, err)
 	}
-	return nil
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // ListFavorites 分页查询用户收藏列表（userID 为空返回全部）

@@ -451,11 +451,9 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid addr %q: %w", c.Addr, err)
 	}
-	port := 0
-	for _, ch := range portStr {
-		if ch >= '0' && ch <= '9' {
-			port = port*10 + int(ch-'0')
-		}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("invalid port %q: must be 1-65535", portStr)
 	}
 	if host == "" {
 		host = "0.0.0.0" // RestConf 默认值，但显式填避免歧义

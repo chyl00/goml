@@ -156,6 +156,8 @@ func (s *pgStore) UpdateTrainingJobStatus(ctx context.Context, id string, to mod
 	if from.IsTerminal() || from == to {
 		return false, nil // 终态不可逆；状态未变化不写事件
 	}
+	// 乐观锁：WHERE phase = $from 确保只有从 from 阶段才能转移，
+	// 并发写入时后到者 RowsAffected=0（已被其他写者改变），杜绝 last-writer-wins。
 	res, err := tx.ExecContext(ctx, `
 		UPDATE training_job
 		SET phase = $2, message = $3,
@@ -163,8 +165,8 @@ func (s *pgStore) UpdateTrainingJobStatus(ctx context.Context, id string, to mod
 		    updated_at = now(),
 		    terminal_at = CASE WHEN $2 IN ('Succeeded','Failed','Cancelled','TimedOut')
 		                      THEN now() ELSE terminal_at END
-		WHERE id = $1 AND phase NOT IN ('Succeeded','Failed','Cancelled','TimedOut')`,
-		id, string(to), msg)
+		WHERE id = $1 AND phase = $4`,
+		id, string(to), msg, string(from))
 	if err != nil {
 		return false, err
 	}
@@ -208,7 +210,7 @@ func (s *pgStore) RetryTrainingJob(ctx context.Context, id string) error {
 		}
 		return err
 	}
-	if from != string(model.PhaseFailed) {
+	if from != string(model.PhaseFailed) && from != string(model.PhaseCancelled) && from != string(model.PhaseTimedOut) {
 		return ErrIllegalTransition
 	}
 	// 乐观锁：UPDATE 影响 0 行 = 并发已被其他操作改变
@@ -216,7 +218,7 @@ func (s *pgStore) RetryTrainingJob(ctx context.Context, id string) error {
 		UPDATE training_job
 		SET phase = 'Pending', job_name = NULL, attempt = 0, message = '',
 		    cancel_requested = FALSE, terminal_at = NULL, updated_at = now()
-		WHERE id = $1 AND phase = 'Failed'`, id)
+		WHERE id = $1 AND phase IN ('Failed','Cancelled','TimedOut')`, id)
 	if err != nil {
 		return err
 	}

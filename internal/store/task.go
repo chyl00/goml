@@ -175,7 +175,7 @@ type Store interface {
 	ListDashboards(ctx context.Context, userID string, limit, offset int) ([]*model.Dashboard, error)
 	DeleteDashboard(ctx context.Context, id string) error
 	// ---- F12：收藏与快捷访问（对标 Grafana 收藏夹）----
-	CreateFavorite(ctx context.Context, f *model.Favorite) error
+	CreateFavorite(ctx context.Context, f *model.Favorite) (bool, error)
 	ListFavorites(ctx context.Context, userID string, limit, offset int) ([]*model.Favorite, error)
 	DeleteFavorite(ctx context.Context, userID, id string) error
 	// ---- F5：批量推理 API ----
@@ -667,34 +667,41 @@ func (s *pgStore) WakeDependents(ctx context.Context, id string) error {
 		return err
 	}
 
-	// 逐个检查依赖是否全部满足
+	// 逐个检查依赖是否全部满足，事务内批量推进（防部分成功 + 补事件记录）
 	var wakeErrs []error
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
 	for _, bt := range toWake {
 		allMet, err := s.CheckDeps(ctx, bt.ID)
 		if err != nil || !allMet {
 			continue // 依赖还没全满足，跳过
 		}
 		// 依赖满足：尝试推进
-		if bt.ConcurrencyGroup != "" {
-			// 有并发限制：先进 Queued 等调度器分配名额
-			if _, err := s.db.ExecContext(ctx, `
-				UPDATE task SET phase = 'Queued', updated_at = now()
-				WHERE id = $1 AND phase = 'Blocked'`, bt.ID); err != nil {
-				wakeErrs = append(wakeErrs, fmt.Errorf("wake %s: %w", bt.ID, err))
-			}
-		} else {
-			// 无并发限制：直接进入 Running
-			if _, err := s.db.ExecContext(ctx, `
-				UPDATE task SET phase = 'Running', updated_at = now()
-				WHERE id = $1 AND phase = 'Blocked'`, bt.ID); err != nil {
-				wakeErrs = append(wakeErrs, fmt.Errorf("wake %s: %w", bt.ID, err))
-			}
+		var toPhase = model.PhaseQueued
+		if bt.ConcurrencyGroup == "" {
+			toPhase = model.PhaseRunning
+		}
+		res, err := tx.ExecContext(ctx, `
+			UPDATE task SET phase = $2, updated_at = now()
+			WHERE id = $1 AND phase = 'Blocked'`, bt.ID, string(toPhase))
+		if err != nil {
+			wakeErrs = append(wakeErrs, fmt.Errorf("wake %s: %w", bt.ID, err))
+			continue
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			// 补事件记录（保持"转移 + 事件"不变量）
+			_, _ = tx.ExecContext(ctx, `
+				INSERT INTO task_event (task_id, from_phase, to_phase, reason)
+				VALUES ($1, 'Blocked', $2, 'dependencies satisfied')`, bt.ID, string(toPhase))
 		}
 	}
 	if len(wakeErrs) > 0 {
 		return fmt.Errorf("wake dependents: %d failures: %v", len(wakeErrs), wakeErrs)
 	}
-	return nil
+	return tx.Commit()
 }
 
 // CheckDeps 检查指定任务的 depends_on 是否全部 Succeeded。

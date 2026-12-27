@@ -210,3 +210,31 @@ func TestEffectiveLines(t *testing.T) {
 		}
 	}
 }
+
+// TestPortParsingRejectsGarbage 验证端口解析拒绝非数字/越界值（回归 C1）。
+// 旧实现逐字符忽略非数字："8080abc" → 8080、"abc" → port=0 → 绑定临时端口。
+func TestPortParsingRejectsGarbage(t *testing.T) {
+	cases := []struct {
+		addr    string
+		wantErr bool
+	}{
+		{addr: ":8080", wantErr: false},    // 合法
+		{addr: ":8080abc", wantErr: true},  // 尾部垃圾应拒绝
+		{addr: ":abc", wantErr: true},      // 非数字应拒绝
+		{addr: ":0", wantErr: true},        // 0 越界
+		{addr: ":99999", wantErr: true},    // 越界
+	}
+	for _, c := range cases {
+		os.Setenv("ADDR", c.addr)
+		defer os.Unsetenv("SERVER_ADDR")
+		os.Setenv("AUTH_SECRET", "test-secret-port")
+		os.Setenv("DB_NAME", "compute")
+		_, err := Load()
+		if c.wantErr && err == nil {
+			t.Errorf("addr=%q 应拒绝但通过了", c.addr)
+		}
+		if !c.wantErr && err != nil {
+			t.Errorf("addr=%q 应通过但报错: %v", c.addr, err)
+		}
+	}
+}

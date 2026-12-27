@@ -292,7 +292,29 @@ func (l *InferenceLogic) Update(id string, req *types.UpdateInferenceServiceReq)
 		svc.MaxConcurrency = req.MaxConcurrency
 	}
 	if req.Autoscaling != nil {
-		svc.Autoscaling = autoscalingFromReq(req.Autoscaling)
+		// 逐字段合并：仅覆盖请求中非零字段，保留未提及的已有配置。
+		// wholesale 替换会零掉未在请求中出现的阈值（如只发 enabled:true 时
+		// TargetLatencyMs/TargetConcurrency 等被清零），导致静默配置丢失。
+		a := svc.Autoscaling
+		if req.Autoscaling.Enabled {
+			a.Enabled = true
+		}
+		if req.Autoscaling.TargetLatencyMs > 0 {
+			a.TargetLatencyMs = req.Autoscaling.TargetLatencyMs
+		}
+		if req.Autoscaling.TargetConcurrency > 0 {
+			a.TargetConcurrency = req.Autoscaling.TargetConcurrency
+		}
+		if req.Autoscaling.TargetGPUCacheUsage > 0 {
+			a.TargetGPUCacheUsage = req.Autoscaling.TargetGPUCacheUsage
+		}
+		if req.Autoscaling.ScaleUpCooldownSeconds > 0 {
+			a.ScaleUpCooldownSeconds = req.Autoscaling.ScaleUpCooldownSeconds
+		}
+		if req.Autoscaling.ScaleDownAfterSeconds > 0 {
+			a.ScaleDownAfterSeconds = req.Autoscaling.ScaleDownAfterSeconds
+		}
+		svc.Autoscaling = a
 	}
 	if req.ModelVersionRef != "" {
 		svc.ModelVersionRef = req.ModelVersionRef
@@ -366,13 +388,9 @@ func (l *InferenceLogic) Scale(id string, replicas int32) (*types.InferenceServi
 		return nil, fmt.Errorf("%w: external backend does not support manual scaling", ErrInvalidArgument)
 	}
 	svc.Replicas = replicas
-	if replicas > svc.MaxReplicas {
-		svc.MaxReplicas = replicas
-	}
-	if replicas < svc.MinReplicas {
-		svc.MinReplicas = replicas
-	}
-	// 手动扩容时若低于当前自动伸缩 min，调整 min 保证生效
+	// 不自动调整 min/max bounds：手动 scale 仅改当前副本数，bounds 应通过
+	// PUT /inference-services/:id 显式修改。自动改 bounds 会导致扩缩容后
+	// minReplicas 永久下移/maxReplicas 永久上移，无法恢复原值。
 	if l.svcCtx.K8s != nil && svc.CRDName != "" {
 		if err := l.svcCtx.K8s.UpdateInferenceServiceCRDSpec(l.ctx, l.svcCtx.Config.K8s.Namespace, svc.CRDName, l.crdSpec(svc)); err != nil {
 			return nil, fmt.Errorf("scale inference crd: %w", err)

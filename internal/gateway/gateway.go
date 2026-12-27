@@ -764,7 +764,14 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 			}
 		}
 
-		routes, localSvc, notReady, _ := g.resolveRoutes(r.Context(), modelName)
+		routes, localSvc, notReady, resolveErr := g.resolveRoutes(r.Context(), modelName)
+		if resolveErr != nil {
+			rec.Status = http.StatusInternalServerError
+			rec.Error = "route resolution failed"
+			writeOpenAIError(w, http.StatusInternalServerError, "route resolution failed", "server_error", "internal_error")
+			finish()
+			return
+		}
 		if len(routes) == 0 {
 			status := http.StatusNotFound
 			if notReady {
