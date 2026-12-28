@@ -390,7 +390,7 @@
 | bff | compute-bff | 8088 | 统一入口 `/web/`、`/api/v1/**`、`/v1`,`/v2`、健康检查 |
 | identity | compute-identity | 8081 | `/api/v1/{auth,users,roles,permissions,user-preferences,...}` |
 | task | compute-task | 8082 | `/api/v1/{tasks,cron,templates,clusters,stats,form-options,quickstart,...}` |
-| training | compute-training | 8083 | `/api/v1/{training,training-jobs,pipelines,...}` |
+| training | compute-training | 8091 | `/api/v1/{training,training-jobs,pipelines,...}` |
 | modelasset | compute-modelasset | 8084 | `/api/v1/{models,datasets,model-versions,experiments,runs,experiment-data,exports,...}` |
 | inference | compute-inference | 8085 | `/api/v1/inference-services/**`、`/api/v1/inference/**`（除 evaluations）、`/api/v1/llm/**`、`/api/v1/models/:n/versions/:v/deploy` |
 | ide | compute-ide | 8086 | `/api/v1/{workspaces,repos,ai}/**` |

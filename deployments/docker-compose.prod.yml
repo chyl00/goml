@@ -210,7 +210,7 @@ services:
     container_name: compute-training
     entrypoint: ["/app/training"]
     ports:
-      - "8083:8080" # 训练作业与流水线服务
+      - "8091:8080" # 训练作业与流水线服务（8083 在 60 上被其他宿主服务占用，改用 8091）
 
   modelasset:
     <<: *domain-service
