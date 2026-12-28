@@ -404,6 +404,72 @@ export interface ExportJob {
   updatedAt?: string
 }
 
+// ---- 数据集管理 ----
+export interface Dataset {
+  id: string
+  name: string
+  projectId?: string
+  format: string // jsonl | csv | parquet
+  description?: string
+  latestVersion: string
+  rowCount: number
+  status: string
+  createdBy?: string
+  createdAt: string
+}
+
+export interface DatasetColumn {
+  name: string
+  type: string // string | number | boolean | null
+}
+
+export interface DatasetInvalidRow {
+  line: number
+  reason: string
+}
+
+export interface DatasetStats {
+  rowCount: number
+  columnCount: number
+  labelDistribution?: Record<string, number>
+  missingCount: number
+  invalidRows?: DatasetInvalidRow[]
+}
+
+export interface DatasetVersion {
+  id: string
+  datasetId: string
+  version: string
+  format: string
+  objectKey: string
+  sha256: string
+  sizeBytes: number
+  rowCount: number
+  schema: DatasetColumn[]
+  stats: DatasetStats
+  changeSummary?: string
+  status: 'ready' | 'failed' | string
+  error?: string
+  createdBy?: string
+  createdAt: string
+}
+
+export interface DatasetPreview {
+  columns: DatasetColumn[]
+  rows: Array<Record<string, unknown>>
+  total: number
+  offset: number
+  limit: number
+}
+
+export interface CreateDatasetReq {
+  id?: string
+  name: string
+  projectId?: string
+  format?: string
+  description?: string
+}
+
 export interface ModelVersionQuery {
   modelName?: string
   ablationGroup?: string

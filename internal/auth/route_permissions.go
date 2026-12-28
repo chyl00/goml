@@ -125,6 +125,15 @@ var RoutePermissions = map[string][]string{
 	"GET /api/v1/exports":              {"exports:view"},
 	"GET /api/v1/exports/:id":          {"exports:view"},
 	"GET /api/v1/exports/:id/download": {"exports:view"},
+	// ---- 数据集管理 ----
+	"POST /api/v1/datasets":                              {"datasets:write"},
+	"GET /api/v1/datasets":                               {"datasets:view"},
+	"GET /api/v1/datasets/:id":                           {"datasets:view"},
+	"DELETE /api/v1/datasets/:id":                        {"datasets:admin"},
+	"POST /api/v1/datasets/:id/versions":                 {"datasets:write"},
+	"GET /api/v1/datasets/:id/versions":                  {"datasets:view"},
+	"GET /api/v1/datasets/:id/versions/:version":         {"datasets:view"},
+	"GET /api/v1/datasets/:id/versions/:version/preview": {"datasets:view"},
 	// ---- IDE：工作空间 / 仓库 / 文件 / 版本控制 / 实验运行 ----
 	"POST /api/v1/workspaces":                              {"ide:write"},
 	"GET /api/v1/workspaces":                               {"workspaces:view", "repos:view", "ide:view"},

@@ -155,3 +155,34 @@ export const api = {
   put: <T = unknown>(p: string, b?: unknown) => request<T>('PUT', p, b ?? {}),
   del: <T = unknown>(p: string) => request<T>('DELETE', p),
 }
+
+// uploadFile multipart 上传（数据集版本文件等）：FormData 不手动设置 Content-Type（由浏览器自动带 boundary）。
+export async function uploadFile<T = unknown>(
+  path: string,
+  file: File,
+  fields: Record<string, string> = {},
+  timeoutMs = DOWNLOAD_TIMEOUT_MS,
+): Promise<T> {
+  const form = new FormData()
+  form.append('file', file)
+  for (const [k, v] of Object.entries(fields)) form.append(k, v)
+  const headers: Record<string, string> = {}
+  const token = getToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+  let res: Response
+  try {
+    res = await fetchWithTimeout(`/api/v1${path}`, { method: 'POST', headers, body: form }, timeoutMs)
+  } catch (e) {
+    if (e instanceof ApiError) throw e
+    throw new ApiError(-1, '网络异常，请检查服务是否可用')
+  }
+  if (res.status === 401) throwUnauthorized()
+  const json = (await res.json()) as { code: number; message?: string; data?: T }
+  if (json.code !== 0) {
+    const msg = json.code === 403 && /insufficient|forbidden/i.test(json.message ?? '')
+      ? '无权限执行该操作'
+      : (json.message ?? '上传失败')
+    throw new ApiError(json.code, msg)
+  }
+  return json.data as T
+}

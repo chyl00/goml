@@ -63,6 +63,7 @@ function buildRoutes(): RouteRecordRaw[] {
         { path: 'playground', component: () => import('@/views/PlaygroundView.vue'), meta: { title: '体验中心', permission: 'playground:view' } },
         { path: 'model-versions', component: () => import('@/views/ModelVersionsView.vue'), meta: { title: '模型版本', permission: 'models:view' } },
         { path: 'experiment-data', component: () => import('@/views/ExperimentDataView.vue'), meta: { title: '实验数据', permission: 'experiments:view' } },
+        { path: 'datasets', component: () => import('@/views/DatasetView.vue'), meta: { title: '数据集', permission: 'datasets:view' } },
         { path: 'exports', component: () => import('@/views/ExportsView.vue'), meta: { title: '导出任务', permission: 'exports:view' } },
         { path: 'workspaces', component: () => import('@/views/WorkspacesView.vue'), meta: { title: '工作空间', permission: 'workspaces:view' } },
         { path: 'repos', component: () => import('@/views/ReposView.vue'), meta: { title: '代码仓库', permission: 'repos:view' } },

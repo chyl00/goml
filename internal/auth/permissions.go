@@ -43,6 +43,9 @@ var PermissionCatalog = []PermissionDef{
 	{Key: "experiments:write", Label: "实验数据写入", Group: "机器学习", Description: "创建实验数据记录"},
 	{Key: "exports:view", Label: "导出任务查看", Group: "机器学习", Description: "查看导出任务与下载导出包"},
 	{Key: "exports:write", Label: "导出任务创建", Group: "机器学习", Description: "创建导出任务"},
+	{Key: "datasets:view", Label: "数据集查看", Group: "机器学习", Description: "查看数据集、版本快照与样本预览"},
+	{Key: "datasets:write", Label: "数据集管理", Group: "机器学习", Description: "注册数据集、上传数据版本"},
+	{Key: "datasets:admin", Label: "数据集删除", Group: "机器学习", Description: "删除数据集及其对象存储内容"},
 
 	// ---- 在线 IDE ----
 	{Key: "workspaces:view", Label: "工作空间查看", Group: "在线 IDE", Description: "查看工作空间列表与详情"},

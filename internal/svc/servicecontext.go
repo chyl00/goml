@@ -4,13 +4,14 @@
 package svc
 
 import (
-	"base/internal/cache"    // 终态幂等缓存
-	"base/internal/config"   // 配置（go-zero 约定：svc 持有 Config）
-	"base/internal/eventbus" // 事件发布器（对标 EventBridge）
-	"base/internal/k8s"      // K8s client-go
-	"base/internal/mlflow"   // MLflow REST 客户端（阶段 B）
-	"base/internal/queue"    // 任务队列
-	"base/internal/store"    // PG 状态机仓储（含 UserStore）
+	"base/internal/cache"       // 终态幂等缓存
+	"base/internal/config"      // 配置（go-zero 约定：svc 持有 Config）
+	"base/internal/eventbus"    // 事件发布器（对标 EventBridge）
+	"base/internal/k8s"         // K8s client-go
+	"base/internal/mlflow"      // MLflow REST 客户端（阶段 B）
+	"base/internal/objectstore" // 对象存储（数据集内容，nil = 未配置 MinIO，上传/预览降级 503）
+	"base/internal/queue"       // 任务队列
+	"base/internal/store"       // PG 状态机仓储（含 UserStore）
 )
 
 // ServiceContext 承载所有 handler/logic 依赖。
@@ -24,9 +25,10 @@ type ServiceContext struct {
 	Cache  *cache.Cache        // 终态幂等缓存（nil = Redis 不可用时回源 PG）
 	Events *eventbus.Publisher // 事件发布器（nil = Redis 不可用时不发布）
 
-	UserStore store.UserStore // 用户仓储（登录查凭据，nil = dev 模式）
-	MLflow    *mlflow.Client  // MLflow 客户端（nil = 未配置 Tracking URI，实验/模型 API 降级报 503）
-	Gateway   GatewayClient   // 推理网关能力（接口抽象，nil = 网关路由未启用）
+	UserStore   store.UserStore         // 用户仓储（登录查凭据，nil = dev 模式）
+	MLflow      *mlflow.Client          // MLflow 客户端（nil = 未配置 Tracking URI，实验/模型 API 降级报 503）
+	Gateway     GatewayClient           // 推理网关能力（接口抽象，nil = 网关路由未启用）
+	ObjectStore objectstore.ObjectStore // 数据集内容对象存储（nil = 未配置 MinIO）
 }
 
 // NewServiceContext 由 main 组装所有依赖后调用。

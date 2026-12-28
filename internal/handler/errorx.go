@@ -37,6 +37,8 @@ func WriteLogicError(w http.ResponseWriter, err error, defaultMsg, source string
 		errcode.WriteError(w, errcode.ErrNotFound, apiErr.Message)
 	case errors.Is(err, logic.ErrMLflowUnavailable):
 		errcode.WriteError(w, errcode.ErrServiceUnavailable, "mlflow unavailable")
+	case errors.Is(err, logic.ErrObjectStorageUnavailable):
+		errcode.WriteError(w, errcode.ErrServiceUnavailable, "object storage unavailable")
 	case errors.Is(err, logic.ErrAIQuotaExceeded):
 		errcode.WriteError(w, errcode.ErrRateLimited, err.Error())
 	case errors.Is(err, logic.ErrAIUnavailable):

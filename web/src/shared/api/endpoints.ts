@@ -1,4 +1,4 @@
-import { api, downloadFile } from './client'
+import { api, downloadFile, uploadFile } from './client'
 import type {
   Task, TrainingJob, InferenceService, Workspace, Repo, Project,
   ApiKey, AuditLog, UsageRecord, StatsResp, PlaygroundResp, LLMModel, LLMProvider,
@@ -7,8 +7,9 @@ import type {
   AblationGroupSummary, AblationCompareResp, ExperimentLineageResp,
   ModelVersionQuery, ExperimentDataQuery,
   CreatePipelineReq, CreateModelVersionReq, CreateExperimentDataReq,
-  CreateExportReq, CommitRepoReq, CreateExperimentRunReq, AiAssistReq, AiAssistResp, AiAssistConfig,
+  CreateExportReq, CreateDatasetReq, CommitRepoReq, CreateExperimentRunReq, AiAssistReq, AiAssistResp, AiAssistConfig,
   InferenceEvaluationResp, CreateInferenceEvaluationReq, CanaryStats, InferenceAutoscaling, RunDetailResp,
+  Dataset, DatasetVersion, DatasetPreview,
 } from '@/shared/types'
 
 // buildQuery 把筛选对象编码为 query string（跳过空值与 undefined/null，统一 URL 编码）。
@@ -53,6 +54,17 @@ export const apiGet = {
   experimentDataLineage: (id: string) =>
     api.get<ExperimentLineageResp>(`/experiment-data/${encodeURIComponent(id)}/lineage`),
   exports: (limit = 50) => api.get<ExportJob[]>(`/exports?limit=${limit}`),
+  datasets: (limit = 50, projectId?: string) =>
+    api.get<Dataset[]>(`/datasets?limit=${limit}${projectId ? `&projectId=${encodeURIComponent(projectId)}` : ''}`),
+  dataset: (id: string) => api.get<Dataset>(`/datasets/${encodeURIComponent(id)}`),
+  datasetVersions: (id: string, limit = 50) =>
+    api.get<DatasetVersion[]>(`/datasets/${encodeURIComponent(id)}/versions?limit=${limit}`),
+  datasetVersion: (id: string, version: string) =>
+    api.get<DatasetVersion>(`/datasets/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}`),
+  datasetPreview: (id: string, version: string, offset: number, limit = 20) =>
+    api.get<DatasetPreview>(
+      `/datasets/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/preview?offset=${offset}&limit=${limit}`,
+    ),
   workspaces: (limit = 50) => api.get<Workspace[]>(`/workspaces?limit=${limit}`),
   workspace: (id: string) => api.get<Workspace>(`/workspaces/${encodeURIComponent(id)}`),
   repos: (wsId: string) => api.get<Repo[]>(`/workspaces/${encodeURIComponent(wsId)}/repos?limit=100`),
@@ -115,6 +127,9 @@ export const apiPost = {
   archiveModelVersion: (id: string) => api.post<ModelVersion>(`/model-versions/${encodeURIComponent(id)}/archive`),
   createExperimentData: (b: CreateExperimentDataReq) => api.post<ExperimentData>('/experiment-data', b),
   createExport: (b: CreateExportReq) => api.post<ExportJob>('/exports', b),
+  createDataset: (b: CreateDatasetReq) => api.post<Dataset>('/datasets', b),
+  uploadDatasetVersion: (id: string, file: File, changeSummary?: string) =>
+    uploadFile<DatasetVersion>(`/datasets/${encodeURIComponent(id)}/versions`, file, { changeSummary: changeSummary ?? '' }),
   downloadExport: (id: string, fallbackName = `${id}.zip`) =>
     downloadFile(`/exports/${encodeURIComponent(id)}/download`, fallbackName),
   createWorkspace: (b: Partial<Workspace>) => api.post<Workspace>('/workspaces', b),
@@ -145,6 +160,7 @@ export const apiDel = {
   deleteWorkspace: (id: string) => api.del<{ ok: boolean }>(`/workspaces/${encodeURIComponent(id)}`),
   deleteRepo: (repoId: string) => api.del<{ ok: boolean }>(`/repos/${encodeURIComponent(repoId)}`),
   deleteProject: (id: string) => api.del<{ ok: boolean }>(`/projects/${encodeURIComponent(id)}`),
+  deleteDataset: (id: string) => api.del<{ ok: boolean }>(`/datasets/${encodeURIComponent(id)}`),
   deleteInference: (id: string) => api.del<{ ok: boolean }>(`/inference-services/${encodeURIComponent(id)}`),
   revokeApiKey: (id: string) => api.del<{ ok: boolean }>(`/inference/api-keys/${encodeURIComponent(id)}`),
   repoFile: (repoId: string, path: string) =>

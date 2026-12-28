@@ -42,6 +42,7 @@ export const MENU: MenuPerm[] = [
     groupLabel: '数据与资产',
     children: [
       { key: 'experiment-data', label: '实验数据', icon: 'DatabaseOutlined', permission: 'experiments:view', group: 'ml' },
+      { key: 'datasets', label: '数据集', icon: 'TableOutlined', permission: 'datasets:view', group: 'ml' },
       { key: 'exports', label: '导出中心', icon: 'DownloadOutlined', permission: 'exports:view', group: 'ml' },
       { key: 'projects', label: '项目管理', icon: 'ProjectOutlined', permission: 'projects:view', group: 'ml' },
     ],

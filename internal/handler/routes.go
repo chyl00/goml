@@ -157,6 +157,15 @@ var RoleTable = auth.RoleTable{
 	"GET /api/v1/exports":              {"viewer"},
 	"GET /api/v1/exports/:id":          {"viewer"},
 	"GET /api/v1/exports/:id/download": {"viewer"},
+	// ---- 数据集管理（注册 / 上传版本 / 版本快照 / 预览）----
+	"POST /api/v1/datasets":                              {"submit"},
+	"GET /api/v1/datasets":                               {"viewer"},
+	"GET /api/v1/datasets/:id":                           {"viewer"},
+	"DELETE /api/v1/datasets/:id":                        {"admin"},
+	"POST /api/v1/datasets/:id/versions":                 {"submit"},
+	"GET /api/v1/datasets/:id/versions":                  {"viewer"},
+	"GET /api/v1/datasets/:id/versions/:version":         {"viewer"},
+	"GET /api/v1/datasets/:id/versions/:version/preview": {"viewer"},
 	// ---- IDE：工作空间 ----
 	"POST /api/v1/workspaces":       {"submit"},
 	"GET /api/v1/workspaces":        {"viewer"},

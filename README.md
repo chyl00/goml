@@ -26,6 +26,7 @@
 | 🧠 **ML 训练平台（B）** | TrainingJob CRD + Training Controller：单卡 / DDP 多 worker Gang 调度、训练配置化（ConfigMap 挂载）、Checkpoint 续训、失败自动重试退避 |
 | 📈 **实验追踪（B）** | MLflow Tracking Server（PostgreSQL backend + MinIO artifact store），训练过程自动记录参数/指标/产物，支持实验对比与指标历史曲线 |
 | 🗂️ **模型资产管理（B）** | MLflow Model Registry 注册/版本查询/Staging→Production 生命周期；MinIO 统一存储数据集、Checkpoint、模型与 MLflow artifacts |
+| 🗂️ **数据集管理** | 数据集注册 + JSONL/CSV 版本上传（内容存 MinIO，边传边算 SHA-256），自动解析列 Schema/行数/标签分布/坏行样本，版本快照不可变 + 分页预览 |
 | 🛠️ **工程化** | gofmt 门禁 + 集成测试（PG/Redis service 容器）+ Docker 多阶段构建 + Helm Chart |
 | 🎮 **推理 Playground** | 在线试模型，不部署服务直接路由 provider，含延迟 + token 用量 |
 | 🚀 **Quick Start** | 首次引导，3 步跑通第一个任务（echo → 训练 → 推理） |
@@ -44,7 +45,7 @@
 | 📦 **导出工具集** | 批量/单独导出模型权重 + 实验数据，自动附带元数据说明文件，自定义格式路径 |
 | 💻 **在线 IDE** | 工作空间 + 多仓库隔离 + 文件系统 + 版本控制（commit/diff）+ 一键实验运行 |
 | 🤖 **AI 辅助编辑** | 代码补全 + 错误修复 + 逻辑生成 + 代码解释 |
-| 🌐 **Web UI 控制台** | Vue 3 + Vite 6 + TS + Ant Design Vue 4 工程化前端，18 个页面覆盖全部业务模块，响应式（1920→768）+ WCAG 无障碍，单二进制内嵌（go:embed），仅通过 `/api/v1` 交互 |
+| 🌐 **Web UI 控制台** | Vue 3 + Vite 6 + TS + Ant Design Vue 4 工程化前端，19 个页面覆盖全部业务模块，响应式（1920→768）+ WCAG 无障碍，单二进制内嵌（go:embed），仅通过 `/api/v1` 交互 |
 
 ---
 
@@ -125,7 +126,8 @@ PG training_job 状态机 <─────────────────�
   `X-Canary: true` 强制命中灰度；上游失败自动重试（仅首字节前）+ 熔断（closed/open/half-open）+ 主备降级，
   响应头回写 `X-Provider` / `X-Model-Version` / `X-Canary`。
 - **多租户安全与配额**：API Key 表仅存 SHA-256 哈希，支持项目、模型白名单、RPM/TPM/Token 预算与过期时间，
-  缓存 + 吊销即时失效；Redis/无容器环境均可用进程内滑窗配额降级；网关提供 `/healthz`、`/readyz`。
+  缓存 + 吊销即时失效；配额为 **Redis Lua 原子计数**（多副本一致计数，Redis 故障降级内存 fail-open）；
+  认证限流同样 Redis 原子固定窗口降级内存；网关提供 `/healthz`、`/readyz`。
 - **可观测与成本治理**：请求日志/台账记录 provider、模型版本、API Key、项目、Canary、缓存 token 与估算成本；
   新增 provider/version 维度指标（请求、延迟、token、成本、fallback、熔断状态、缓存命中）；
   `GET /api/v1/inference/usage` 查询 Token 成本台账，`GET /api/v1/llm/providers|models` 查询厂商与模型目录。
@@ -153,8 +155,8 @@ PG training_job 状态机 <─────────────────�
 | 实验追踪 / 模型 | MLflow 2.17 Tracking Server（PostgreSQL backend）+ Model Registry + MinIO（S3 API） |
 | 对象存储 | MinIO（datasets / checkpoints / models / mlflow 四个 bucket） |
 | 可观测 | Prometheus（10 指标）+ Grafana（11 面板） |
-| 部署 | Docker Compose（本地）· Helm Chart（集群） |
-| CI | GitHub Actions（gofmt → 迁移 → vet → 测试 → 构建 → 镜像） |
+| 部署 | Docker Compose（本地）· 60 服务器 docker-compose.prod.yml（生产单机）· Helm Chart（集群） |
+| CI/CD | GitHub Actions（lint → 测试 → 构建 → 镜像 → rsync 部署 60 服务器；tag 触发多架构镜像 + Helm Chart 发布） |
 
 ---
 
@@ -280,22 +282,79 @@ curl -X POST http://localhost:8080/api/v1/inference-services/mock-llm/scale -H '
 
 ### 本地开发
 
-```bash
-go run ./cmd/server          # 需先执行 migrations/*.sql
-go test ./tests/ -v -count=1 # 集成测试（需本地 PG/Redis）
-```
-
-Web UI（Vue 3 + Vite 6 + TS + Ant Design Vue 4）：
+**后端**（Go 1.26，vendor 模式，无需网络即可编译）：
 
 ```bash
-cd deployments/web && npm install
-npm run build          # 产物输出至 dist/，随后随 Go 二进制 go:embed 内嵌
-cd ../.. && go build ./cmd/server
+make test-unit        # 单元测试（-race，cmd + internal 全量）
+make test-integration # 集成测试（需 TEST_PG_DSN，未设置自动 SKIP）
+make lint-go         # gofmt + go vet 门禁
+make arch-check       # 架构分层依赖 + 循环依赖 + 重复代码阈值
+make build            # 前端构建（供 go:embed）+ Go 二进制（CGO_ENABLED=0 静态）
+go run ./cmd/server   # 直接运行（需先执行 migrations/*.sql 或连上 PG 后 server -migrate）
 ```
 
-启动后浏览器访问 **http://localhost:8080/web** 即可打开 Web UI 控制台（前端已 go:embed 内嵌，无需额外部署）。开发模式可用 `npm run dev`（vite dev server，代理 /api/v1 与 /web）。
+**数据库迁移**（迁移 SQL 随二进制 `//go:embed` 内嵌，幂等可重复执行）：
 
-### 集群部署（Helm）
+```bash
+go run ./cmd/server -migrate            # 执行全部迁移（Helm hook Job 同款入口）
+go run ./cmd/server -bootstrap-admin <用户名>   # 一次性创建管理员（密码读 BOOTSTRAP_ADMIN_PASSWORD env，未设则生成一次性密码）
+```
+
+**前端**（Vue 3 + Vite 6 + TS，产物 `dist/` 由 `go:embed` 内嵌进二进制）：
+
+```bash
+cd web
+npm install
+npm run dev      # 开发服务器（代理 /api/v1 与 /web 到后端）
+npm run build    # 产物输出至 dist/，随后随 Go 二进制内嵌
+npm test         # vitest 单测
+```
+
+启动后浏览器访问 **http://localhost:8080/web** 即可打开 Web UI 控制台（前端已 go:embed 内嵌，无需额外部署）。
+开发模式可用 `npm run dev`（vite dev server，代理 `/api/v1` 与 `/web`）。
+
+**配置**：`configs/config.yml` 为默认值，优先级 **环境变量 > config.yml > 默认值**（viper 表驱动绑定 70+ 项 env，如 `DB_HOST`、`REDIS_ADDR`、`AUTH_SECRET`、`MINIO_ENDPOINT` 等，`config.EffectiveLines()` 启动回显关键开关生效值）。生产环境启动防呆：弱口令 / 匿名网关 / 模拟调度直接拒绝启动。
+
+### 60 服务器生产部署
+
+生产单机部署在 **60 服务器**（GPU 推理宿主，编排文件 `deployments/docker-compose.prod.yml`，端口 **8088**）。生产环境变量必须显式提供（`.env` 或 shell），缺失时 compose 直接报错而非回退弱默认值：
+
+```bash
+# 必需环境变量（示例）
+export POSTGRES_PASSWORD=<强口令>
+export AUTH_SECRET=<长随机串>
+export GATEWAY_API_KEYS=<网关 API Key>
+export MINIO_ROOT_USER=<MinIO 用户> MINIO_ROOT_PASSWORD=<MinIO 口令>
+export GRAFANA_ADMIN_USER=<Grafana 用户> GRAFANA_ADMIN_PASSWORD=<Grafana 口令>
+
+docker compose -f deployments/docker-compose.prod.yml up -d
+```
+
+**部署栈**（全部容器仅绑 `127.0.0.1`，由宿主机反代对外）：
+
+| 服务 | 端口 | 说明 |
+|---|---|---|
+| compute-server | 8088 | 平台主服务（APP_ENV=production，拒绝模拟调度） |
+| compute-pg (postgres:17) | 5432 | 状态机 + 事件审计，命名卷 `pgdata` 持久化 |
+| compute-redis (redis:7) | 6379 | 队列 / 限流 / 配额原子计数 / 终态缓存 |
+| mlflow-server | 5000 | MLflow Tracking（PG backend + MinIO artifact），独立 `mlflow` 库由 `mlflow-db-init` 幂等创建 |
+| mlflow-minio | 9000/9001 | 对象存储：datasets / checkpoints / models / mlflow 四 bucket（bucket 由宿主机 `mc` 预创建） |
+| compute-prometheus | 9090 | 指标抓取（`prometheus.prod.yml`，15d 保留） |
+| compute-alertmanager | 9093 | 告警路由（`alerting-rules.yml` 规则挂载） |
+| compute-grafana | 3000 | 大盘自动导入（provisioning），匿名关闭 |
+
+**GPU 推理（vLLM，本地 qwen-7b）**：60 服务器未装 nvidia-container-toolkit（CDI 不可用），vLLM 走设备透传 + 宿主驱动库挂载；模型目录 `/home/cyl/vLLM-Qwen/models` 只读挂载。GPU 与 wangtao 进程共享，`--gpu-memory-utilization 0.72` + `--enforce-eager` 规避显存挤占。模型下载较重，按需启动：
+
+```bash
+docker compose -f deployments/docker-compose.prod.yml --profile llm up -d
+curl -sf http://127.0.0.1:8001/v1/models   # 期望返回 qwen-7b
+```
+
+平台侧 `configs/config.yml` 推理 provider 默认走 60 服务器本地 vLLM（OpenAI 兼容，模型别名 `qwen-7b`），免费 AI 辅助默认模型即它。
+
+**CI 自动部署链路**（`.github/workflows/ci.yml`）：push `main` → lint/测试/镜像全绿 → rsync 产物到 `DEPLOY_HOST`（GitHub 仓库变量，SSH 严格 host key 校验）→ `docker compose -f deployments/docker-compose.prod.yml up -d --build server` → 30 次轮询 `/healthz` + `/web/` 健康检查，失败即报错。本地等价操作：`make deploy DEPLOY_HOST=<host> DEPLOY_PATH=<远程项目根>`（主机/用户/私钥必须 env 注入，禁止硬编码）。
+
+**集群部署（Helm，tag 触发）**：`git tag v0.2.0 && git push origin v0.2.0` → [release.yml](file:///home/cyl/goproject/src/base/.github/workflows/release.yml) 构建多架构镜像（amd64/arm64）推 GHCR + 打包 Helm Chart 推 OCI 仓库 + GitHub Release 附件。
 
 ```bash
 helm upgrade --install mcp helm/ -n compute --create-namespace
@@ -395,9 +454,10 @@ internal/
   logic/            业务逻辑层（任务/训练/MLflow 代理/模型注册/训练流水线/推理服务）
   gateway/          阶段 C 推理网关（多厂商路由/灰度自动回滚/熔断重试/配额/SSE/用量成本/评测）
   provider/         阶段 C 多厂商 Provider Registry（百炼/火山/OpenAI 兼容/本地 vLLM/Mock/熔断器）
-  store/            PG 数据访问（task / training_job / training_pipeline / inference_service / user 仓储）
+  store/            PG 数据访问（task / training_job / training_pipeline / inference_service / user / dataset 仓储）
   k8s/              client-go：Task/TrainingJob CRD 下发 + 两个 Controller + Job 查询
   mlflow/           MLflow REST API 2.0 客户端（实验/Run/指标历史/模型注册与版本）
+  objectstore/      对象存储抽象（MinIO 实现 + 内存实现：数据集内容流式上传/读取/前缀清理）
   queue/            Redis 队列（BRPOP）
   limiter/          并发分组限流（Redis 信号量）
   ratelimit/        API 限流中间件（令牌桶）
@@ -407,7 +467,7 @@ internal/
   errcode/          统一错误码（枚举 + HTTP 映射）
   constants/        集中常量（API 前缀 / Redis key / devToken）
 training/           PyTorch 训练项目：train.py / ml_model.py / prepare_dataset.py / config.example.yaml / Dockerfile
-migrations/         17 个 SQL 迁移（task / cron / template / sensor / audit / cluster / users / training_job / training_pipeline / inference_service / 017 网关治理：API Key/usage/评测）
+migrations/         44 个 SQL 迁移（task / cron / template / sensor / audit / cluster / users / training_job / training_pipeline / inference_service / 017 网关治理：API Key/usage/评测 / 044 数据集管理：dataset + dataset_version）
 deployments/        Dockerfile / docker-compose（MinIO + MLflow + vLLM）/ Task & TrainingJob & InferenceService CRD / mlflow Dockerfile / airflow 示例 DAG / Grafana provisioning
 inference/          阶段 C 推理后端（mock_server.py：OpenAI 兼容 + SSE + vLLM 风格 /metrics，用于 kind 弹性伸缩/滚动更新验证）
 helm/               Helm Chart（PG / Redis / server / HPA / ServiceMonitor）

@@ -149,6 +149,15 @@ var Catalog = []Route{
 	{Method: "GET", Path: "/api/v1/exports", Summary: "列出导出任务", Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/exports/:id/download", Summary: "下载导出包（附件流）", Req: tp((*types.GetReq)(nil)), Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/exports/:id", Summary: "查导出任务详情", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.ExportJobResp)(nil)), Role: "viewer"},
+	// ---- 数据集管理：注册 / 上传版本 / 版本快照 / 预览 ----
+	{Method: "POST", Path: "/api/v1/datasets", Summary: "注册数据集", Req: tp((*types.CreateDatasetReq)(nil)), Resp: tp((*model.Dataset)(nil)), Role: "submit"},
+	{Method: "GET", Path: "/api/v1/datasets", Summary: "列出数据集", Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/datasets/:id", Summary: "查数据集详情", Req: tp((*types.GetReq)(nil)), Resp: tp((*model.Dataset)(nil)), Role: "viewer"},
+	{Method: "DELETE", Path: "/api/v1/datasets/:id", Summary: "删除数据集（含对象存储清理）", Req: tp((*types.GetReq)(nil)), Role: "admin"},
+	{Method: "POST", Path: "/api/v1/datasets/:id/versions", Summary: "上传数据集新版本（multipart file）", Req: tp((*types.UploadDatasetVersionReq)(nil)), Resp: tp((*model.DatasetVersion)(nil)), Role: "submit"},
+	{Method: "GET", Path: "/api/v1/datasets/:id/versions", Summary: "列出数据集版本", Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/datasets/:id/versions/:version", Summary: "查数据集版本详情", Req: tp((*types.GetReq)(nil)), Resp: tp((*model.DatasetVersion)(nil)), Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/datasets/:id/versions/:version/preview", Summary: "分页预览版本样本", Req: tp((*types.DatasetPreviewReq)(nil)), Resp: tp((*types.DatasetPreviewResp)(nil)), Role: "viewer"},
 
 	// ---- IDE 工作台：工作空间 / 仓库 / 文件 / 版本控制 / 实验运行 ----
 	{Method: "POST", Path: "/api/v1/workspaces", Summary: "创建工作空间", Req: tp((*types.CreateWorkspaceReq)(nil)), Resp: tp((*types.WorkspaceResp)(nil)), Role: "submit"},

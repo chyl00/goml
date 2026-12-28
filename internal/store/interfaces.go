@@ -239,6 +239,19 @@ type ExportStore interface {
 	ListExportJobsScoped(ctx context.Context, subject string, limit, offset int) ([]*model.ExportJob, error)
 }
 
+// DatasetStore 数据集与版本快照仓储（内容存 MinIO，DB 只存元数据）。
+type DatasetStore interface {
+	CreateDataset(ctx context.Context, d *model.Dataset) error
+	GetDataset(ctx context.Context, id string) (*model.Dataset, error)
+	ListDatasetsScoped(ctx context.Context, subject, projectID string, limit, offset int) ([]*model.Dataset, error)
+	DeleteDataset(ctx context.Context, id string) error
+	CreateDatasetVersion(ctx context.Context, v *model.DatasetVersion) error
+	GetDatasetVersion(ctx context.Context, datasetID, version string) (*model.DatasetVersion, error)
+	ListDatasetVersions(ctx context.Context, datasetID string, limit int) ([]*model.DatasetVersion, error)
+	NextDatasetVersionNumber(ctx context.Context, datasetID string) (int, error)
+	UpdateDatasetLatest(ctx context.Context, datasetID, version string, rowCount int64, format string) error
+}
+
 // IDEStore IDE 工作空间/仓库/文件/提交/实验运行仓储。
 type IDEStore interface {
 	CreateWorkspace(ctx context.Context, w *model.Workspace) error
@@ -290,4 +303,5 @@ type Store interface {
 	ExperimentDataStore
 	ExportStore
 	IDEStore
+	DatasetStore
 }

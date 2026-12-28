@@ -27,14 +27,17 @@ import (
 	"base/internal/handler"  // go-zero 约定：路由注册在 handler 包内
 	"base/internal/k8s"
 	"base/internal/limiter"
+	"base/internal/metrics"
 	"base/internal/migration"
 	"base/internal/mlflow"
+	"base/internal/objectstore"
 	"base/internal/queue"
 	"base/internal/ratelimit" // API 限流中间件（对标 AWS Batch TPS）
 	"base/internal/redisx"
 	"base/internal/store"
 	"base/internal/svc" // 依赖容器（go-zero 约定）
 	"base/internal/tracing"
+	"base/internal/webhook"
 	"base/internal/worker" // 后台循环与 K8s 控制器
 	"base/web"             // Web UI 静态资源（go:embed 内嵌）
 )
@@ -169,9 +172,24 @@ func Run(migrateTo, bootstrapAdmin string) error {
 
 	svcCtx := svc.NewServiceContext(*cfg, st, userStore, k8sClient, taskQueue, doneCache, evPublisher, mlflowClient)
 
+	// ---- 数据集内容对象存储（MinIO datasets bucket；未配置时上传/预览降级 503，元数据操作不受影响）----
+	if objStore := objectstore.New(cfg.Minio); objStore != nil {
+		svcCtx.ObjectStore = objStore
+		log.Println("object storage enabled (minio datasets bucket)")
+	}
+
 	// ---- 阶段 C：推理网关（OpenAI 兼容入口：鉴权/路由/并发限制/流式转发/TTFT 采集）----
 	gw := gateway.New(cfg.Gateway, st)
 	svcCtx.Gateway = gw
+	// 项目预算软限告警：日志 + Prometheus 指标；配置了 Webhook 时同时异步回调（按项目/类型/周期去重）
+	gw.SetQuotaSoftLimitHook(func(project, kind string, used, limit, ratio float64) {
+		log.Printf("gateway: budget soft limit project=%s kind=%s used=%.2f limit=%.2f ratio=%.2f", project, kind, used, limit, ratio)
+		metrics.IncInferenceBudgetSoftLimit(project, kind)
+		if cfg.Gateway.BudgetAlertWebhookURL != "" {
+			webhook.Send(cfg.Gateway.BudgetAlertWebhookURL, "budget:"+project, kind,
+				fmt.Sprintf("project %s %s budget soft limit reached: %.2f/%.2f (%.1f%%)", project, kind, used, limit, ratio*100))
+		}
+	})
 
 	// 语义缓存：Redis 可用时多实例共享（相同语义请求直接命中缓存，降本降延迟）
 	if rdb != nil {
