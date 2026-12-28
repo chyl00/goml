@@ -201,7 +201,7 @@ jobs:
           set -euo pipefail
           cd "$DEPLOY_PATH"
           docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d server
-          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana
+          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana mlflow minio
       - name: Health check
         run: |
           set -euo pipefail

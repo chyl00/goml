@@ -345,21 +345,32 @@ docker compose --env-file deployments/.env -f deployments/docker-compose.prod.ym
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build server
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps server -migrate=all
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d server
-docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana mlflow minio
 ```
 
-**部署栈**（数据库/Redis/MinIO/MLflow/Prometheus/Alertmanager/Grafana 绑定 `127.0.0.1`；`compute-server` 当前 compose 绑定 `0.0.0.0:8088`，如需仅本机访问请改为 `127.0.0.1:8088:8088` 并前置宿主机反代/防火墙）：
+**生产直连地址**（60 服务器内网 IP + 端口，无需 SSH 隧道）：
+
+| 服务 | 直连地址 | 说明 |
+|---|---|---|
+| 平台 Web / API | http://10.105.2.60:8088/web/ | 平台账号登录，API 同端口 `/api/v1` |
+| Grafana | http://10.105.2.60:3000/ | `GRAFANA_ADMIN_USER / GRAFANA_ADMIN_PASSWORD` 登录，匿名关闭 |
+| Prometheus | http://10.105.2.60:9090/ | 指标查询与告警规则，无独立登录（仅限可信内网） |
+| Alertmanager | http://10.105.2.60:9093/ | 告警路由与静默，无独立登录（仅限可信内网） |
+| MLflow | http://10.105.2.60:5000/ | 实验/Run 与模型注册，无独立登录（仅限可信内网） |
+| MinIO Console | http://10.105.2.60:9001/ | `MINIO_ROOT_USER / MINIO_ROOT_PASSWORD` 登录 |
+
+**部署栈**（平台 8088 与 Grafana 3000、Prometheus 9090、Alertmanager 9093、MLflow 5000、MinIO Console 9001 绑定宿主机 `0.0.0.0`，内网可直连；PostgreSQL 5432、Redis 6379、MinIO S3 API 9000、vLLM 8001 仍仅绑定 `127.0.0.1`，不对外暴露）：
 
 | 服务 | 端口 | 说明 |
 |---|---|---|
 | compute-server | 8088 | 平台主服务（APP_ENV=production，拒绝模拟调度） |
 | compute-pg (postgres:17) | 5432 | 状态机 + 事件审计，命名卷 `pgdata` 持久化 |
 | compute-redis (redis:7) | 6379 | 队列 / 限流 / 配额原子计数 / 终态缓存 |
-| mlflow-server | 5000 | MLflow Tracking（PG backend + MinIO artifact），独立 `mlflow` 库由 `mlflow-db-init` 幂等创建 |
-| mlflow-minio | 9000/9001 | 对象存储：datasets / checkpoints / models / mlflow 四 bucket（bucket 由宿主机 `mc` 预创建） |
-| compute-prometheus | 9090 | 指标抓取（`prometheus.prod.yml`，15d 保留；Bearer 读取 `deployments/.prometheus_metrics_token`） |
-| compute-alertmanager | 9093 | 告警路由（`alerting-rules.yml` 规则挂载） |
-| compute-grafana | 3000 | 大盘自动导入（provisioning），匿名关闭 |
+| mlflow-server | 5000 | MLflow Tracking（PG backend + MinIO artifact），独立 `mlflow` 库由 `mlflow-db-init` 幂等创建；内网直连 `http://10.105.2.60:5000` |
+| mlflow-minio | 9000（仅本机）/ 9001（内网） | 对象存储：datasets / checkpoints / models / mlflow 四 bucket（bucket 由宿主机 `mc` 预创建）；Console 直连 `http://10.105.2.60:9001` |
+| compute-prometheus | 9090 | 指标抓取（`prometheus.prod.yml`，15d 保留；Bearer 读取 `deployments/.prometheus_metrics_token`）；内网直连 `http://10.105.2.60:9090` |
+| compute-alertmanager | 9093 | 告警路由（`alerting-rules.yml` 规则挂载）；内网直连 `http://10.105.2.60:9093` |
+| compute-grafana | 3000 | 大盘自动导入（provisioning），匿名关闭；内网直连 `http://10.105.2.60:3000` |
 
 **GPU 推理（vLLM，本地 qwen-7b）**：60 服务器未装 nvidia-container-toolkit（CDI 不可用），vLLM 走设备透传 + 宿主驱动库挂载；模型目录 `/home/<deploy-user>/vLLM-Qwen/models` 只读挂载（由 `.env` 的 `VLLM_MODEL_DIR` 配置）。GPU 与同机其他 GPU 进程共享，`--gpu-memory-utilization 0.72` + `--enforce-eager` 规避显存挤占。模型下载较重，按需启动：
 
@@ -406,7 +417,7 @@ GitHub 托管的 `ubuntu-latest` runner 无法访问内网 `<prod-host>`；deplo
 2. 本机 rsync 同步源码到 `$DEPLOY_PATH`（`--delete` 清理远端陈旧文件；排除 `.env`、`deployments/.prometheus_metrics_token`、`docs/`、`inference/`、`training/`、`bin/` 等）；
 3. 从 `.env` 的 `OBSERVABILITY_METRICS_TOKEN` 生成 `deployments/.prometheus_metrics_token`（权限 644，仅本机 Prometheus 容器可读）；为空时给出 warning，`/metrics` 按 fail-closed 保持 403；
 4. `docker compose --env-file deployments/.env ... up -d --wait postgres redis` → `build server` → `run --rm --no-deps server -migrate=all`；
-5. `up -d server`，并 `up -d --force-recreate prometheus alertmanager grafana` 让监控配置/端口绑定/告警规则生效；
+5. `up -d server`，并 `up -d --force-recreate prometheus alertmanager grafana mlflow minio` 让监控配置、端口绑定、告警规则及 MLflow/MinIO 直连配置生效；
 6. 30 次轮询 `$DEPLOY_HEALTH_URL/healthz` 与 `/web/`。
 
 注意：手动部署时也需要先生成指标 token 文件，否则 Prometheus 无法读取 `credentials_file`：

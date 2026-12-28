@@ -1,8 +1,15 @@
 # Mini Compute Platform — 60 服务器完整部署编排
-# 用法：docker compose -f deployments/docker-compose.prod.yml up -d
-# 停止：docker compose -f deployments/docker-compose.prod.yml down
+# 用法：docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d
+# 停止：docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml down
+# 直接访问（内网 IP + 端口，无需 SSH 隧道）：
+#   平台 Web：http://10.105.2.60:8088/web/
+#   Grafana：http://10.105.2.60:3000/   Prometheus：http://10.105.2.60:9090/
+#   Alertmanager：http://10.105.2.60:9093/   MLflow：http://10.105.2.60:5000/
+#   MinIO Console：http://10.105.2.60:9001/
+# 说明：仅上述 5 个可观测/ML 工具端口与平台 8088 对宿主机全网卡开放；
+#       PostgreSQL/Redis/MinIO S3 API/vLLM 仍只绑定 127.0.0.1，请仅在可信内网使用。
 # GPU 推理（vLLM，免费 AI 辅助默认模型 qwen-7b）：
-#   docker compose -f deployments/docker-compose.prod.yml --profile llm up -d
+#   docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml --profile llm up -d
 #   curl -sf http://127.0.0.1:8001/v1/models   # 期望返回 qwen-7b
 # 数据卷：pgdata / redisdata / miniodata / promdata / grafana-data / alertmanager-data 命名卷，容器删除后数据保留
 
@@ -47,7 +54,7 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
     ports:
       - "127.0.0.1:9000:9000" # S3 API（仅本机/反代访问）
-      - "127.0.0.1:9001:9001" # Web Console
+      - "9001:9001" # Web Console（内网直连 http://10.105.2.60:9001）
     volumes:
       - miniodata:/data
     restart: unless-stopped
@@ -96,7 +103,7 @@ services:
       - --serve-artifacts
       - --default-artifact-root=mlflow-artifacts:/
     ports:
-      - "127.0.0.1:5000:5000"
+      - "5000:5000" # 内网直连 http://10.105.2.60:5000
     restart: unless-stopped
 
   server:
@@ -154,7 +161,7 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.retention.time=15d
     ports:
-      - "127.0.0.1:9090:9090"
+      - "9090:9090" # 内网直连 http://10.105.2.60:9090
     restart: unless-stopped
 
   alertmanager:
@@ -167,7 +174,7 @@ services:
       - --config.file=/etc/alertmanager/alertmanager.yml
       - --storage.path=/alertmanager
     ports:
-      - "127.0.0.1:9093:9093"
+      - "9093:9093" # 内网直连 http://10.105.2.60:9093
     restart: unless-stopped
 
   grafana:
@@ -179,12 +186,14 @@ services:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?GRAFANA_ADMIN_USER is required}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}
       GF_AUTH_ANONYMOUS_ENABLED: "false"
+      # 直连 IP+端口时避免登录跳转/邮件链接回落 localhost
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://10.105.2.60:3000/}
     volumes:
       - grafana-data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
-      - "127.0.0.1:3000:3000"
+      - "3000:3000" # 内网直连 http://10.105.2.60:3000
     restart: unless-stopped
 
   # ---- GPU 推理（vLLM，OpenAI 兼容）：模型下载较重，按需 --profile llm 启动 ----
