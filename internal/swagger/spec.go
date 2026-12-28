@@ -67,21 +67,25 @@ type schema struct {
 
 // ---- 反射：从 reflect.Type 构建 schema ----
 
-// schemaFor 把 reflect.Type 转成 OpenAPI schema。
-// 已访问集合 schemaCache 防止递归结构体无限展开（自引用 struct 走 $ref）。
-var schemaCache = map[reflect.Type]string{}
-
 // schemaForType 递归构建 schema；自引用结构体用 $ref 截断。
+// 命名结构体：优先落 components，用 $ref（文档紧凑 + 防递归）。
 func (d *builder) schemaForType(t reflect.Type) *schema {
 	if t.Kind() == reflect.Ptr {
 		return d.schemaForType(t.Elem())
 	}
-	// 命名结构体：优先落 components，用 $ref（文档紧凑 + 防递归）
+	if t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
+		if t != reflect.TypeOf([]byte{}) {
+			return d.primitive(t)
+		}
+	}
+	if t.Kind() == reflect.Map {
+		return d.primitive(t)
+	}
 	if t.Kind() == reflect.Struct && t.PkgPath() == "base/internal/types" {
-		if name, ok := schemaCache[t]; ok {
+		if name, ok := d.schemaCache[t]; ok {
 			return &schema{Ref: "#/components/schemas/" + name}
 		}
-		schemaCache[t] = t.Name()
+		d.schemaCache[t] = t.Name()
 		s := d.buildStruct(t)
 		d.components[t.Name()] = *s
 		return &schema{Ref: "#/components/schemas/" + t.Name()}
@@ -185,12 +189,13 @@ func (d *builder) primitive(t reflect.Type) *schema {
 // ---- 文档组装 ----
 
 type builder struct {
-	components map[string]schema
+	components  map[string]schema
+	schemaCache map[reflect.Type]string
 }
 
 // Spec 构建完整 OpenAPI 文档
 func Spec(routes []Route) []byte {
-	d := &builder{components: map[string]schema{}}
+	d := &builder{components: map[string]schema{}, schemaCache: map[reflect.Type]string{}}
 	d.components["Envelope"] = *d.schemaForType(reflect.TypeOf(types.Envelope{}))
 
 	paths := map[string]map[string]op{}
@@ -203,6 +208,9 @@ func Spec(routes []Route) []byte {
 		if r.Role != "" {
 			o.Parameters = append(o.Parameters, authParam())
 		}
+		// 路径参数：统一从路由模板 :param 解析，字段类型尽量复用 Req 的 path/json tag 定义。
+		// 这样无论 Req 是否只含路径字段，OpenAPI 的 {param} 与 parameters 始终一一对应。
+		o.Parameters = append(o.Parameters, d.pathParams(r)...)
 		// 请求体：有 Req 且非纯路径参数类型时挂 body
 		if r.Req != nil && !isPathOnly(r.Req) {
 			o.RequestBody = map[string]any{
@@ -211,9 +219,6 @@ func Spec(routes []Route) []byte {
 					"application/json": map[string]any{"schema": d.schemaForType(r.Req)},
 				},
 			}
-		} else if r.Req != nil {
-			// 路径参数：从 Req 结构体抽取 path tag 字段
-			o.Parameters = append(o.Parameters, d.pathParams(r.Req)...)
 		}
 		// 响应：统一 envelope{code,message,data}
 		dataRef := d.dataSchema(r.Resp)
@@ -236,7 +241,11 @@ func Spec(routes []Route) []byte {
 				},
 			}
 		}
-		paths[pathKey(r.Path)] = map[string]op{r.Method: o}
+		key := pathKey(r.Path)
+		if paths[key] == nil {
+			paths[key] = map[string]op{}
+		}
+		paths[key][strings.ToLower(r.Method)] = o
 	}
 
 	doc := openAPIDoc{
@@ -277,26 +286,41 @@ func (d *builder) envelopeSchema(data *schema) schema {
 	}
 }
 
-// pathParams 从路径参数结构体抽取 path tag 字段
-func (d *builder) pathParams(t reflect.Type) []param {
-	out := []param{}
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		if f.Tag.Get("path") == "" {
-			continue
+// pathParams 从路由模板解析 :param 路径参数，并复用 Req 中 path tag 字段的类型/描述。
+func (d *builder) pathParams(r Route) []param {
+	names := pathParamNames(r.Path)
+	if len(names) == 0 {
+		return nil
+	}
+	typed := map[string]reflect.StructField{}
+	if r.Req != nil && r.Req.Kind() == reflect.Struct {
+		for i := 0; i < r.Req.NumField(); i++ {
+			f := r.Req.Field(i)
+			if tag := f.Tag.Get("path"); tag != "" {
+				typed[tag] = f
+			}
 		}
-		name := f.Tag.Get("json")
-		if name == "" {
-			name = f.Name
+	}
+	out := make([]param, 0, len(names))
+	for _, name := range names {
+		p := param{Name: name, In: "path", Required: true, Schema: schema{Type: "string"}}
+		if f, ok := typed[name]; ok {
+			p.Schema = *d.schemaForType(f.Type)
 		}
-		out = append(out, param{
-			Name:     name,
-			In:       "path",
-			Required: true,
-			Schema:   *d.schemaForType(f.Type),
-		})
+		out = append(out, p)
 	}
 	return out
+}
+
+// pathParamNames 返回 go-zero 路由模板中 :param 的参数名（按出现顺序）。
+func pathParamNames(path string) []string {
+	var names []string
+	for _, seg := range strings.Split(path, "/") {
+		if strings.HasPrefix(seg, ":") && len(seg) > 1 {
+			names = append(names, seg[1:])
+		}
+	}
+	return names
 }
 
 func authParam() param {
@@ -317,7 +341,16 @@ func isPathOnly(t reflect.Type) bool {
 	return !hasBody
 }
 
-func pathKey(p string) string { return p }
+// pathKey 把 go-zero 的 :param 路径语法转换为 OpenAPI 的 {param} 模板语法。
+func pathKey(p string) string {
+	parts := strings.Split(p, "/")
+	for i, seg := range parts {
+		if strings.HasPrefix(seg, ":") && len(seg) > 1 {
+			parts[i] = "{" + seg[1:] + "}"
+		}
+	}
+	return strings.Join(parts, "/")
+}
 func slug(method, path string) string {
 	p := strings.Trim(path, "/")
 	p = strings.ReplaceAll(p, "/", "_")

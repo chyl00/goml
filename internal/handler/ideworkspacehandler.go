@@ -69,6 +69,25 @@ func WorkspaceGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	}
 }
 
+// WorkspaceUpdateHandler PUT /api/v1/workspaces/:id —— 更新工作空间
+func WorkspaceUpdateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := pathvar.Vars(r)["id"]
+		var req types.UpdateWorkspaceReq
+		if err := decodeJSONBody(r, &req); err != nil {
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			return
+		}
+		l := logic.NewIDEWorkspaceLogic(r.Context(), svcCtx)
+		ws, err := l.Update(id, req)
+		if err != nil {
+			WriteLogicError(w, err, "update workspace failed", "workspace logic")
+			return
+		}
+		errcode.WriteOK(w, http.StatusOK, ws)
+	}
+}
+
 // WorkspaceDeleteHandler DELETE /api/v1/workspaces/:id —— 删除工作空间
 func WorkspaceDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

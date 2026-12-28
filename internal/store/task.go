@@ -12,6 +12,7 @@ import (
 	"errors"        // 哨兵错误：errors.Is 判断错误类型（ErrNotFound/ErrIllegalTransition）
 	"fmt"           // 错误包装：fmt.Errorf("...: %w", err) 保留原始错误链
 	"log"           // 日志：WakeDependents 失败记日志交由对账循环补偿
+	"strings"       // 动态拼 WHERE 条件
 	"time"          // 时间处理：sql.NullTime / make_interval
 
 	"base/internal/eventbus" // 事件发布器：状态变更后发布到 Redis Pub/Sub（对标 EventBridge）
@@ -32,201 +33,14 @@ var ErrNoSlot = errors.New("no slot available")
 // ErrCommitConflict commit 哈希碰撞（同 repo 下 hash 重复）
 var ErrCommitConflict = errors.New("commit hash conflict")
 
-// Store 是 PG 状态机的仓储接口（便于测试时替换为内存实现）。
-// 设计：上层（logic/handler/scheduler）只见接口不见实现，依赖倒置便于单测 mock。
-type Store interface {
-	// Submit 幂等提交：task 已存在则直接返回既有任务，不重复创建
-	// 参数：ctx → 上下文；t → 任务（ID 是幂等键，ON CONFLICT DO NOTHING 去重）
-	// 返回：error
-	Submit(ctx context.Context, t *model.Task) error
-	// Get 按 id 查单任务：未命中返回 ErrNotFound（handler 据此返回 404）
-	Get(ctx context.Context, id string) (*model.Task, error)
-	// List 分页查询：phase 非空时按状态过滤，按 created_at 倒序
-	List(ctx context.Context, phase string, limit, offset int) ([]*model.Task, error)
-	// Transition 带条件转移：from != 当前 phase 时返回 ErrIllegalTransition（乐观锁）
-	// 参数：id → 任务 id；from → 期望前态；to → 目标态；msg → 转移原因（记入 task_event）
-	Transition(ctx context.Context, id string, from, to model.Phase, msg string) error
-	// RequestCancel 幂等置取消标记：终态任务重复取消无副作用
-	RequestCancel(ctx context.Context, id string) error
-	// ListCancelRequested 列出已置取消标记但未进入终态的任务（对账循环据此收尾）
-	ListCancelRequested(ctx context.Context, limit int) ([]*model.Task, error)
-	// SetJobName 回写 K8s Job 名（worker 下发成功后调用，审计 + 对账定位）
-	SetJobName(ctx context.Context, id string, jobName string) error
-	// CountByPhase 按阶段聚合任务数（监控层采样 tasks_by_phase 指标）
-	CountByPhase(ctx context.Context) (map[string]int, error)
-	// SetInitialPhase 提交后立即置初始态：依赖未满足→Blocked，否则保持 Pending
-	SetInitialPhase(ctx context.Context, id string, depsMet bool, hasConcurrencyGroup bool, limit int) error
-	// AcquireSlot 尝试占用并发分组名额：成功返回 true，名额满返回 false
-	// 参数：group → 并发分组名；limit → 分组上限（running < limit 才 +1）
-	AcquireSlot(ctx context.Context, group string, limit, count int) (bool, error)
-	// ReleaseSlot 释放并发分组名额（与 AcquireSlot 配对，任务完成时调用）
-	ReleaseSlot(ctx context.Context, group string, count int) error
-	// Complete 任务完成（终态）：同事务释放 slot + 唤醒依赖此任务的下游
-	// 与 Transition 的区别：Complete 额外处理并发计数和 DAG 唤醒
-	Complete(ctx context.Context, id string, to model.Phase, msg string) error
-	// WakeDependents 查询 depends_on 包含 id 的 Blocked 任务，逐个检查依赖是否满足
-	WakeDependents(ctx context.Context, id string) error
-	// CheckDeps 检查指定任务的 depends_on 是否全部 Succeeded（缺失 id 视为未满足）
-	CheckDeps(ctx context.Context, id string) (bool, error)
-	// Stats 按 phase 计数 + 按 concurrency_group 统计 running 数
-	Stats(ctx context.Context) (map[string]any, error)
-	// SubmitArray 数组作业：一次创建 N 个 task，id = baseId-{index}（对标 AWS Batch array jobs）
-	SubmitArray(ctx context.Context, baseID string, t *model.Task, arraySize int) ([]*model.Task, error)
-	// CleanupTerminal 清理终态超时任务（terminal_at < now - TTL），返回清理数量
-	CleanupTerminal(ctx context.Context, ttlHours int) (int, error)
-	// ListFailed 列出 Failed 任务（重试退避用，按 updated_at 升序）
-	ListFailed(ctx context.Context, limit int) ([]*model.Task, error)
-	// RetryFailed 将 Failed 任务重置为 Pending 并清空 job_name（退避到期后重新派发）
-	// attempt 保留累计，供调用方判断是否已达 BackoffLimit
-	RetryFailed(ctx context.Context, id string) error
-	// SetPublisher 注入事件发布器（main 组装时调用，对标 EventBridge）
-	SetPublisher(p *eventbus.Publisher)
-	// ---- Cron 定时任务（第一梯队-1，对标 Argo Workflows CronWorkflows）----
-	// CreateCronJob 幂等创建定时任务：id/name/expression(cron 表达式)/spec(JSON)
-	CreateCronJob(ctx context.Context, id, name, expression string, spec any) error
-	GetCronJob(ctx context.Context, id string) (any, error)    // 按 id 查
-	ListCronJobs(ctx context.Context) ([]any, error)           // 列出全部
-	DeleteCronJob(ctx context.Context, id string) error        // 删除
-	ListDueCronJobs(ctx context.Context) ([]any, error)        // 列出到期应触发的（enabled 且本分钟未触发）
-	UpdateCronJobLastRun(ctx context.Context, id string) error // 更新 last_run_at（防同分钟重复触发）
-	// ---- 任务模板（第一梯队-2，对标 Argo Workflows WorkflowTemplate）----
-	CreateTemplate(ctx context.Context, t any) error // t 是 *types.TemplateReq
-	GetTemplate(ctx context.Context, id string) (any, error)
-	ListTemplates(ctx context.Context) ([]any, error)
-	DeleteTemplate(ctx context.Context, id string) error
-	// ---- 层级队列（第二梯队-8，对标 Kueue ClusterQueue）----
-	CreateQueue(ctx context.Context, id, name, parentID string, quota int) error // parentID 空 = 根队列
-	GetQueue(ctx context.Context, id string) (any, error)
-	ListQueues(ctx context.Context) ([]any, error)
-	DeleteQueue(ctx context.Context, id string) error
-	// ---- Sensors（第二梯队-9，对标 Argo Sensors）----
-	CreateSensor(ctx context.Context, id, name, typ, source string, spec any) error // typ=http，source=轮询 URL
-	ListSensors(ctx context.Context) ([]any, error)
-	DeleteSensor(ctx context.Context, id string) error
-	UpdateSensorLastCheck(ctx context.Context, id string) error // 更新 last_check 时间戳
-	// ---- 审计日志（第三梯队-15，对标 CloudTrail）----
-	CreateAuditLog(ctx context.Context, actor, action, resource, resourceID string, detail any, ip string) error
-	ListAuditLogs(ctx context.Context, resource, resourceID string, limit int) ([]any, error)
-	// ---- 多集群（第三梯队-11，对标 K8s Federation）----
-	CreateCluster(ctx context.Context, id, name, namespace, endpoint string, enabled bool) error
-	GetCluster(ctx context.Context, id string) (any, error)
-	ListClusters(ctx context.Context) ([]any, error)
-	DeleteCluster(ctx context.Context, id string) error
-	// ---- 阶段 B：训练任务（TrainingJob 状态机）----
-	CreateTrainingJob(ctx context.Context, t *model.TrainingJob) error
-	GetTrainingJob(ctx context.Context, id string) (*model.TrainingJob, error)
-	ListTrainingJobs(ctx context.Context, phase string, limit, offset int) ([]*model.TrainingJob, error)
-	ListPendingTrainingJobs(ctx context.Context, limit int) ([]*model.TrainingJob, error)
-	SetTrainingJobCRD(ctx context.Context, id, crdName string) error
-	UpdateTrainingJobStatus(ctx context.Context, id string, to model.Phase, msg string) (bool, error)
-	RequestCancelTrainingJob(ctx context.Context, id string) error
-	RetryTrainingJob(ctx context.Context, id string) error
-	ResetTrainingJobForAutoRetry(ctx context.Context, id string) error
-	UpdateTrainingJobArtifacts(ctx context.Context, id, checkpointURI, modelName, modelVersion string) error
-	CountTrainingJobsByPhase(ctx context.Context) (map[string]int, error)
-	// ---- 阶段 B4：训练流水线（数据准备 → 训练 → 评估 → 注册）----
-	CreatePipeline(ctx context.Context, p *model.Pipeline) error
-	GetPipeline(ctx context.Context, id string) (*model.Pipeline, error)
-	ListPipelines(ctx context.Context, limit, offset int) ([]*model.Pipeline, error)
-	ListActivePipelines(ctx context.Context, limit int) ([]*model.Pipeline, error)
-	UpdatePipeline(ctx context.Context, p *model.Pipeline) error
-	RetryPipeline(ctx context.Context, id string) error
-	AddPipelineStep(ctx context.Context, pipelineID, step, phase, message string) error
-	// AdvancePipelineStep 原子推进：步骤事件 + 流水线状态同事务写入
-	AdvancePipelineStep(ctx context.Context, p *model.Pipeline, step, phase, message string) error
-	ListPipelineSteps(ctx context.Context, pipelineID string) ([]*model.PipelineStep, error)
-	// ---- 阶段 C：推理服务（InferenceService CRD + 网关）----
-	CreateInferenceService(ctx context.Context, svc *model.InferenceService) error
-	GetInferenceService(ctx context.Context, id string) (*model.InferenceService, error)
-	GetInferenceServiceByModel(ctx context.Context, modelName string) (*model.InferenceService, error)
-	ListInferenceServices(ctx context.Context, phase string, limit, offset int) ([]*model.InferenceService, error)
-	ListActiveInferenceServices(ctx context.Context) ([]*model.InferenceService, error)
-	ListPendingInferenceServices(ctx context.Context, limit int) ([]*model.InferenceService, error)
-	UpdateInferenceServiceSpec(ctx context.Context, svc *model.InferenceService) error
-	SetInferenceServiceCRD(ctx context.Context, id, crdName string) error
-	UpdateInferenceServiceStatus(ctx context.Context, id, phase, endpoint string, ready, current int32, message string) error
-	DeleteInferenceService(ctx context.Context, id string) error
-	LogInferenceRequest(ctx context.Context, l *model.InferenceRequestLog) error
-	ListInferenceRequestLogs(ctx context.Context, modelName string, limit int) ([]*model.InferenceRequestLog, error)
-	PromptLengthDistribution(ctx context.Context, minutes int) ([]PromptLengthDistribution, error)
-	// ---- 阶段 C 优化：网关治理（API Key / Usage / 评测）----
-	CreateInferenceAPIKey(ctx context.Context, k *model.InferenceAPIKey) error
-	GetInferenceAPIKey(ctx context.Context, id string) (*model.InferenceAPIKey, error)
-	GetInferenceAPIKeyByHash(ctx context.Context, hash string) (*model.InferenceAPIKey, error)
-	ListInferenceAPIKeys(ctx context.Context, project string, limit int) ([]*model.InferenceAPIKey, error)
-	RevokeInferenceAPIKey(ctx context.Context, id string) error
-	SaveInferenceUsage(ctx context.Context, u *model.InferenceUsage) error
-	ListInferenceUsage(ctx context.Context, modelName, project string, limit int) ([]*model.InferenceUsage, error)
-	SummarizeInferenceUsage(ctx context.Context, project string) ([]*InferenceUsageSummary, error)
-	CreateInferenceEvaluation(ctx context.Context, e *model.InferenceEvaluation) error
-	UpdateInferenceEvaluation(ctx context.Context, e *model.InferenceEvaluation) error
-	GetInferenceEvaluation(ctx context.Context, id string) (*model.InferenceEvaluation, error)
-	ListInferenceEvaluations(ctx context.Context, modelName string, limit int) ([]*model.InferenceEvaluation, error)
-	// ---- 多租户命名空间隔离 ----
-	CreateProject(ctx context.Context, p *model.Project) error
-	GetProject(ctx context.Context, id string) (*model.Project, error)
-	GetProjectByName(ctx context.Context, name string) (*model.Project, error)
-	ListProjects(ctx context.Context, limit, offset int) ([]*model.Project, error)
-	UpdateProject(ctx context.Context, p *model.Project) error
-	DeleteProject(ctx context.Context, id string) error
-	// ---- F9：自定义仪表盘（对标 Grafana Dashboard）----
-	CreateDashboard(ctx context.Context, d *model.Dashboard) error
-	GetDashboard(ctx context.Context, id string) (*model.Dashboard, error)
-	ListDashboards(ctx context.Context, userID string, limit, offset int) ([]*model.Dashboard, error)
-	DeleteDashboard(ctx context.Context, id string) error
-	// ---- F12：收藏与快捷访问（对标 Grafana 收藏夹）----
-	CreateFavorite(ctx context.Context, f *model.Favorite) (bool, error)
-	ListFavorites(ctx context.Context, userID string, limit, offset int) ([]*model.Favorite, error)
-	DeleteFavorite(ctx context.Context, userID, id string) error
-	// ---- F5：批量推理 API ----
-	SaveBatchInference(ctx context.Context, b *model.BatchInference) error
-	GetBatchInference(ctx context.Context, id string) (*model.BatchInference, error)
-	// ---- F11：Webhook 模板库 ----
-	SaveWebhookTemplate(ctx context.Context, t *model.WebhookTemplate) error
-	ListWebhookTemplates(ctx context.Context) ([]*model.WebhookTemplate, error)
-	// ---- M1：模型版本管理（消融实验/变量控制）----
-	CreateModelVersion(ctx context.Context, mv *model.ModelVersion) error
-	GetModelVersion(ctx context.Context, id string) (*model.ModelVersion, error)
-	ListModelVersions(ctx context.Context, modelName string, limit, offset int) ([]*model.ModelVersion, error)
-	ListModelVersionsByAblationGroup(ctx context.Context, group string, limit int) ([]*model.ModelVersion, error)
-	// ---- M2：实验数据全链路关联 ----
-	CreateExperimentData(ctx context.Context, ed *model.ExperimentData) error
-	GetExperimentData(ctx context.Context, id string) (*model.ExperimentData, error)
-	ListExperimentData(ctx context.Context, experimenter, modelVersionID string, limit, offset int) ([]*model.ExperimentData, error)
-	FindExperimentDataByModelVersion(ctx context.Context, modelVersionID string, limit int) ([]*model.ExperimentData, error)
-	// ---- M3：导出任务 ----
-	SaveExportJob(ctx context.Context, ej *model.ExportJob) error
-	GetExportJob(ctx context.Context, id string) (*model.ExportJob, error)
-	ListExportJobs(ctx context.Context, limit, offset int) ([]*model.ExportJob, error)
-	// ---- IDE：工作空间 ----
-	CreateWorkspace(ctx context.Context, w *model.Workspace) error
-	GetWorkspace(ctx context.Context, id string) (*model.Workspace, error)
-	ListWorkspaces(ctx context.Context, userID string, limit, offset int) ([]*model.Workspace, error)
-	UpdateWorkspace(ctx context.Context, w *model.Workspace) error
-	DeleteWorkspace(ctx context.Context, id string) error
-	// ---- IDE：仓库 ----
-	CreateRepository(ctx context.Context, r *model.Repository) error
-	GetRepository(ctx context.Context, id string) (*model.Repository, error)
-	ListRepositories(ctx context.Context, workspaceID string, limit, offset int) ([]*model.Repository, error)
-	DeleteRepository(ctx context.Context, id string) error
-	// ---- IDE：文件 ----
-	SaveRepoFile(ctx context.Context, repoID, path, content string, isDir bool) error
-	GetRepoFile(ctx context.Context, repoID, path string) (*model.RepoFile, error)
-	ListRepoFiles(ctx context.Context, repoID string) ([]*model.RepoFile, error)
-	DeleteRepoFile(ctx context.Context, repoID, path string) error
-	// ---- IDE：版本控制 ----
-	CreateCommit(ctx context.Context, repoID, message, author string, filesChanged []map[string]any) (*model.RepoCommit, error)
-	GetCommit(ctx context.Context, repoID, hash string) (*model.RepoCommit, error)
-	ListCommits(ctx context.Context, repoID string, limit, offset int) ([]*model.RepoCommit, error)
-	GetCommitDiff(ctx context.Context, repoID, hash string) ([]map[string]any, error)
-	// ---- IDE：实验运行 ----
-	SaveExperimentRun(ctx context.Context, er *model.ExperimentRun) error
-	GetExperimentRun(ctx context.Context, id string) (*model.ExperimentRun, error)
-	ListExperimentRuns(ctx context.Context, repoID string, limit, offset int) ([]*model.ExperimentRun, error)
-	UpdateExperimentRunStatus(ctx context.Context, id, status string, result any) error
-}
+// ErrNoChanges 工作区与目标版本无文件差异（commit / rollback 无意义）
+var ErrNoChanges = errors.New("no file changes")
+
+// ErrPathExists 文件/目录移动目标路径冲突
+var ErrPathExists = errors.New("path already exists")
 
 // pgStore 是 Store 的 PG 实现
+var _ Store = (*pgStore)(nil) // 编译期确认 pgStore 实现全部分组接口
 type pgStore struct {
 	db        *sql.DB             // 共享连接池（由 main 注入）
 	publisher *eventbus.Publisher // 事件发布器（nil = 不发布，对标 EventBridge）
@@ -296,29 +110,74 @@ func (s *pgStore) rowToTask(sc interface{ Scan(...any) error }) (*model.Task, er
 	return &t, nil
 }
 
-// Submit 幂等提交：同一 id 重复提交直接返回既有任务（幂等性的落地点）。
-// 实现：INSERT ... ON CONFLICT (id) DO NOTHING —— id 冲突时静默跳过，不报错。
-// 参数：ctx → 上下文；t → 任务（ID 是幂等键，客户端生成）
-// 返回：error（SQL 执行失败时；重复提交不算错误）
-func (s *pgStore) Submit(ctx context.Context, t *model.Task) error {
+// submitTaskTx 在既有事务中幂等插入单个任务并计算初始 phase。
+// 返回 inserted=false 表示 id 已存在（并发/重复提交），调用方据此避免重复入队。
+func (s *pgStore) submitTaskTx(ctx context.Context, tx *sql.Tx, t *model.Task) (bool, error) {
 	// JSONB 列需 Marshal 成 JSON 字符串存入 PG（command/depends_on/labels/resources）
 	cmd, _ := json.Marshal(t.Command)
 	deps, _ := json.Marshal(t.DependsOn)
 	labelsJSON, _ := json.Marshal(t.Labels)
 	resourcesJSON, _ := json.Marshal(t.Resources)
-	_, err := s.db.ExecContext(ctx, `
+
+	// 初始阶段与 INSERT 放在同一事务内计算：避免任务先以 Pending 落库、
+	// 再由 logic 异步改成 Blocked/Queued 的窗口（dispatch 兜底扫描可能提前下发未满足依赖的任务）。
+	phase := model.PhasePending
+	if len(t.DependsOn) > 0 {
+		var depsMet bool
+		if err := tx.QueryRowContext(ctx, `
+			SELECT NOT EXISTS (
+				SELECT 1
+				FROM jsonb_array_elements_text($1::jsonb) AS dep(id)
+				WHERE NOT EXISTS (
+					SELECT 1 FROM task upstream
+					WHERE upstream.id = dep.id AND upstream.phase = 'Succeeded'
+				)
+			)`, string(deps)).Scan(&depsMet); err != nil {
+			return false, fmt.Errorf("check dependencies for %s: %w", t.ID, err)
+		}
+		if !depsMet {
+			phase = model.PhaseBlocked
+		}
+	}
+	if phase == model.PhasePending && t.ConcurrencyGroup != "" {
+		phase = model.PhaseQueued
+	}
+
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO task (id, phase, attempt, image, command, timeout_seconds,
 		                 backoff_limit, concurrency_group, submitter,
 		                 priority, depends_on, spot, webhook_url, labels, gang_size, resources, queue_id)
-		VALUES ($1, 'Pending', 0, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+		VALUES ($1, $2, 0, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 		ON CONFLICT (id) DO NOTHING`,
-		t.ID, t.Image, cmd, t.TimeoutSeconds, t.BackoffLimit,
-		t.ConcurrencyGroup, t.Submitter, t.Priority, deps, t.Spot,
+		t.ID, string(phase), t.Image, cmd, t.TimeoutSeconds, t.BackoffLimit,
+		t.ConcurrencyGroup, t.Submitter, t.Priority, string(deps), t.Spot,
 		t.CallbackURL, labelsJSON, t.GangSize, resourcesJSON, t.QueueID)
 	if err != nil {
-		return fmt.Errorf("insert task: %w", err)
+		return false, fmt.Errorf("insert task: %w", err)
 	}
-	return nil
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("insert task rows affected: %w", err)
+	}
+	return n > 0, nil
+}
+
+// Submit 幂等提交：同一 id 重复提交直接返回既有任务（幂等性的落地点）。
+// 返回 inserted=false 表示 id 冲突（已有任务），调用方不得重复入队/重复计数。
+func (s *pgStore) Submit(ctx context.Context, t *model.Task) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin submit task tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // Commit 成功后 Rollback 是无害 no-op
+	inserted, err := s.submitTaskTx(ctx, tx, t)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit submit task: %w", err)
+	}
+	return inserted, nil
 }
 
 // Get 按 id 查单任务（handler 幂等快速路径与详情查询共用）
@@ -334,32 +193,50 @@ func (s *pgStore) Get(ctx context.Context, id string) (*model.Task, error) {
 
 // List 分页查询：phase 非空时按状态过滤，按创建时间倒序
 func (s *pgStore) List(ctx context.Context, phase string, limit, offset int) ([]*model.Task, error) {
+	return s.ListFiltered(ctx, phase, nil, limit, offset)
+}
+
+// ListFiltered 分页查询：phase 与 labels 均下沉到 SQL WHERE（labels @> jsonb 包含匹配），
+// 避免先分页再内存过滤造成的页内条数不足/漏数据。
+func (s *pgStore) ListFiltered(ctx context.Context, phase string, labels map[string]string, limit, offset int) ([]*model.Task, error) {
 	limit = util.NormalizeListLimit(limit)
 	if offset < 0 {
 		offset = 0
 	}
-	q := `SELECT ` + taskColumns + ` FROM task` // 基础查询
+	q := `SELECT ` + taskColumns + ` FROM task`
 	args := []any{}
-	if phase != "" { // 动态拼 WHERE（phase 来自 handler 已收敛，直接拼接安全）
-		q += ` WHERE phase = $1`
+	conds := make([]string, 0, 2)
+	if phase != "" {
 		args = append(args, phase)
+		conds = append(conds, fmt.Sprintf("phase = $%d", len(args)))
+	}
+	if len(labels) > 0 {
+		raw, err := json.Marshal(labels)
+		if err != nil {
+			return nil, fmt.Errorf("marshal label filter: %w", err)
+		}
+		args = append(args, string(raw))
+		conds = append(conds, fmt.Sprintf("labels @> $%d::jsonb", len(args)))
+	}
+	if len(conds) > 0 {
+		q += ` WHERE ` + strings.Join(conds, " AND ")
 	}
 	q += ` ORDER BY created_at DESC LIMIT $` + fmt.Sprint(len(args)+1) + ` OFFSET $` + fmt.Sprint(len(args)+2)
 	args = append(args, limit, offset)
-	rows, err := s.db.QueryContext(ctx, q, args...) // 多行查询
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close() // 释放连接回池（必须，否则池耗尽）
+	defer rows.Close()
 	var out []*model.Task
-	for rows.Next() { // 逐行扫描
+	for rows.Next() {
 		t, err := s.rowToTask(rows)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, t)
 	}
-	return out, rows.Err() // rows.Next 结束后的错误（网络中断等）必须检查
+	return out, rows.Err()
 }
 
 // Transition 带条件转移：UPDATE 的 WHERE 就是乐观锁——
@@ -635,6 +512,74 @@ func (s *pgStore) Complete(ctx context.Context, id string, to model.Phase, msg s
 	return nil
 }
 
+// FailDispatch 派发阶段失败收尾（原子）：
+// Pending/Running 且 job_name 为空的任务置 Failed、attempt+1、写事件；
+// 若原状态为 Running 则在同一事务释放 GangSize 个 concurrency_counter 名额（P1-04）。
+// 随后由 retryFailedTasks 按 backoff 重置为 Pending 重试，超过 BackoffLimit 保持 Failed。
+func (s *pgStore) FailDispatch(ctx context.Context, id, msg string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var from model.Phase
+	var group sql.NullString
+	var gangSize sql.NullInt64
+	var jobName sql.NullString
+	err = tx.QueryRowContext(ctx, `
+		SELECT phase, concurrency_group, gang_size, job_name
+		FROM task WHERE id = $1 FOR UPDATE`, id).Scan(&from, &group, &gangSize, &jobName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if !jobName.Valid || jobName.String == "" {
+		// proceed
+	} else {
+		return nil // 已有 CRD 名，不能按派发失败处理
+	}
+	if from != model.PhasePending && from != model.PhaseRunning {
+		return ErrIllegalTransition
+	}
+	res, err := tx.ExecContext(ctx, `
+		UPDATE task
+		SET phase = 'Failed', message = $2, attempt = attempt + 1,
+		    job_name = NULL, terminal_at = now(), updated_at = now()
+		WHERE id = $1 AND phase IN ('Pending','Running')`, id, msg)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrIllegalTransition
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO task_event (task_id, from_phase, to_phase, reason)
+		VALUES ($1, $2, 'Failed', $3)`, id, string(from), msg); err != nil {
+		return err
+	}
+	if from == model.PhaseRunning && group.Valid && group.String != "" {
+		release := 1
+		if gangSize.Valid && gangSize.Int64 > 1 {
+			release = int(gangSize.Int64)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE concurrency_counter
+			SET running = running - $2
+			WHERE concurrency_group = $1 AND running >= $2`, group.String, release); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if s.publisher != nil {
+		s.publisher.Publish(ctx, id, string(from), string(model.PhaseFailed), msg)
+	}
+	return nil
+}
+
 // WakeDependents 查询 depends_on 包含 id 的 Blocked 任务，逐个检查依赖是否满足。
 // 依赖满足的任务：根据并发分组情况进入 Queued 或 Running。
 func (s *pgStore) WakeDependents(ctx context.Context, id string) error {
@@ -716,8 +661,15 @@ func (s *pgStore) CheckDeps(ctx context.Context, id string) (bool, error) {
 	}
 	for _, depID := range t.DependsOn {
 		dep, err := s.Get(ctx, depID)
-		if err != nil || dep.Phase != model.PhaseSucceeded {
-			return false, nil // 上游不存在或未成功：未满足
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return false, nil // 上游还没提交：视为未满足
+			}
+			// 数据库等基础设施错误必须上抛，不能被当成"依赖未满足"静默吞掉（审计 P1-3）
+			return false, fmt.Errorf("check deps %s for %s: %w", depID, id, err)
+		}
+		if dep.Phase != model.PhaseSucceeded {
+			return false, nil // 上游未成功：未满足
 		}
 	}
 	return true, nil // 全部上游 Succeeded
@@ -761,47 +713,55 @@ func (s *pgStore) Ping(ctx context.Context) error {
 	return s.db.PingContext(ctx)
 }
 
-// SubmitArray 数组作业：一次创建 N 个 task，id = baseId-{index}（对标 AWS Batch array jobs）。
-// 返回创建的全部任务（已落 PG）。
-func (s *pgStore) SubmitArray(ctx context.Context, baseID string, t *model.Task, arraySize int) ([]*model.Task, error) {
+// SubmitArray 数组作业：一次事务创建 N 个 task，id = baseId-{index}（对标 AWS Batch array jobs）。
+// 幂等：已存在的子任务复用、缺失的补齐；任一插入失败整事务回滚（不再产生部分创建）。
+// 返回全部子任务、本次实际新建数量。
+func (s *pgStore) SubmitArray(ctx context.Context, baseID string, t *model.Task, arraySize int) ([]*model.Task, int, error) {
 	if arraySize <= 0 {
 		arraySize = 1
 	}
-	if arraySize > 10000 { // AWS Batch 上限 10,000
-		arraySize = 10000
+	// 数组作业上限收敛到 1000（原 10000 单请求可写入上万行；审计 P1-12）
+	if arraySize > 1000 {
+		arraySize = 1000
 	}
-	var out []*model.Task
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, 0, fmt.Errorf("begin submit array tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	newCount := 0
 	for i := 0; i < arraySize; i++ {
-		taskID := fmt.Sprintf("%s-%d", baseID, i) // 数组索引：baseId-0, baseId-1, ...
+		taskID := fmt.Sprintf("%s-%d", baseID, i)
 		task := &model.Task{
 			ID: taskID, Image: t.Image, Command: t.Command,
 			TimeoutSeconds: t.TimeoutSeconds, BackoffLimit: t.BackoffLimit,
-			ConcurrencyGroup: t.ConcurrencyGroup, Submitter: t.Submitter,
+			ConcurrencyGroup: t.ConcurrencyGroup, QueueID: t.QueueID, Submitter: t.Submitter,
 			Priority: t.Priority, DependsOn: t.DependsOn, Spot: t.Spot,
 			CallbackURL: t.CallbackURL, Labels: t.Labels, GangSize: t.GangSize,
 			Resources: t.Resources,
 			Phase:     model.PhasePending,
 		}
-		if err := s.Submit(ctx, task); err != nil {
-			return out, err // 某个失败即返回已创建的（部分成功）
+		inserted, err := s.submitTaskTx(ctx, tx, task)
+		if err != nil {
+			return nil, 0, fmt.Errorf("submit array task %s: %w", taskID, err)
 		}
-		// 初始态路由（与 Submit 一致）
-		depsMet := len(task.DependsOn) == 0
-		if len(task.DependsOn) > 0 {
-			if allMet, err := s.CheckDeps(ctx, task.ID); err == nil {
-				depsMet = allMet
-			}
-		}
-		hasConc := task.ConcurrencyGroup != ""
-		if err := s.SetInitialPhase(ctx, task.ID, depsMet, hasConc, 0); err != nil {
-			log.Printf("set initial phase for array task %s: %v", task.ID, err)
-		}
-		// 回读拿全字段
-		if created, err := s.Get(ctx, taskID); err == nil {
-			out = append(out, created)
+		if inserted {
+			newCount++
 		}
 	}
-	return out, nil
+	if err := tx.Commit(); err != nil {
+		return nil, 0, fmt.Errorf("commit submit array: %w", err)
+	}
+	out := make([]*model.Task, 0, arraySize)
+	for i := 0; i < arraySize; i++ {
+		taskID := fmt.Sprintf("%s-%d", baseID, i)
+		created, err := s.Get(ctx, taskID)
+		if err != nil {
+			return nil, 0, fmt.Errorf("reload array task %s: %w", taskID, err)
+		}
+		out = append(out, created)
+	}
+	return out, newCount, nil
 }
 
 // CleanupTerminal 清理终态超时任务：terminal_at < now - TTL 的任务从 task 表删除。
@@ -815,7 +775,7 @@ func (s *pgStore) CleanupTerminal(ctx context.Context, ttlHours int) (int, error
 	if err != nil {
 		return 0, fmt.Errorf("cleanup terminal: begin tx: %w", err)
 	}
-	defer tx.Rollback() //nolint:errcheck //nolint:errcheck
+	defer tx.Rollback() //nolint:errcheck // Commit 后 Rollback 为无害 no-op
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM task_event WHERE task_id IN (
 			SELECT id FROM task
@@ -885,8 +845,6 @@ func (s *pgStore) RetryFailed(ctx context.Context, id string) error {
 	return tx.Commit()
 }
 
-var _ = time.Now // 预留：阶段 3 超时扫描（定时器发现 Running 超时 → Transition TimedOut）
-
 // ---- Cron 定时任务（第一梯队-1，对标 Argo Workflows CronWorkflows）----
 
 // CronJobRow 是 cron_job 表的一行（导出供 logic 层使用）
@@ -895,20 +853,21 @@ type CronJobRow struct {
 	Name       string
 	Expression string
 	TaskSpec   []byte
+	Submitter  string
 	Enabled    bool
 	LastRunAt  sql.NullTime
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 }
 
-// CreateCronJob 幂等创建定时任务
-func (s *pgStore) CreateCronJob(ctx context.Context, id, name, expression string, spec any) error {
+// CreateCronJob 幂等创建定时任务（submitter 为创建者归属，非空时用于租户隔离）
+func (s *pgStore) CreateCronJob(ctx context.Context, id, name, expression, submitter string, spec any) error {
 	specJSON, _ := json.Marshal(spec)
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO cron_job (id, name, expression, task_spec)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO cron_job (id, name, expression, task_spec, submitter)
+		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (id) DO NOTHING`,
-		id, name, expression, specJSON)
+		id, name, expression, specJSON, submitter)
 	if err != nil {
 		return fmt.Errorf("create cron job: %w", err)
 	}
@@ -918,10 +877,10 @@ func (s *pgStore) CreateCronJob(ctx context.Context, id, name, expression string
 // GetCronJob 按 id 查定时任务
 func (s *pgStore) GetCronJob(ctx context.Context, id string) (any, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, name, expression, task_spec, enabled, last_run_at, created_at, updated_at
+		SELECT id, name, expression, task_spec, submitter, enabled, last_run_at, created_at, updated_at
 		FROM cron_job WHERE id = $1`, id)
 	var r CronJobRow
-	if err := row.Scan(&r.ID, &r.Name, &r.Expression, &r.TaskSpec, &r.Enabled, &r.LastRunAt, &r.CreatedAt, &r.UpdatedAt); err != nil {
+	if err := row.Scan(&r.ID, &r.Name, &r.Expression, &r.TaskSpec, &r.Submitter, &r.Enabled, &r.LastRunAt, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -933,16 +892,32 @@ func (s *pgStore) GetCronJob(ctx context.Context, id string) (any, error) {
 // ListCronJobs 列出所有定时任务
 func (s *pgStore) ListCronJobs(ctx context.Context) ([]any, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, expression, task_spec, enabled, last_run_at, created_at, updated_at
+		SELECT id, name, expression, task_spec, submitter, enabled, last_run_at, created_at, updated_at
 		FROM cron_job ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("list cron jobs: %w", err)
 	}
 	defer rows.Close()
+	return scanCronJobRows(rows)
+}
+
+// ListCronJobsBySubmitter 按创建者过滤定时任务（非 admin 只返回自己的 Cron）
+func (s *pgStore) ListCronJobsBySubmitter(ctx context.Context, submitter string) ([]any, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, expression, task_spec, submitter, enabled, last_run_at, created_at, updated_at
+		FROM cron_job WHERE submitter = $1 ORDER BY created_at DESC`, submitter)
+	if err != nil {
+		return nil, fmt.Errorf("list cron jobs by submitter: %w", err)
+	}
+	defer rows.Close()
+	return scanCronJobRows(rows)
+}
+
+func scanCronJobRows(rows *sql.Rows) ([]any, error) {
 	var out []any
 	for rows.Next() {
 		var r CronJobRow
-		if err := rows.Scan(&r.ID, &r.Name, &r.Expression, &r.TaskSpec, &r.Enabled, &r.LastRunAt, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.Expression, &r.TaskSpec, &r.Submitter, &r.Enabled, &r.LastRunAt, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -959,7 +934,7 @@ func (s *pgStore) DeleteCronJob(ctx context.Context, id string) error {
 // ListDueCronJobs 列出 enabled 且本分钟应触发的定时任务（表达式匹配 + 没在本分钟触发过）
 func (s *pgStore) ListDueCronJobs(ctx context.Context) ([]any, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, expression, task_spec, enabled, last_run_at, created_at, updated_at
+		SELECT id, name, expression, task_spec, submitter, enabled, last_run_at, created_at, updated_at
 		FROM cron_job
 		WHERE enabled = TRUE
 		  AND (last_run_at IS NULL OR last_run_at < date_trunc('minute', now()))
@@ -968,15 +943,7 @@ func (s *pgStore) ListDueCronJobs(ctx context.Context) ([]any, error) {
 		return nil, fmt.Errorf("list due cron jobs: %w", err)
 	}
 	defer rows.Close()
-	var out []any
-	for rows.Next() {
-		var r CronJobRow
-		if err := rows.Scan(&r.ID, &r.Name, &r.Expression, &r.TaskSpec, &r.Enabled, &r.LastRunAt, &r.CreatedAt, &r.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return scanCronJobRows(rows)
 }
 
 // UpdateCronJobLastRun 更新上次触发时间（防同一分钟重复触发）
@@ -1044,6 +1011,22 @@ func (s *pgStore) ListTemplates(ctx context.Context) ([]any, error) {
 		return nil, fmt.Errorf("list templates: %w", err)
 	}
 	defer rows.Close()
+	return scanTemplateRows(rows)
+}
+
+// ListTemplatesBySubmitter 按创建者过滤任务模板（非 admin 只返回自己的模板）
+func (s *pgStore) ListTemplatesBySubmitter(ctx context.Context, submitter string) ([]any, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, name, image, command, timeout_seconds, backoff_limit, concurrency_group, submitter, created_at, updated_at
+		FROM task_template WHERE submitter = $1 ORDER BY created_at DESC`, submitter)
+	if err != nil {
+		return nil, fmt.Errorf("list templates by submitter: %w", err)
+	}
+	defer rows.Close()
+	return scanTemplateRows(rows)
+}
+
+func scanTemplateRows(rows *sql.Rows) ([]any, error) {
 	var out []any
 	for rows.Next() {
 		var r TemplateRow

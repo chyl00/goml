@@ -1,10 +1,9 @@
 package logic
 
 import (
-	"context"
 	"fmt"
+	"net/http"
 
-	"base/internal/svc"
 	"base/internal/types"
 )
 
@@ -27,5 +26,16 @@ func (l *InferenceLogic) Playground(req types.PlaygroundReq) (*types.PlaygroundR
 	return resp, nil
 }
 
-var _ = context.Background
-var _ = svc.ServiceContext{}
+// PlaygroundStream 流式在线试模型：校验参数后交给网关以 SSE（delta/done/error）输出。
+func (l *InferenceLogic) PlaygroundStream(req types.PlaygroundReq, w http.ResponseWriter) error {
+	if l.svcCtx.Gateway == nil {
+		return fmt.Errorf("gateway not initialized")
+	}
+	if req.Model == "" {
+		return fmt.Errorf("model is required")
+	}
+	if len(req.Messages) == 0 {
+		return fmt.Errorf("messages is required")
+	}
+	return l.svcCtx.Gateway.PlaygroundStream(l.ctx, req, w)
+}

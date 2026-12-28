@@ -18,6 +18,15 @@ type Project struct {
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
+// ProjectMember 项目成员关系（S-05 多租户数据模型基础，成员管理 API 属 P1 S-07）。
+type ProjectMember struct {
+	ProjectID string    `json:"projectId"`
+	Username  string    `json:"username"`
+	Role      string    `json:"role"` // 预留 admin/developer/viewer
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
 // Dashboard 是用户自定义仪表盘（F9）：保存监控/统计面板的布局与指标配置（对标 Grafana Dashboard）。
 // Config 是任意 JSON 结构（面板/图表/指标查询），存 PG JSONB 列。
 type Dashboard struct {

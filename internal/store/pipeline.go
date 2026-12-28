@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"base/internal/model"
 	"base/internal/util"
@@ -212,6 +213,36 @@ func (s *pgStore) ListPipelineSteps(ctx context.Context, pipelineID string) ([]*
 			return nil, err
 		}
 		out = append(out, &st)
+	}
+	return out, rows.Err()
+}
+
+// ListPipelineStepsBatch 一次查询多条流水线的步骤事件并按 pipeline_id 分组，
+// 消除列表接口对每条流水线各查一次 steps 的 N+1。
+func (s *pgStore) ListPipelineStepsBatch(ctx context.Context, pipelineIDs []string) (map[string][]*model.PipelineStep, error) {
+	out := make(map[string][]*model.PipelineStep, len(pipelineIDs))
+	if len(pipelineIDs) == 0 {
+		return out, nil
+	}
+	placeholders := make([]string, len(pipelineIDs))
+	args := make([]any, len(pipelineIDs))
+	for i, id := range pipelineIDs {
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
+		args[i] = id
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, pipeline_id, step, phase, message, created_at
+		FROM pipeline_step WHERE pipeline_id IN (`+strings.Join(placeholders, ",")+`) ORDER BY pipeline_id, id ASC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var st model.PipelineStep
+		if err := rows.Scan(&st.ID, &st.PipelineID, &st.Step, &st.Phase, &st.Message, &st.CreatedAt); err != nil {
+			return nil, err
+		}
+		out[st.PipelineID] = append(out[st.PipelineID], &st)
 	}
 	return out, rows.Err()
 }

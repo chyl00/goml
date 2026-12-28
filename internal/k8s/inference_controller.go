@@ -19,6 +19,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+
+	"base/internal/util"
 )
 
 const (
@@ -88,7 +90,7 @@ func reconcileInferenceOne(ctx context.Context, c *Client, namespace string, isv
 	}
 	healthPath := isvc.Spec.HealthPath
 	if healthPath == "" {
-		healthPath = "/health"
+		healthPath = defaultInferenceHealthPath(isvc.Spec.Engine)
 	}
 	if isvc.Spec.Backend == "external" {
 		return reconcileExternalInference(ctx, c, namespace, isvc, healthPath)
@@ -143,7 +145,8 @@ func probeHTTP(ctx context.Context, url string, timeout time.Duration) error {
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	// 集群内探针允许私网地址（Pod/Node/Service 均为私网），但仍拒绝链路本地/元数据与重定向
+	resp, err := util.NewSafeHTTPClient(timeout, true).Do(req)
 	if err != nil {
 		return err
 	}
@@ -236,6 +239,17 @@ func reconcileK8sInference(ctx context.Context, c *Client, namespace string, isv
 		ObservedGeneration: isvc.Generation,
 	}
 	return status, nil
+}
+
+// defaultInferenceHealthPath 按推理引擎选择默认就绪/存活探针路径：
+// Triton/MLP 服务使用 v2 就绪探针，vLLM/OpenAI 兼容服务保持 /health 兼容既有服务。
+func defaultInferenceHealthPath(engine string) string {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "triton", "mlp", "pytorch_mlp":
+		return "/v2/health/ready"
+	default:
+		return "/health"
+	}
 }
 
 func normalizePort(p int32) int32 {
@@ -579,14 +593,11 @@ func (c *Client) applyInferenceAutoscaling(ctx context.Context, namespace string
 	}
 	state.lastScale[isvc.Name] = now
 	log.Printf("inference autoscaler: %s %s", isvc.Name, reason)
-	// 记录最近一次伸缩原因（由下一轮 status 写入）
-	latest, getErr := c.GetInferenceServiceCRD(ctx, namespace, isvc.Name)
-	if getErr == nil {
-		status := latest.Status
-		status.LastScaleReason = reason
-		_ = c.UpdateInferenceServiceCRDStatus(ctx, namespace, isvc.Name, &status)
-	}
-	_ = isvc
+	// 记录最近一次伸缩原因：直接基于当前对象状态副本写回，UpdateInferenceServiceCRDStatus
+	// 内部已做 Get 合并，无需在此重复 GetInferenceServiceCRD。
+	statusCopy := isvc.Status
+	statusCopy.LastScaleReason = reason
+	_ = c.UpdateInferenceServiceCRDStatus(ctx, namespace, isvc.Name, &statusCopy)
 	return nil
 }
 
@@ -630,7 +641,7 @@ func fetchGauge(ctx context.Context, url, metric string) float64 {
 	if err != nil {
 		return 0
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := util.NewSafeHTTPClient(1500*time.Millisecond, true).Do(req)
 	if err != nil {
 		return 0
 	}

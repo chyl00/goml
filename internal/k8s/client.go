@@ -17,7 +17,7 @@ import (
 // Client 是 K8s 交互的封装（阶段 2 填充下发/对账逻辑）
 // 持有两个客户端：clientset（内置资源）+ dynamic（CRD）
 type Client struct {
-	clientset *kubernetes.Clientset  // typed clientset：Apps/V1/BatchV1 等资源操作（有类型安全）
+	clientset kubernetes.Interface   // typed clientset 接口：生产为 *kubernetes.Clientset，单测可注入 fake.Clientset
 	dynamic   *dynamic.DynamicClient // dynamic client：CRD 资源操作（无类型，运行时检查）
 	namespace string                 // 默认命名空间（从 config.yml 注入）
 }
@@ -31,6 +31,13 @@ type Client struct {
 //  1. KUBECONFIG 环境变量：CI/CD 或多集群场景（指向任意 kubeconfig 文件）
 //  2. ~/.kube/config：本地开发（kubectl config use-context 生成）
 //  3. in-cluster config：Pod 内运行（ServiceAccount 自动注入，生产部署用）
+//
+// NewWithClientset 使用给定 typed clientset 构造 Client（主要供单元测试注入 fake.Clientset；
+// 仅操作内置资源的命名空间/配额等能力可用，dynamic 客户端为 nil）。
+func NewWithClientset(clientset kubernetes.Interface) *Client {
+	return &Client{clientset: clientset}
+}
+
 func New(namespace string) (*Client, error) {
 	config, err := loadConfig()
 	if err != nil {

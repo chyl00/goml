@@ -24,7 +24,7 @@ func TestConcurrentTransition(t *testing.T) {
 		BackoffLimit:   2,
 		Submitter:      "test",
 	}
-	if err := st.Submit(ctx, task); err != nil {
+	if _, err := st.Submit(ctx, task); err != nil {
 		t.Fatalf("submit task: %v", err)
 	}
 
@@ -110,7 +110,7 @@ func TestConcurrentTransitionToTerminal(t *testing.T) {
 		BackoffLimit:   2,
 		Submitter:      "test",
 	}
-	if err := st.Submit(ctx, task); err != nil {
+	if _, err := st.Submit(ctx, task); err != nil {
 		t.Fatalf("submit task: %v", err)
 	}
 

@@ -3,11 +3,13 @@ package handler
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/zeromicro/go-zero/rest/pathvar"
 
 	"base/internal/errcode"
 	"base/internal/logic"
+	"base/internal/model"
 	"base/internal/svc"
 	"base/internal/types"
 )
@@ -52,15 +54,49 @@ func ModelVersionGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	}
 }
 
-// ModelVersionListHandler GET /api/v1/model-versions —— 模型版本列表
+// ModelVersionListHandler GET /api/v1/model-versions —— 模型版本列表（支持多维筛选）
 func ModelVersionListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		modelName := q.Get("modelName")
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		offset, _ := strconv.Atoi(q.Get("offset"))
+		iterationMin, err := queryOptionalInt(q, "iterationMin")
+		if err != nil {
+			errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+			return
+		}
+		iterationMax, err := queryOptionalInt(q, "iterationMax")
+		if err != nil {
+			errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+			return
+		}
+		metricMin, err := queryOptionalFloat(q, "metricMin")
+		if err != nil {
+			errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+			return
+		}
+		metricMax, err := queryOptionalFloat(q, "metricMax")
+		if err != nil {
+			errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+			return
+		}
+		filter := model.ModelVersionFilter{
+			ModelName:       strings.TrimSpace(q.Get("modelName")),
+			AblationGroup:   strings.TrimSpace(q.Get("ablationGroup")),
+			ExperimentBatch: strings.TrimSpace(q.Get("experimentBatch")),
+			Experimenter:    strings.TrimSpace(q.Get("experimenter")),
+			TrainingJobID:   strings.TrimSpace(q.Get("trainingJobId")),
+			ArchiveStatus:   strings.TrimSpace(q.Get("archiveStatus")),
+			IterationMin:    iterationMin,
+			IterationMax:    iterationMax,
+			MetricName:      strings.TrimSpace(q.Get("metricName")),
+			MetricMin:       metricMin,
+			MetricMax:       metricMax,
+			Limit:           limit,
+			Offset:          offset,
+		}
 		l := logic.NewModelVersionLogic(r.Context(), svcCtx)
-		items, err := l.List(modelName, limit, offset)
+		items, err := l.ListFiltered(filter)
 		if err != nil {
 			WriteLogicError(w, err, "list model versions failed", "model version logic")
 			return
@@ -85,5 +121,38 @@ func ModelVersionCompareHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
+	}
+}
+
+// ModelVersionAblationGroupsHandler GET /api/v1/model-versions/ablation-groups —— 消融实验组摘要列表
+func ModelVersionAblationGroupsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		l := logic.NewModelVersionLogic(r.Context(), svcCtx)
+		items, err := l.ListAblationGroups(strings.TrimSpace(q.Get("modelName")), limit)
+		if err != nil {
+			WriteLogicError(w, err, "list ablation groups failed", "model version logic")
+			return
+		}
+		errcode.WriteOK(w, http.StatusOK, items)
+	}
+}
+
+// ModelVersionArchiveHandler POST /api/v1/model-versions/:id/archive —— 重新归档模型权重
+func ModelVersionArchiveHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := pathvar.Vars(r)["id"]
+		if id == "" {
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "id is required")
+			return
+		}
+		l := logic.NewModelVersionLogic(r.Context(), svcCtx)
+		mv, err := l.Archive(id)
+		if err != nil {
+			WriteLogicError(w, err, "archive model version failed", "model version logic")
+			return
+		}
+		errcode.WriteOK(w, http.StatusOK, mv)
 	}
 }

@@ -7,8 +7,12 @@
 package handler
 
 import (
+	"context"
 	"log"
+	"net"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp" // /metrics 端点处理函数
 	"github.com/zeromicro/go-zero/rest"                       // rest.Route / rest.WithMiddleware / rest.ToMiddleware
@@ -16,11 +20,15 @@ import (
 
 	"base/internal/auth"      // JWT + RBAC 中间件
 	"base/internal/constants" // APIPrefix 等集中常量
+	"base/internal/logic"     // 审计/业务逻辑
 	"base/internal/metrics"   // Prometheus 指标中间件
 	"base/internal/ratelimit" // API 限流中间件（对标 AWS Batch TPS）
 	"base/internal/svc"       // 依赖容器
 	"base/internal/swagger"   // OpenAPI 文档 + Swagger UI（免鉴权）
 )
+
+// maxRequestBodyBytes 全局请求体上限（8MB）：覆盖所有走 httpx.Parse 的业务 handler。
+const maxRequestBodyBytes = 8 << 20
 
 // RoleTable 是路由 pattern → 所需角色列表（auth 中间件查这张表做 RBAC）。
 // admin 角色在中间件内特殊放行，无需列出。
@@ -90,6 +98,7 @@ var RoleTable = auth.RoleTable{
 	"POST /api/v1/inference/api-keys":            {"submit"},
 	"GET /api/v1/inference/api-keys":             {"viewer"},
 	"DELETE /api/v1/inference/api-keys/:id":      {"admin"},
+	"POST /api/v1/inference/api-keys/:id/rotate": {"submit"},
 	"GET /api/v1/inference/usage":                {"viewer"},
 	"GET /api/v1/inference/usage/summary":        {"viewer"},
 	"GET /api/v1/inference/canary/stats":         {"viewer"},
@@ -98,7 +107,8 @@ var RoleTable = auth.RoleTable{
 	"GET /api/v1/inference/evaluations/:id":      {"viewer"},
 	"GET /api/v1/inference-services/:id/lineage": {"viewer"},
 	// ---- F1：推理 Playground（在线试模型）----
-	"POST /api/v1/inference/playground": {"submit"},
+	"POST /api/v1/inference/playground":        {"submit"},
+	"POST /api/v1/inference/playground/stream": {"submit"},
 	// ---- F2：Quick Start 向导 ----
 	"GET /api/v1/quickstart": {"viewer"},
 	// ---- F3：实时进度流（结构化 SSE）----
@@ -121,104 +131,132 @@ var RoleTable = auth.RoleTable{
 	"POST /api/v1/inference-services/:id/rollback":       {"submit"},
 	"POST /api/v1/models/:name/versions/:version/deploy": {"submit"},
 	// ---- 多租户命名空间隔离 ----
-	"POST /api/v1/projects":       {"admin"},
-	"GET /api/v1/projects":        {"viewer"},
-	"GET /api/v1/projects/:id":    {"viewer"},
-	"PUT /api/v1/projects/:id":    {"admin"},
-	"DELETE /api/v1/projects/:id": {"admin"},
+	"POST /api/v1/projects":                         {"admin"},
+	"GET /api/v1/projects":                          {"viewer"},
+	"GET /api/v1/projects/:id":                      {"viewer"},
+	"PUT /api/v1/projects/:id":                      {"admin"},
+	"DELETE /api/v1/projects/:id":                   {"admin"},
+	"GET /api/v1/projects/:id/members":              {"viewer"},
+	"POST /api/v1/projects/:id/members":             {"admin"},
+	"DELETE /api/v1/projects/:id/members/:username": {"admin"},
 	// ---- M1：模型版本管理（消融实验/变量控制）----
-	"POST /api/v1/model-versions":        {"submit"},
-	"GET /api/v1/model-versions":         {"viewer"},
-	"GET /api/v1/model-versions/compare": {"viewer"},
-	"GET /api/v1/model-versions/:id":     {"viewer"},
+	"POST /api/v1/model-versions":                {"submit"},
+	"GET /api/v1/model-versions":                 {"viewer"},
+	"GET /api/v1/model-versions/compare":         {"viewer"},
+	"GET /api/v1/model-versions/ablation-groups": {"viewer"},
+	"POST /api/v1/model-versions/:id/archive":    {"submit"},
+	"GET /api/v1/model-versions/:id":             {"viewer"},
 	// ---- M2：实验数据全链路关联 ----
-	"POST /api/v1/experiment-data":         {"submit"},
-	"GET /api/v1/experiment-data":          {"viewer"},
-	"GET /api/v1/experiment-data/by-model": {"viewer"},
-	"GET /api/v1/experiment-data/:id":      {"viewer"},
+	"POST /api/v1/experiment-data":            {"submit"},
+	"GET /api/v1/experiment-data":             {"viewer"},
+	"GET /api/v1/experiment-data/by-model":    {"viewer"},
+	"GET /api/v1/experiment-data/:id/lineage": {"viewer"},
+	"GET /api/v1/experiment-data/:id":         {"viewer"},
 	// ---- M3：导出工具集 ----
-	"POST /api/v1/exports":    {"submit"},
-	"GET /api/v1/exports":     {"viewer"},
-	"GET /api/v1/exports/:id": {"viewer"},
+	"POST /api/v1/exports":             {"submit"},
+	"GET /api/v1/exports":              {"viewer"},
+	"GET /api/v1/exports/:id":          {"viewer"},
+	"GET /api/v1/exports/:id/download": {"viewer"},
 	// ---- IDE：工作空间 ----
 	"POST /api/v1/workspaces":       {"submit"},
 	"GET /api/v1/workspaces":        {"viewer"},
 	"GET /api/v1/workspaces/:id":    {"viewer"},
-	"DELETE /api/v1/workspaces/:id": {"admin"},
+	"PUT /api/v1/workspaces/:id":    {"submit"},
+	"DELETE /api/v1/workspaces/:id": {"submit"},
 	// ---- IDE：仓库 ----
 	"POST /api/v1/workspaces/:id/repos": {"submit"},
 	"GET /api/v1/workspaces/:id/repos":  {"viewer"},
 	"GET /api/v1/repos/:id":             {"viewer"},
-	"DELETE /api/v1/repos/:id":          {"admin"},
+	"PUT /api/v1/repos/:id":             {"submit"},
+	"DELETE /api/v1/repos/:id":          {"submit"},
 	// ---- IDE：文件 ----
 	"PUT /api/v1/repos/:id/files/:path":    {"submit"},
 	"GET /api/v1/repos/:id/files/:path":    {"viewer"},
 	"GET /api/v1/repos/:id/files":          {"viewer"},
 	"DELETE /api/v1/repos/:id/files/:path": {"submit"},
+	"GET /api/v1/repos/:id/file":           {"viewer"},
+	"PUT /api/v1/repos/:id/file":           {"submit"},
+	"DELETE /api/v1/repos/:id/file":        {"submit"},
+	"POST /api/v1/repos/:id/fs/mkdir":      {"submit"},
+	"POST /api/v1/repos/:id/fs/move":       {"submit"},
 	// ---- IDE：版本控制 ----
-	"POST /api/v1/repos/:id/commits":           {"submit"},
-	"GET /api/v1/repos/:id/commits":            {"viewer"},
-	"GET /api/v1/repos/:id/commits/:hash/diff": {"viewer"},
+	"POST /api/v1/repos/:id/commits":                {"submit"},
+	"GET /api/v1/repos/:id/commits":                 {"viewer"},
+	"GET /api/v1/repos/:id/commits/:hash":           {"viewer"},
+	"GET /api/v1/repos/:id/commits/:hash/diff":      {"viewer"},
+	"POST /api/v1/repos/:id/commits/:hash/rollback": {"submit"},
 	// ---- IDE：实验运行 ----
-	"POST /api/v1/repos/:id/experiment-runs": {"submit"},
-	"GET /api/v1/repos/:id/experiment-runs":  {"viewer"},
+	"POST /api/v1/repos/:id/experiment-runs":               {"submit"},
+	"GET /api/v1/repos/:id/experiment-runs":                {"viewer"},
+	"GET /api/v1/repos/:id/experiment-runs/:runId":         {"viewer"},
+	"POST /api/v1/repos/:id/experiment-runs/:runId/cancel": {"submit"},
 	// ---- IDE：AI 辅助 ----
-	"POST /api/v1/ai/assist": {"submit"},
-	// ---- 鉴权扩展：当前用户 / 用户管理 / 角色 ----
+	"POST /api/v1/ai/assist":       {"submit"},
+	"GET /api/v1/ai/assist/config": {"viewer"},
+	// ---- 鉴权扩展：当前用户 / 用户管理 / 角色与权限 ----
 	"GET /api/v1/auth/me":         {"viewer"},
 	"GET /api/v1/users":           {"admin"},
 	"POST /api/v1/users":          {"admin"},
 	"PUT /api/v1/users/:id/roles": {"admin"},
 	"GET /api/v1/roles":           {"viewer"},
+	"GET /api/v1/permissions":     {"admin"},
+	"POST /api/v1/roles":          {"admin"},
+	"PUT /api/v1/roles/:name":     {"admin"},
+	"DELETE /api/v1/roles/:name":  {"admin"},
 }
 
 // RegisterRoutes 注册全部路由到 go-zero rest.Server。
 // 中间件包裹顺序：ratelimit → auth（签名校验 + RBAC）→ metrics（指标打点）→ handler。
-// /metrics 单独注册免鉴权（Prometheus 抓取端点）。
+// /metrics 按 observability.metricsToken 保护（生产未配置 token 时 fail-closed）；Swagger/OpenAPI 文档按环境开关。
 func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *auth.Service, limiter *ratelimit.Limiter) {
-	// ---- /metrics：promhttp.Handler()，免鉴权，单独注册 ----
+	// 全局安全响应头：go-zero engine 在 bindRoutes 时统一套用到所有已注册路由。
+	server.Use(securityHeadersMiddleware)
+
+	obsCfg := svcCtx.Config.Observability
+	production := svcCtx.Config.IsProduction()
 	server.AddRoute(rest.Route{
 		Method:  http.MethodGet,
 		Path:    "/metrics",
-		Handler: promhttp.Handler().ServeHTTP,
+		Handler: MetricsAccessHandler(obsCfg, production, promhttp.Handler()).ServeHTTP,
 	})
 
-	// ---- OpenAPI 文档（免鉴权）：/api/v1/openapi.json 供客户端代码生成 / 文档工具消费 ----
-	server.AddRoute(rest.Route{
-		Method:  http.MethodGet,
-		Path:    constants.APIPrefix + "/openapi.json",
-		Handler: swagger.JSONHandler(swagger.Catalog),
-	})
-	// ---- Swagger UI（免鉴权）：浏览器访问 /swagger 直接浏览交互式 API 文档 ----
-	server.AddRoute(rest.Route{
-		Method: http.MethodGet,
-		Path:   "/swagger/",
-		Handler: func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Write(swagger.UIHTML())
-		},
-	})
+	// OpenAPI / Swagger UI 默认开发环境开放、生产关闭；可用 observability.docsEnabled 显式覆盖。
+	if docsEnabled(obsCfg, production) {
+		server.AddRoute(rest.Route{
+			Method:  http.MethodGet,
+			Path:    constants.APIPrefix + "/openapi.json",
+			Handler: swagger.JSONHandler(swagger.Catalog),
+		})
+		server.AddRoute(rest.Route{
+			Method: http.MethodGet,
+			Path:   "/swagger/",
+			Handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Write(swagger.UIHTML())
+			},
+		})
+	}
 
 	// ---- 登录/注册/找回密码：免鉴权（本身不能要求已有 token）----
 	server.AddRoute(rest.Route{
 		Method:  http.MethodPost,
 		Path:    constants.APIPrefix + "/auth/login",
-		Handler: LoginHandler(svcCtx, authSvc),
+		Handler: rateLimitAuth("login-ip", 30, time.Minute, LoginHandler(svcCtx, authSvc)),
 	})
 	server.AddRoute(rest.Route{
 		Method:  http.MethodPost,
 		Path:    constants.APIPrefix + "/auth/register",
-		Handler: RegisterHandler(svcCtx),
+		Handler: rateLimitAuth("register-ip", 10, time.Minute, RegisterHandler(svcCtx)),
 	})
 	server.AddRoute(rest.Route{
 		Method:  http.MethodPost,
 		Path:    constants.APIPrefix + "/auth/forgot-password",
-		Handler: ForgotHandler(svcCtx),
+		Handler: rateLimitAuth("forgot-ip", 10, time.Minute, ForgotHandler(svcCtx)),
 	})
 	server.AddRoute(rest.Route{
 		Method:  http.MethodPost,
 		Path:    constants.APIPrefix + "/auth/reset-password",
-		Handler: ResetHandler(svcCtx),
+		Handler: rateLimitAuth("reset-ip", 20, time.Minute, ResetHandler(svcCtx)),
 	})
 
 	// ---- 存活/就绪探针（免鉴权，K8s probe / 负载均衡健康检查）----
@@ -240,10 +278,53 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 			Path:    "/v1/chat/completions",
 			Handler: svcCtx.Gateway.ChatCompletionsHandler(),
 		})
+		// vLLM OpenAI 兼容的文本补全入口（与 /v1/chat/completions 共享鉴权/配额/熔断）。
+		server.AddRoute(rest.Route{
+			Method:  http.MethodPost,
+			Path:    "/v1/completions",
+			Handler: svcCtx.Gateway.CompletionsHandler(),
+		})
+		// OpenAI 兼容 Embeddings 入口：与 chat/completions 共享鉴权/Scope/配额/熔断/成本统计。
+		server.AddRoute(rest.Route{
+			Method:  http.MethodPost,
+			Path:    "/v1/embeddings",
+			Handler: svcCtx.Gateway.EmbeddingsHandler(),
+		})
 		server.AddRoute(rest.Route{
 			Method:  http.MethodGet,
 			Path:    "/v1/models",
 			Handler: svcCtx.Gateway.ModelsHandler(),
+		})
+		// NVIDIA Triton / KServe v2 协议入口：健康探针免鉴权，模型查询与推理复用 API Key 鉴权。
+		server.AddRoute(rest.Route{
+			Method:  http.MethodGet,
+			Path:    "/v2/health/live",
+			Handler: svcCtx.Gateway.TritonHealthHandler(),
+		})
+		server.AddRoute(rest.Route{
+			Method:  http.MethodGet,
+			Path:    "/v2/health/ready",
+			Handler: svcCtx.Gateway.TritonHealthHandler(),
+		})
+		server.AddRoute(rest.Route{
+			Method:  http.MethodGet,
+			Path:    "/v2/models",
+			Handler: svcCtx.Gateway.TritonModelsHandler(),
+		})
+		server.AddRoute(rest.Route{
+			Method:  http.MethodGet,
+			Path:    "/v2/models/:model/config",
+			Handler: svcCtx.Gateway.TritonModelConfigHandler(),
+		})
+		server.AddRoute(rest.Route{
+			Method:  http.MethodPost,
+			Path:    "/v2/models/:model/infer",
+			Handler: svcCtx.Gateway.TritonInferHandler(),
+		})
+		server.AddRoute(rest.Route{
+			Method:  http.MethodPost,
+			Path:    "/v2/models/:model/versions/:version/infer",
+			Handler: svcCtx.Gateway.TritonInferHandler(),
 		})
 		// ---- F5：批量推理 API ----
 		server.AddRoute(rest.Route{
@@ -265,170 +346,7 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 	//   /api/v1/templates    任务模板（可复用的任务 spec 预设）
 	//   /api/v1/audit        审计日志（谁对什么资源做了什么操作）
 	//   /api/v1/clusters     多集群注册（K8s Federation 入口）
-	routes := []rest.Route{
-		// ---- 任务（核心资源，对标 AWS Batch Job）----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/tasks", Handler: TaskSubmitHandler(svcCtx)},
-		// 幂等提交任务：body 带镜像/命令/依赖等，id 由客户端生成（重复提交返回同一任务）
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/tasks", Handler: TaskListHandler(svcCtx)},
-		// 分页列表：query 参数 phase(按状态过滤)/limit/offset/labels(按标签过滤)
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/tasks/:id", Handler: TaskGetHandler(svcCtx)},
-		// 查单任务详情：:id 从路径提取，返回状态机当前 phase + spec 快照
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/tasks/:id/cancel", Handler: TaskCancelHandler(svcCtx)},
-		// 幂等取消任务：已终态的任务重复取消无副作用（返回当前状态）
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/tasks/:id/logs", Handler: TaskLogsHandler(svcCtx)}, // 第一梯队-5：SSE 流式查看 Pod 日志
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/stats", Handler: StatsHandler(svcCtx)},
-		// 平台统计：各 phase 任务计数 + 各并发分组 running 数（监控面板数据源）
-		// ---- Cron 定时任务（第一梯队-1，对标 Argo CronWorkflows）----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/cron", Handler: CronCreateHandler(svcCtx)},
-		// 创建定时任务：表达式如 "0 2 * * *"（每天凌晨 2 点触发创建新任务）
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/cron", Handler: CronListHandler(svcCtx)},
-		// 列出全部定时任务
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/cron/:id", Handler: CronGetHandler(svcCtx)},
-		// 查单个定时任务详情（含上次触发时间 lastRunAt）
-		{Method: http.MethodDelete, Path: constants.APIPrefix + "/cron/:id", Handler: CronDeleteHandler(svcCtx)},
-		// 删除定时任务（admin 专属：删除 = 停止未来所有触发）
-		// ---- 任务模板（第一梯队-2，对标 Argo WorkflowTemplate）----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/templates", Handler: TemplateCreateHandler(svcCtx)},
-		// 创建模板：预定义镜像/命令/超时等，提交任务时引用避免重复填写
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/templates", Handler: TemplateListHandler(svcCtx)},
-		// 列出全部模板
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/templates/:id", Handler: TemplateGetHandler(svcCtx)},
-		// 查模板详情
-		{Method: http.MethodDelete, Path: constants.APIPrefix + "/templates/:id", Handler: TemplateDeleteHandler(svcCtx)},
-		// 删除模板（admin 专属）
-		// ---- 审计日志（第三梯队-15，对标 CloudTrail）----
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/audit", Handler: AuditListHandler(svcCtx)},
-		// 查询审计日志：query 参数 resource/resourceId/limit，按操作时间倒序
-		// ---- DAG 可视化（第三梯队-14，对标 Argo DAG）----
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/tasks/:id/dag", Handler: DAGHandler(svcCtx)},
-		// 查任务依赖 DAG 图：从该任务出发 BFS 遍历所有下游，返回 nodes + edges
-		// ---- 多集群（第三梯队-11，对标 K8s Federation）----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/clusters", Handler: ClusterCreateHandler(svcCtx)},
-		// 注册集群：登记目标 K8s 集群的 namespace/endpoint（admin 专属）
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/clusters", Handler: ClusterListHandler(svcCtx)},
-		// 列出已注册集群
-		{Method: http.MethodDelete, Path: constants.APIPrefix + "/clusters/:id", Handler: ClusterDeleteHandler(svcCtx)},
-		// 注销集群（admin 专属）
-		// ---- 阶段 B：训练任务（TrainingJob CRD + Training Controller）----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/training-jobs", Handler: TrainingSubmitHandler(svcCtx)},
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/training-jobs/clone", Handler: TrainingCloneHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/training-jobs", Handler: TrainingListHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/training-jobs/:id", Handler: TrainingGetHandler(svcCtx)},
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/training-jobs/:id/cancel", Handler: TrainingCancelHandler(svcCtx)},
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/training-jobs/:id/retry", Handler: TrainingRetryHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/training-jobs/:id/logs", Handler: TrainingLogsHandler(svcCtx)},
-		// ---- 阶段 B：MLflow 实验对比 + 模型注册/版本 ----
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/experiments", Handler: ExperimentsListHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/experiments/:id/runs", Handler: ExperimentRunsHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/experiments/:id/compare", Handler: ExperimentCompareHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/runs/:runId", Handler: RunGetHandler(svcCtx)},
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/models/register", Handler: ModelRegisterHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/models", Handler: ModelListHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/models/:name/versions", Handler: ModelVersionsHandler(svcCtx)},
-		// ---- F7：模型版本对比 ----
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/models/:name/versions/compare", Handler: ModelCompareHandler(svcCtx)},
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/models/:name/versions/:version/stage", Handler: ModelTransitionStageHandler(svcCtx)},
-		// ---- 阶段 B4：训练流水线 ----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/pipelines", Handler: PipelineSubmitHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/pipelines", Handler: PipelineListHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/pipelines/:id", Handler: PipelineGetHandler(svcCtx)},
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/pipelines/:id/retry", Handler: PipelineRetryHandler(svcCtx)},
-		// ---- 阶段 C：Mini Inference Platform ----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference-services", Handler: InferenceSubmitHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference-services", Handler: InferenceListHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference-services/:id", Handler: InferenceGetHandler(svcCtx)},
-		{Method: http.MethodPut, Path: constants.APIPrefix + "/inference-services/:id", Handler: InferenceUpdateHandler(svcCtx)},
-		{Method: http.MethodDelete, Path: constants.APIPrefix + "/inference-services/:id", Handler: InferenceDeleteHandler(svcCtx)},
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference-services/:id/scale", Handler: InferenceScaleHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/stats", Handler: InferenceStatsHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/requests", Handler: InferenceRequestsHandler(svcCtx)},
-		// ---- F1：推理 Playground（在线试模型）----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference/playground", Handler: PlaygroundHandler(svcCtx)},
-		// ---- F2：Quick Start 向导 ----
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/quickstart", Handler: QuickStartHandler(svcCtx)},
-		// ---- F3：实时进度流（结构化 SSE）----
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/tasks/:id/progress", Handler: TaskProgressHandler(svcCtx)},
-		// ---- F4：模板画廊 ----
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/templates/gallery", Handler: TemplateGalleryHandler(svcCtx)},
-		// ---- F6：训练成本预估器 ----
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/training/cost-estimate", Handler: CostEstimateHandler(svcCtx)},
-		// ---- F9：自定义仪表盘 ----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/dashboards", Handler: DashboardCreateHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/dashboards", Handler: DashboardListHandler(svcCtx)},
-		// ---- F11：Webhook 模板库 ----
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/webhook-templates", Handler: WebhookTemplateListHandler(svcCtx)},
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/webhook-templates", Handler: WebhookTemplateCreateHandler(svcCtx)},
-		// ---- 阶段 C 优化：网关治理 ----
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/llm/providers", Handler: LLMProvidersHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/llm/models", Handler: LLMModelsHandler(svcCtx)},
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference/api-keys", Handler: InferenceAPIKeyCreateHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/api-keys", Handler: InferenceAPIKeyListHandler(svcCtx)},
-		{Method: http.MethodDelete, Path: constants.APIPrefix + "/inference/api-keys/:id", Handler: InferenceAPIKeyRevokeHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/usage", Handler: InferenceUsageHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/usage/summary", Handler: InferenceUsageSummaryHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/canary/stats", Handler: CanaryStatsHandler(svcCtx)},
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference/evaluations", Handler: InferenceEvaluationCreateHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/evaluations", Handler: InferenceEvaluationListHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference/evaluations/:id", Handler: InferenceEvaluationGetHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/inference-services/:id/lineage", Handler: InferenceLineageHandler(svcCtx)},
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference-services/:id/release", Handler: InferenceReleaseHandler(svcCtx)},
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/inference-services/:id/rollback", Handler: InferenceRollbackHandler(svcCtx)},
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/models/:name/versions/:version/deploy", Handler: ModelDeployHandler(svcCtx)},
-		// ---- 多租户命名空间隔离 ----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/projects", Handler: ProjectCreateHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/projects", Handler: ProjectListHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/projects/:id", Handler: ProjectGetHandler(svcCtx)},
-		{Method: http.MethodPut, Path: constants.APIPrefix + "/projects/:id", Handler: ProjectUpdateHandler(svcCtx)},
-		{Method: http.MethodDelete, Path: constants.APIPrefix + "/projects/:id", Handler: ProjectDeleteHandler(svcCtx)},
-		// ---- M1：模型版本管理（消融实验/变量控制）----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/model-versions", Handler: ModelVersionCreateHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/model-versions", Handler: ModelVersionListHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/model-versions/compare", Handler: ModelVersionCompareHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/model-versions/:id", Handler: ModelVersionGetHandler(svcCtx)},
-		// ---- M2：实验数据全链路关联 ----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/experiment-data", Handler: ExperimentDataCreateHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/experiment-data", Handler: ExperimentDataListHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/experiment-data/by-model", Handler: ExperimentDataFindByModelHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/experiment-data/:id", Handler: ExperimentDataGetHandler(svcCtx)},
-		// ---- M3：导出工具集 ----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/exports", Handler: ExportCreateHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/exports", Handler: ExportListHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/exports/:id", Handler: ExportGetHandler(svcCtx)},
-		// ---- IDE：工作空间 ----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/workspaces", Handler: WorkspaceCreateHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/workspaces", Handler: WorkspaceListHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/workspaces/:id", Handler: WorkspaceGetHandler(svcCtx)},
-		{Method: http.MethodDelete, Path: constants.APIPrefix + "/workspaces/:id", Handler: WorkspaceDeleteHandler(svcCtx)},
-		// ---- IDE：仓库 ----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/workspaces/:id/repos", Handler: RepoCreateHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/workspaces/:id/repos", Handler: RepoListHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/repos/:id", Handler: RepoGetHandler(svcCtx)},
-		{Method: http.MethodDelete, Path: constants.APIPrefix + "/repos/:id", Handler: RepoDeleteHandler(svcCtx)},
-		// ---- IDE：文件 ----
-		{Method: http.MethodPut, Path: constants.APIPrefix + "/repos/:id/files/:path", Handler: RepoSaveFileHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/repos/:id/files/:path", Handler: RepoGetFileHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/repos/:id/files", Handler: RepoListFilesHandler(svcCtx)},
-		{Method: http.MethodDelete, Path: constants.APIPrefix + "/repos/:id/files/:path", Handler: RepoDeleteFileHandler(svcCtx)},
-		// ---- IDE：版本控制 ----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/repos/:id/commits", Handler: CommitCreateHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/repos/:id/commits", Handler: CommitListHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/repos/:id/commits/:hash/diff", Handler: CommitDiffHandler(svcCtx)},
-		// ---- IDE：实验运行 ----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/repos/:id/experiment-runs", Handler: ExperimentRunCreateHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/repos/:id/experiment-runs", Handler: ExperimentRunListHandler(svcCtx)},
-		// ---- IDE：AI 辅助 ----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/ai/assist", Handler: AIAssistHandler(svcCtx)},
-		// ---- F12：收藏与快捷访问 ----
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/favorites", Handler: FavoriteAddHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/favorites", Handler: FavoriteListHandler(svcCtx)},
-		{Method: http.MethodDelete, Path: constants.APIPrefix + "/favorites/:id", Handler: FavoriteDeleteHandler(svcCtx)},
-		// ---- 鉴权扩展：当前用户 / 用户管理 / 角色 ----
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/auth/me", Handler: MeHandler(svcCtx, authSvc)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/users", Handler: UserListHandler(svcCtx)},
-		{Method: http.MethodPost, Path: constants.APIPrefix + "/users", Handler: UserCreateHandler(svcCtx)},
-		{Method: http.MethodPut, Path: constants.APIPrefix + "/users/:id/roles", Handler: UserRolesHandler(svcCtx)},
-		{Method: http.MethodGet, Path: constants.APIPrefix + "/roles", Handler: RolesHandler(svcCtx)},
-	}
+	routes := businessRoutes(svcCtx, authSvc)
 
 	// ratelimit 中间件：按路由配置 TPS 上限（对标 AWS Batch 50 TPS）
 	if limiter != nil && svcCtx.Config.RateLimit.Rules != "" {
@@ -449,14 +367,25 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 				if claims := auth.FromContext(r.Context()); claims != nil && claims.Subject != "" {
 					actor = claims.Subject
 				}
-				resource := r.URL.Path
-				ip := r.Header.Get("X-Forwarded-For")
-				if ip == "" {
-					ip = r.RemoteAddr
+				resource := metrics.RoutePattern(r.Context())
+				if resource == "" {
+					resource = r.URL.Path
 				}
-				if logErr := svcCtx.Store.CreateAuditLog(r.Context(), actor, "read", resource, "", nil, ip); logErr != nil {
-					log.Printf("audit log write failed: %v", logErr)
-				}
+				ip := auditClientIP(r)
+				// 异步写入审计日志：避免读请求每跳同步写库拖慢响应；独立超时上下文，
+				// 不随请求取消而丢失；panic 兜底防止拖垮进程。
+				go func() {
+					defer func() {
+						if rec := recover(); rec != nil {
+							log.Printf("audit log panic: %v", rec)
+						}
+					}()
+					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer cancel()
+					if logErr := logic.NewAuditLogic(ctx, svcCtx).RecordRead(actor, resource, ip); logErr != nil {
+						log.Printf("audit log write failed: %v", logErr)
+					}
+				}()
 			}
 			next.ServeHTTP(w, r)
 		})
@@ -467,11 +396,26 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		if roles == nil {
 			roles = []string{} // 未配置角色 = 拒绝（fail-closed）
 		}
+		// 动态权限码（RoutePermissions）：命中任一权限即放行；未注入权限解析器时回退静态角色表。
+		perms := auth.RoutePermission(key)
 		// 内层：audit（读已认证 actor）→ 外层：auth 鉴权 + RBAC
-		routes[i].Handler = authSvc.AuthMiddleware(roles)(auditMW(routes[i].Handler))
+		routes[i].Handler = authSvc.AuthMiddlewareWithPermission(perms, roles)(auditMW(routes[i].Handler))
 	}
-	// metrics.Middleware: func(http.Handler) http.Handler（标准库签名）→ rest.ToMiddleware 转
-	routes = rest.WithMiddleware(rest.ToMiddleware(metrics.Middleware), routes...)
+	// metrics.Middleware 按路由单独包裹（而非全局 WithMiddleware）：每个 handler 外层先注入
+	// 路由 pattern 到上下文，指标与审计才能使用归一化标签（如 /api/v1/tasks/:id），
+	// 避免原始 URL 中任务 ID 等高基数值进入 Prometheus label。
+	for i := range routes {
+		pattern := routes[i].Path
+		h := metrics.Middleware(routes[i].Handler)
+		routes[i].Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// 统一请求体上限：防止 httpx.Parse 路径无界读取 JSON/YAML 造成内存耗尽；
+			// 各 handler 内若有更严格限制（如批量推理 2MB）会在内层再次收紧。
+			if r.Body != nil {
+				r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+			}
+			h.ServeHTTP(w, r.WithContext(metrics.WithRoutePattern(r.Context(), pattern)))
+		})
+	}
 
 	// OTel 追踪中间件：每个请求创建 span（trace_id 贯穿网关 → 上游 provider）
 	routes = rest.WithMiddleware(rest.ToMiddleware(func(next http.Handler) http.Handler {
@@ -479,6 +423,31 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 	}), routes...)
 
 	for _, r := range routes {
+		if r.Method == http.MethodPost && r.Path == constants.APIPrefix+"/inference/playground/stream" {
+			// SSE 路由：交由 go-zero 清理写超时并注入 event-stream 响应头；超时中间件按 Accept 头跳过。
+			server.AddRoutes([]rest.Route{r}, rest.WithSSE())
+			continue
+		}
 		server.AddRoute(r)
 	}
+}
+
+// auditClientIP 提取并严格校验审计用客户端 IP：XFF 取首段并 ParseIP 校验，
+// 非法值回退 RemoteAddr；无法解析时返回空串（拒绝把任意头内容写入审计表）。
+func auditClientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		first := strings.TrimSpace(strings.Split(xff, ",")[0])
+		if ip := net.ParseIP(first); ip != nil {
+			return ip.String()
+		}
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		if ip := net.ParseIP(host); ip != nil {
+			return ip.String()
+		}
+	}
+	if ip := net.ParseIP(r.RemoteAddr); ip != nil {
+		return ip.String()
+	}
+	return ""
 }

@@ -8,6 +8,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v2"
 
@@ -24,6 +25,50 @@ var ErrMLflowUnavailable = errors.New("mlflow unavailable")
 
 // ErrInvalidArgument 参数校验失败（handler 映射 422）
 var ErrInvalidArgument = errors.New("invalid argument")
+
+// validateTrainingConfig 校验训练 YAML 超参与微调协议字段范围（dry-run，提交即拒绝非法配置）。
+// 支持 finetune_type: full | sft | lora | qlora | rlhf；lora_rank/lora_alpha 仅 LoRA/QLoRA 使用。
+func validateTrainingConfig(cfg map[string]any) error {
+	if v, ok := cfg["lr"]; ok {
+		lr, ok := toFloat64(v)
+		if !ok || lr <= 0 || lr > 1 {
+			return fmt.Errorf("%w: lr must be in (0, 1], got %v", ErrInvalidArgument, v)
+		}
+	}
+	if v, ok := cfg["epochs"]; ok {
+		epochs, ok := toInt64(v)
+		if !ok || epochs < 1 || epochs > 1000 {
+			return fmt.Errorf("%w: epochs must be in [1, 1000], got %v", ErrInvalidArgument, v)
+		}
+	}
+	if v, ok := cfg["batch_size"]; ok {
+		bs, ok := toInt64(v)
+		if !ok || bs < 1 || bs > 65536 {
+			return fmt.Errorf("%w: batch_size must be in [1, 65536], got %v", ErrInvalidArgument, v)
+		}
+	}
+	if v, ok := cfg["finetune_type"]; ok {
+		ft := strings.ToLower(strings.TrimSpace(fmt.Sprint(v)))
+		switch ft {
+		case "full", "sft", "lora", "qlora", "rlhf":
+		default:
+			return fmt.Errorf("%w: finetune_type must be one of full/sft/lora/qlora/rlhf, got %v", ErrInvalidArgument, v)
+		}
+	}
+	if v, ok := cfg["lora_rank"]; ok {
+		rank, ok := toInt64(v)
+		if !ok || rank < 1 || rank > 1024 {
+			return fmt.Errorf("%w: lora_rank must be in [1, 1024], got %v", ErrInvalidArgument, v)
+		}
+	}
+	if v, ok := cfg["lora_alpha"]; ok {
+		alpha, ok := toInt64(v)
+		if !ok || alpha < 1 || alpha > 4096 {
+			return fmt.Errorf("%w: lora_alpha must be in [1, 4096], got %v", ErrInvalidArgument, v)
+		}
+	}
+	return nil
+}
 
 // TrainingLogic 封装训练任务与 MLflow 元数据相关业务方法
 type TrainingLogic struct {
@@ -54,42 +99,31 @@ func (l *TrainingLogic) Submit(req *types.SubmitTrainingReq) (*types.TrainingJob
 	if req.ID == "" {
 		return nil, 422, errors.New("id is required")
 	}
-	if req.Image == "" {
-		req.Image = l.svcCtx.Config.Training.Image
-	}
-	if req.Image == "" {
-		req.Image = l.svcCtx.Config.Training.Image
-		if req.Image == "" {
-			req.Image = "mini-ml-trainer:latest"
+	req.Submitter = actorSubmitter(l.ctx, req.Submitter)
+	// 幂等快速路径：已存在直接返回（HTTP 200）；须在配额/配置校验前，
+	// 避免重复提交已存在任务时被配额或变更后的配置误拒。
+	if existing, err := l.svcCtx.Store.GetTrainingJob(l.ctx, req.ID); err == nil {
+		if !actorCanAccessOwner(l.ctx, existing.Submitter) {
+			return nil, 403, fmt.Errorf("%w: training job %s belongs to another submitter", ErrForbidden, req.ID)
 		}
+		return convertTrainingJob(existing), 200, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, 500, err
 	}
+	req.Image = defaultTrainingImageFor(l.svcCtx.Config, req.Image)
 	if req.Workers <= 0 {
 		req.Workers = 1
 	}
 	if req.Workers > 100 {
 		return nil, 422, fmt.Errorf("%w: workers must be <= 100", ErrInvalidArgument)
 	}
-	if req.TimeoutSeconds == 0 {
-		req.TimeoutSeconds = l.svcCtx.Config.Training.TimeoutSeconds
-		if req.TimeoutSeconds == 0 {
-			req.TimeoutSeconds = 3600
-		}
+	timeout, err := resolveTrainingTimeout(l.svcCtx.Config, req.TimeoutSeconds)
+	if err != nil {
+		return nil, 422, err
 	}
-	if req.TimeoutSeconds < 0 || req.TimeoutSeconds > 86400 {
-		return nil, 422, fmt.Errorf("%w: timeoutSeconds must be in [0, 86400]", ErrInvalidArgument)
-	}
-	if req.BackoffLimit == 0 {
-		req.BackoffLimit = l.svcCtx.Config.Training.DefaultBackoffLimit
-		if req.BackoffLimit == 0 {
-			req.BackoffLimit = 2
-		}
-	}
-	if req.ExperimentName == "" {
-		req.ExperimentName = l.svcCtx.Config.Training.ExperimentName
-		if req.ExperimentName == "" {
-			req.ExperimentName = "ml-platform"
-		}
-	}
+	req.TimeoutSeconds = timeout
+	req.BackoffLimit = resolveTrainingBackoff(l.svcCtx.Config, req.BackoffLimit)
+	req.ExperimentName = defaultTrainingExperimentName(l.svcCtx.Config, req.ExperimentName)
 	if req.GPUPerWorker < 0 {
 		req.GPUPerWorker = 0
 	}
@@ -104,36 +138,14 @@ func (l *TrainingLogic) Submit(req *types.SubmitTrainingReq) (*types.TrainingJob
 	}
 
 	// 提交前配置校验（dry-run）：解析 YAML config，校验关键字段范围
+	var cfg map[string]any
 	if req.Config != "" {
-		var cfg map[string]any
 		if err := yaml.Unmarshal([]byte(req.Config), &cfg); err != nil {
 			return nil, 422, fmt.Errorf("%w: config YAML parse error: %v", ErrInvalidArgument, err)
 		}
-		if v, ok := cfg["lr"]; ok {
-			lr, ok := toFloat64(v)
-			if !ok || lr <= 0 || lr > 1 {
-				return nil, 422, fmt.Errorf("%w: lr must be in (0, 1], got %v", ErrInvalidArgument, v)
-			}
+		if err := validateTrainingConfig(cfg); err != nil {
+			return nil, 422, err
 		}
-		if v, ok := cfg["epochs"]; ok {
-			epochs, ok := toInt64(v)
-			if !ok || epochs < 1 || epochs > 1000 {
-				return nil, 422, fmt.Errorf("%w: epochs must be in [1, 1000], got %v", ErrInvalidArgument, v)
-			}
-		}
-		if v, ok := cfg["batch_size"]; ok {
-			bs, ok := toInt64(v)
-			if !ok || bs < 1 || bs > 65536 {
-				return nil, 422, fmt.Errorf("%w: batch_size must be in [1, 65536], got %v", ErrInvalidArgument, v)
-			}
-		}
-	}
-
-	// 幂等快速路径：已存在直接返回（HTTP 200）
-	if existing, err := l.svcCtx.Store.GetTrainingJob(l.ctx, req.ID); err == nil {
-		return convertTrainingJob(existing), 200, nil
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return nil, 500, err
 	}
 
 	// MLflow：预创建实验与 Run，Run ID 注入训练 Pod，实现平台任务 ↔ 实验追踪关联
@@ -148,12 +160,19 @@ func (l *TrainingLogic) Submit(req *types.SubmitTrainingReq) (*types.TrainingJob
 			if runName == "" {
 				runName = req.ID
 			}
-			id, err := l.svcCtx.MLflow.CreateRun(l.ctx, expID, runName, map[string]string{
+			tags := map[string]string{
 				"training_job_id": req.ID,
 				"submitter":       req.Submitter,
 				"workers":         strconv.Itoa(req.Workers),
 				"experiment_name": req.ExperimentName,
-			})
+			}
+			// 把微调类型/基座/数据集写入 MLflow tags，便于按微调协议筛选与对比 Run。
+			for _, key := range []string{"finetune_type", "base_model", "dataset_id"} {
+				if v, ok := cfg[key]; ok && fmt.Sprint(v) != "" {
+					tags[key] = fmt.Sprint(v)
+				}
+			}
+			id, err := l.svcCtx.MLflow.CreateRun(l.ctx, expID, runName, tags)
 			if err != nil {
 				log.Printf("training %s: mlflow create run failed (degraded): %v", req.ID, err)
 			} else {
@@ -199,6 +218,9 @@ func (l *TrainingLogic) GetTrainingJob(id string) (*types.TrainingJobResp, error
 	if err != nil {
 		return nil, err
 	}
+	if err := requireOwnerAccess(l.ctx, t.Submitter, "training job "+id); err != nil {
+		return nil, err
+	}
 	resp := convertTrainingJob(t)
 	// 错误自动诊断：phase=Failed 时解析 message 匹配诊断规则
 	if t.Phase == "Failed" && t.Message != "" {
@@ -207,16 +229,24 @@ func (l *TrainingLogic) GetTrainingJob(id string) (*types.TrainingJobResp, error
 	return resp, nil
 }
 
-// checkTrainingQuota 检查 submitter 的 Running 训练任务数是否超过配额
+// checkTrainingQuota 检查 submitter 的 Running 训练任务数是否超过配额。
+// 分页遍历全部 Running 任务（单页 limit 归一化上限 200），避免大表下截断漏计（审计 P1-5）。
 func (l *TrainingLogic) checkTrainingQuota(ctx context.Context, submitter string, limit int) error {
-	jobs, err := l.svcCtx.Store.ListTrainingJobs(ctx, "Running", 10000, 0)
-	if err != nil {
-		return err
-	}
+	const pageSize = 200
+	const maxScan = 1000000
 	count := 0
-	for _, j := range jobs {
-		if j.Submitter == submitter {
-			count++
+	for offset := 0; offset < maxScan; offset += pageSize {
+		jobs, err := l.svcCtx.Store.ListTrainingJobs(ctx, "Running", pageSize, offset)
+		if err != nil {
+			return err
+		}
+		for _, j := range jobs {
+			if j.Submitter == submitter {
+				count++
+			}
+		}
+		if len(jobs) < pageSize {
+			break
 		}
 	}
 	if count >= limit {
@@ -283,6 +313,9 @@ func (l *TrainingLogic) ListTrainingJobs(phase, limitStr, offsetStr string) ([]*
 	}
 	out := make([]*types.TrainingJobResp, 0, len(jobs))
 	for _, j := range jobs {
+		if !actorCanAccessOwner(l.ctx, j.Submitter) {
+			continue
+		}
 		out = append(out, convertTrainingJob(j))
 	}
 	return out, nil
@@ -294,6 +327,9 @@ func (l *TrainingLogic) CancelTrainingJob(id string) (*types.TrainingJobResp, er
 	if err != nil {
 		return nil, err
 	}
+	if err := requireOwnerAccess(l.ctx, t.Submitter, "training job "+id); err != nil {
+		return nil, err
+	}
 	if t.Phase.IsTerminal() {
 		return convertTrainingJob(t), nil
 	}
@@ -302,10 +338,11 @@ func (l *TrainingLogic) CancelTrainingJob(id string) (*types.TrainingJobResp, er
 	if err := l.svcCtx.Store.RequestCancelTrainingJob(l.ctx, id); err != nil {
 		return nil, fmt.Errorf("request cancel training job %s: %w", id, err)
 	}
-	// 落库成功后再清理 K8s 资源：RequestCancel 失败时 K8s 资源保留，对账循环仍可扫描
+	// 落库成功后再清理 K8s 资源：清理失败时保留非终态 + cancel_requested=true 并返回错误，
+	// 由对账循环扫描 ListCancellingTrainingJobs 重试清理，避免"终态但资源残留"。
 	if l.svcCtx.K8s != nil {
 		if err := l.svcCtx.K8s.DeleteTrainingJobResources(l.ctx, l.trainingNamespace(), t.ID); err != nil {
-			log.Printf("training cancel %s: cleanup k8s resources: %v", t.ID, err)
+			return nil, fmt.Errorf("cleanup training job resources before cancel: %w", err)
 		}
 	}
 	if _, err := l.svcCtx.Store.UpdateTrainingJobStatus(l.ctx, id, model.PhaseCancelled, "cancelled by user"); err != nil {
@@ -324,6 +361,9 @@ func (l *TrainingLogic) RetryTrainingJob(id string) (*types.TrainingJobResp, err
 	if err != nil {
 		return nil, err
 	}
+	if err := requireOwnerAccess(l.ctx, t.Submitter, "training job "+id); err != nil {
+		return nil, err
+	}
 	// 先校验状态：仅 Failed/Cancelled/TimedOut 可重试。store.RetryTrainingJob 内部也校验，
 	// 但必须先于 K8s 资源清理——否则对 Running/Pending 任务先删资源再校验失败，资源丢失且状态卡死。
 	if t.Phase != model.PhaseFailed && t.Phase != model.PhaseCancelled && t.Phase != model.PhaseTimedOut {
@@ -331,7 +371,7 @@ func (l *TrainingLogic) RetryTrainingJob(id string) (*types.TrainingJobResp, err
 	}
 	if l.svcCtx.K8s != nil {
 		if err := l.svcCtx.K8s.DeleteTrainingJobResources(l.ctx, l.trainingNamespace(), t.ID); err != nil {
-			log.Printf("training retry %s: cleanup k8s resources: %v", t.ID, err)
+			return nil, fmt.Errorf("cleanup training job resources before retry: %w", err)
 		}
 	}
 	if err := l.svcCtx.Store.RetryTrainingJob(l.ctx, id); err != nil {
@@ -353,54 +393,220 @@ func (l *TrainingLogic) requireMLflow() error {
 	return nil
 }
 
-// ListExperiments 列出 MLflow 实验
+// requireMLflowAdmin MLflow 全局 Registry 元数据属于平台级共享资产，仅 admin 可读写
+// （短期 P0 止血：防止通过共享 Registry 跨租户读取/篡改他人模型版本；租户级 Registry 归 P1）。
+func (l *TrainingLogic) requireMLflowAdmin(action string) error {
+	if !isAdminRequest(l.ctx) {
+		return fmt.Errorf("%w: mlflow %s requires admin", ErrForbidden, action)
+	}
+	return nil
+}
+
+// mlflowActorScope 是 MLflow 代理接口的租户归属视图：
+//   - 无 claims 内部调用 / admin：unrestricted=true 全量放行；
+//   - 普通用户：仅允许其 TrainingJob 绑定的实验/Run，或 Run 标签 submitter 等于自身 subject 的 Run。
+//     历史无归属/标签不匹配的运行默认拒绝（fail-closed）。
+type mlflowActorScope struct {
+	unrestricted bool
+	subject      string
+	expIDs       map[string]bool
+	runIDs       map[string]bool
+}
+
+func (l *TrainingLogic) mlflowScope() (*mlflowActorScope, error) {
+	subject, admin, ok := actorIdentity(l.ctx)
+	scope := &mlflowActorScope{
+		unrestricted: !ok || admin,
+		subject:      strings.TrimSpace(subject),
+		expIDs:       map[string]bool{},
+		runIDs:       map[string]bool{},
+	}
+	if scope.unrestricted {
+		return scope, nil
+	}
+	if l.svcCtx.Store == nil || scope.subject == "" {
+		return scope, nil
+	}
+	const pageSize = 200
+	for offset := 0; offset < 1000000; offset += pageSize {
+		jobs, err := l.svcCtx.Store.ListTrainingJobs(l.ctx, "", pageSize, offset)
+		if err != nil {
+			return nil, err
+		}
+		for _, j := range jobs {
+			if j == nil || strings.TrimSpace(j.Submitter) != scope.subject {
+				continue
+			}
+			if id := strings.TrimSpace(j.MLflowExperimentID); id != "" {
+				scope.expIDs[id] = true
+			}
+			if id := strings.TrimSpace(j.MLflowRunID); id != "" {
+				scope.runIDs[id] = true
+			}
+		}
+		if len(jobs) < pageSize {
+			break
+		}
+	}
+	return scope, nil
+}
+
+func (s *mlflowActorScope) allowsExperiment(expID string) bool {
+	if s == nil || s.unrestricted {
+		return true
+	}
+	return s.expIDs[strings.TrimSpace(expID)]
+}
+
+func (s *mlflowActorScope) allowsRun(run *mlflow.Run) bool {
+	if s == nil || s.unrestricted {
+		return true
+	}
+	if run == nil {
+		return false
+	}
+	if s.runIDs[strings.TrimSpace(run.RunID)] {
+		return true
+	}
+	return s.subject != "" && strings.TrimSpace(run.Tags["submitter"]) == s.subject
+}
+
+// ListExperiments 列出 MLflow 实验（普通用户仅返回自己训练任务关联的实验）
 func (l *TrainingLogic) ListExperiments() ([]mlflow.Experiment, error) {
 	if err := l.requireMLflow(); err != nil {
 		return nil, err
 	}
-	return l.svcCtx.MLflow.ListExperiments(l.ctx)
+	scope, err := l.mlflowScope()
+	if err != nil {
+		return nil, err
+	}
+	exps, err := l.svcCtx.MLflow.ListExperiments(l.ctx)
+	if err != nil {
+		return nil, err
+	}
+	if scope.unrestricted {
+		return exps, nil
+	}
+	out := make([]mlflow.Experiment, 0)
+	for _, e := range exps {
+		if scope.allowsExperiment(e.ExperimentID) {
+			out = append(out, e)
+		}
+	}
+	return out, nil
 }
 
-// ListRuns 列出实验下的运行（实验对比入口）
+// ListRuns 列出实验下的运行（普通用户需实验归属自身，并过滤掉混入同实验的他人 Run）
 func (l *TrainingLogic) ListRuns(expID, limitStr string) ([]mlflow.Run, error) {
 	if err := l.requireMLflow(); err != nil {
 		return nil, err
+	}
+	scope, err := l.mlflowScope()
+	if err != nil {
+		return nil, err
+	}
+	if !scope.allowsExperiment(expID) {
+		return nil, fmt.Errorf("%w: mlflow experiment %s belongs to another user", ErrForbidden, expID)
 	}
 	limit, _ := strconv.Atoi(limitStr)
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
-	return l.svcCtx.MLflow.SearchRuns(l.ctx, expID, limit)
+	runs, err := l.svcCtx.MLflow.SearchRuns(l.ctx, expID, limit)
+	if err != nil {
+		return nil, err
+	}
+	if scope.unrestricted {
+		return runs, nil
+	}
+	out := make([]mlflow.Run, 0, len(runs))
+	for i := range runs {
+		if scope.allowsRun(&runs[i]) {
+			out = append(out, runs[i])
+		}
+	}
+	return out, nil
 }
 
-// GetRun 查询单个 Run 详情 + 指标历史曲线
+// GetRun 查询单个 Run 详情 + 指标历史曲线（归属校验通过后才拉取指标历史，避免跨租户泄露）
 func (l *TrainingLogic) GetRun(runID string) (*types.RunDetailResp, error) {
 	if err := l.requireMLflow(); err != nil {
+		return nil, err
+	}
+	scope, err := l.mlflowScope()
+	if err != nil {
 		return nil, err
 	}
 	run, err := l.svcCtx.MLflow.GetRun(l.ctx, runID)
 	if err != nil {
 		return nil, err
 	}
-	resp := &types.RunDetailResp{Run: *run, History: map[string][]mlflow.MetricPoint{}}
-	for key := range run.Metrics {
-		pts, err := l.svcCtx.MLflow.GetMetricHistory(l.ctx, runID, key)
-		if err != nil {
-			log.Printf("run %s: metric history %s: %v", runID, key, err)
-			continue
-		}
-		resp.History[key] = pts
+	if !scope.allowsRun(run) {
+		return nil, fmt.Errorf("%w: mlflow run %s belongs to another user", ErrForbidden, runID)
 	}
+	resp := &types.RunDetailResp{Run: *run, History: map[string][]mlflow.MetricPoint{}}
+	// 各指标历史相互独立：有界并发拉取（最多 6 个在途），显著缩短多指标 Run 的详情延迟。
+	const maxConcurrentHistory = 6
+	keys := make([]string, 0, len(run.Metrics))
+	for key := range run.Metrics {
+		keys = append(keys, key)
+	}
+	var (
+		wg  sync.WaitGroup
+		mu  sync.Mutex
+		sem = make(chan struct{}, maxConcurrentHistory)
+	)
+	for _, key := range keys {
+		wg.Add(1)
+		go func(metricKey string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			pts, err := l.svcCtx.MLflow.GetMetricHistory(l.ctx, runID, metricKey)
+			if err != nil {
+				log.Printf("run %s: metric history %s: %v", runID, metricKey, err)
+				return
+			}
+			mu.Lock()
+			resp.History[metricKey] = pts
+			mu.Unlock()
+		}(key)
+	}
+	wg.Wait()
 	return resp, nil
 }
 
-// CompareRuns 对比实验下的多个 Run（runIDs 逗号分隔；为空则取实验最近 20 个 Run）
+// CompareRuns 对比实验下的多个 Run（runIDs 逗号分隔；为空则取实验最近 20 个 Run）。
+// 普通用户要求实验属于自身且每个显式请求的 Run 均归属自身，否则 403；空 runIDs 时过滤他人 Run。
 func (l *TrainingLogic) CompareRuns(expID, runIDs string) ([]mlflow.Run, error) {
 	if err := l.requireMLflow(); err != nil {
 		return nil, err
 	}
+	scope, err := l.mlflowScope()
+	if err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(runIDs) == "" {
-		return l.svcCtx.MLflow.SearchRuns(l.ctx, expID, 20)
+		if !scope.allowsExperiment(expID) {
+			return nil, fmt.Errorf("%w: mlflow experiment %s belongs to another user", ErrForbidden, expID)
+		}
+		runs, err := l.svcCtx.MLflow.SearchRuns(l.ctx, expID, 20)
+		if err != nil {
+			return nil, err
+		}
+		if scope.unrestricted {
+			return runs, nil
+		}
+		out := make([]mlflow.Run, 0, len(runs))
+		for i := range runs {
+			if scope.allowsRun(&runs[i]) {
+				out = append(out, runs[i])
+			}
+		}
+		return out, nil
+	}
+	if expID != "" && !scope.allowsExperiment(expID) {
+		return nil, fmt.Errorf("%w: mlflow experiment %s belongs to another user", ErrForbidden, expID)
 	}
 	out := make([]mlflow.Run, 0)
 	for _, id := range strings.Split(runIDs, ",") {
@@ -413,6 +619,9 @@ func (l *TrainingLogic) CompareRuns(expID, runIDs string) ([]mlflow.Run, error) 
 			log.Printf("compare run %s: %v", id, err)
 			continue
 		}
+		if !scope.allowsRun(run) {
+			return nil, fmt.Errorf("%w: mlflow run %s belongs to another user", ErrForbidden, id)
+		}
 		out = append(out, *run)
 	}
 	if len(out) == 0 {
@@ -423,8 +632,11 @@ func (l *TrainingLogic) CompareRuns(expID, runIDs string) ([]mlflow.Run, error) 
 
 // ---- MLflow Model Registry（模型元数据）----
 
-// RegisterModel 从训练 Run 注册模型版本
+// RegisterModel 从训练 Run 注册模型版本（MLflow 共享 Registry 仅 admin 可写）
 func (l *TrainingLogic) RegisterModel(req *types.RegisterModelReq) (*mlflow.ModelVersion, error) {
+	if err := l.requireMLflowAdmin("register model"); err != nil {
+		return nil, err
+	}
 	if err := l.requireMLflow(); err != nil {
 		return nil, err
 	}
@@ -437,16 +649,22 @@ func (l *TrainingLogic) RegisterModel(req *types.RegisterModelReq) (*mlflow.Mode
 	return l.svcCtx.MLflow.CreateModelVersion(l.ctx, req.Name, req.RunID, req.Source, req.Description)
 }
 
-// ListModels 列出注册模型（name 可选过滤）
+// ListModels 列出注册模型（name 可选过滤；共享 Registry 仅 admin 可读）
 func (l *TrainingLogic) ListModels(name string) ([]mlflow.RegisteredModel, error) {
+	if err := l.requireMLflowAdmin("list registered models"); err != nil {
+		return nil, err
+	}
 	if err := l.requireMLflow(); err != nil {
 		return nil, err
 	}
 	return l.svcCtx.MLflow.SearchRegisteredModels(l.ctx, name)
 }
 
-// ListModelVersions 查询某个模型的全部版本（可按 stage 过滤：Staging/Production/Archived/None）
+// ListModelVersions 查询某个模型的全部版本（可按 stage 过滤：Staging/Production/Archived/None；仅 admin）
 func (l *TrainingLogic) ListModelVersions(name, stage string) ([]mlflow.ModelVersion, error) {
+	if err := l.requireMLflowAdmin("list model versions"); err != nil {
+		return nil, err
+	}
 	if err := l.requireMLflow(); err != nil {
 		return nil, err
 	}
@@ -463,8 +681,11 @@ func (l *TrainingLogic) ListModelVersions(name, stage string) ([]mlflow.ModelVer
 	return l.svcCtx.MLflow.SearchModelVersions(l.ctx, filter, 100)
 }
 
-// TransitionStage 模型版本生命周期流转（Staging / Production / Archived / None）
+// TransitionStage 模型版本生命周期流转（Staging / Production / Archived / None；仅 admin）
 func (l *TrainingLogic) TransitionStage(name, version string, body *types.TransitionStageBody) (*mlflow.ModelVersion, error) {
+	if err := l.requireMLflowAdmin("transition model stage"); err != nil {
+		return nil, err
+	}
 	if err := l.requireMLflow(); err != nil {
 		return nil, err
 	}

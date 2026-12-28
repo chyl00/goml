@@ -13,7 +13,7 @@ func TestSubmitAndGet(t *testing.T) {
 	}
 
 	spec := &model.Task{ID: "integ-test-001", Image: "test-image:latest"}
-	if err := integrationStore.Submit(integrationCtx, spec); err != nil {
+	if _, err := integrationStore.Submit(integrationCtx, spec); err != nil {
 		t.Fatalf("submit: %v", err)
 	}
 
@@ -36,7 +36,7 @@ func TestTransition(t *testing.T) {
 	}
 
 	spec := &model.Task{ID: "integ-test-002", Image: "test:latest"}
-	if err := integrationStore.Submit(integrationCtx, spec); err != nil {
+	if _, err := integrationStore.Submit(integrationCtx, spec); err != nil {
 		t.Fatalf("submit: %v", err)
 	}
 	if err := integrationStore.Transition(integrationCtx, "integ-test-002", model.PhaseQueued, model.PhaseRunning, "started"); err != nil {
@@ -54,10 +54,10 @@ func TestSubmitIdempotent(t *testing.T) {
 	}
 
 	spec := &model.Task{ID: "integ-idem-001", Image: "idem:latest"}
-	if err := integrationStore.Submit(integrationCtx, spec); err != nil {
+	if _, err := integrationStore.Submit(integrationCtx, spec); err != nil {
 		t.Fatalf("first submit: %v", err)
 	}
-	if err := integrationStore.Submit(integrationCtx, spec); err != nil {
+	if _, err := integrationStore.Submit(integrationCtx, spec); err != nil {
 		t.Errorf("idempotent submit failed: %v", err)
 	}
 }
@@ -69,7 +69,7 @@ func TestCancelledTerminal(t *testing.T) {
 	}
 
 	spec := &model.Task{ID: "integ-term-001", Image: "term:latest"}
-	if err := integrationStore.Submit(integrationCtx, spec); err != nil {
+	if _, err := integrationStore.Submit(integrationCtx, spec); err != nil {
 		t.Fatalf("submit: %v", err)
 	}
 	if err := integrationStore.Transition(integrationCtx, "integ-term-001", model.PhaseQueued, model.PhaseCancelled, "cancelled"); err != nil {

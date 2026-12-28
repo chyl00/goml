@@ -129,6 +129,27 @@ func (s *pgStore) ListPendingTrainingJobs(ctx context.Context, limit int) ([]*mo
 	return out, rows.Err()
 }
 
+// ListCancellingTrainingJobs 列出已请求取消但尚未终态/未完成清理的训练任务（P1-07）。
+func (s *pgStore) ListCancellingTrainingJobs(ctx context.Context, limit int) ([]*model.TrainingJob, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT `+trainingColumns+` FROM training_job
+		WHERE cancel_requested = TRUE AND phase NOT IN ('Succeeded','Failed','Cancelled','TimedOut')
+		ORDER BY updated_at ASC LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list cancelling training jobs: %w", err)
+	}
+	defer rows.Close()
+	var out []*model.TrainingJob
+	for rows.Next() {
+		t, err := scanTrainingJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 // SetTrainingJobCRD 回写下发的 TrainingJob CRD 名（幂等：job_name 为空才写）
 func (s *pgStore) SetTrainingJobCRD(ctx context.Context, id, crdName string) error {
 	_, err := s.db.ExecContext(ctx, `

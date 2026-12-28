@@ -32,7 +32,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
-        pass
+        return None
 
     def _send_json(self, status: int, obj: dict):
         body = json.dumps(obj, ensure_ascii=False).encode()
@@ -45,7 +45,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         global _gpu_cache
-        if self.path == "/health" or self.path == "/healthz":
+        if self.path in ("/health", "/healthz", "/readyz", "/v2/health/live", "/v2/health/ready"):
             self._send_json(200, {"status": "ok", "model": MODEL_NAME, "version": VERSION})
             return
         if self.path == "/v1/models":
@@ -148,8 +148,8 @@ class Handler(BaseHTTPRequestHandler):
                               "total_tokens": prompt_tokens + completion_tokens},
                     "version": VERSION,
                 })
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            print(f"[mock-server] client disconnected: {exc}", flush=True)
         finally:
             with _metrics_lock:
                 _running = max(0, _running - 1)

@@ -16,7 +16,7 @@ RUN pip install --no-cache-dir \
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
-COPY train.py ml_model.py prepare_dataset.py config.example.yaml /app/
+COPY train.py ml_model.py ml_preprocess.py prepare_dataset.py config.example.yaml /app/
 WORKDIR /app
 
 ENTRYPOINT ["python", "/app/train.py"]

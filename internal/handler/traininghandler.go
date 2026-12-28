@@ -3,6 +3,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -11,7 +12,6 @@ import (
 	"github.com/zeromicro/go-zero/rest/pathvar"
 
 	"base/internal/errcode"
-	"base/internal/k8s"
 	"base/internal/logic"
 	"base/internal/svc"
 	"base/internal/types"
@@ -134,24 +134,23 @@ func TrainingLogsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			rank = 0
 		}
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
-		job, err := l.GetTrainingJob(req.ID)
+		// 预检训练任务存在/rank 合法/K8s 可用，返回 worker Job 名（不直接访问 Store/K8s）
+		workerJob, err := l.ResolveWorkerLogJob(req.ID, rank)
 		if err != nil {
-			WriteLogicError(w, err, "get training job failed", "ml platform")
-			return
-		}
-		if svcCtx.K8s == nil {
-			errcode.WriteError(w, errcode.ErrServiceUnavailable, "k8s not connected")
-			return
-		}
-		if rank >= job.Workers {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "rank out of range")
+			switch {
+			case errors.Is(err, logic.ErrK8sUnavailable):
+				errcode.WriteError(w, errcode.ErrServiceUnavailable, "k8s not connected")
+			case errors.Is(err, logic.ErrRankOutOfRange):
+				errcode.WriteError(w, errcode.ErrInvalidRequest, "rank out of range")
+			default:
+				WriteLogicError(w, err, "get training job failed", "ml platform")
+			}
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
-		workerJob := k8s.TrainingWorkerJobName(req.ID, rank)
-		if err := svcCtx.K8s.StreamLogs(r.Context(), workerJob, w); err != nil {
+		if err := l.StreamLogs(workerJob, w); err != nil {
 			log.Printf("training logs %s rank=%d: %v", req.ID, rank, err)
 			errcode.WriteError(w, errcode.ErrInternal, "logs unavailable")
 			return

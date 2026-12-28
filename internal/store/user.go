@@ -21,6 +21,14 @@ var ErrUserExists = errors.New("user already exists")
 // ErrInvalidToken 重置令牌无效/已用/过期（handler 据此返回 400）
 var ErrInvalidToken = errors.New("invalid reset token")
 
+// RBAC 角色仓储哨兵错误
+var (
+	ErrRoleNotFound = errors.New("role not found")
+	ErrRoleExists   = errors.New("role already exists")
+	ErrRoleBuiltin  = errors.New("builtin role cannot be deleted")
+	ErrRoleInUse    = errors.New("role is assigned to users")
+)
+
 // UserRow 是 users 表的行结构（登录时查 username → password_hash + roles）
 type UserRow struct {
 	ID           int64    // 自增主键
@@ -28,6 +36,7 @@ type UserRow struct {
 	PasswordHash string   // bcrypt 哈希（handler 层比对）
 	Roles        []string // 角色列表：["submit"] / ["admin"]
 	Email        string   // 邮箱（可空）
+	TokenVersion int      // 令牌版本：改角色/改密自增，旧 JWT 立即失效
 	CreatedAt    string   // 注册时间（RFC3339）
 }
 
@@ -49,14 +58,28 @@ type UserStore interface {
 	CreateResetToken(ctx context.Context, username, token string, expiresAt time.Time) error
 	// ConsumeResetToken 消费重置令牌：仅当未使用且未过期时成功，用后标记 used_at
 	ConsumeResetToken(ctx context.Context, token string) (string, error)
-	// ListRoles 列出全部角色（角色管理页数据源）
+	// ListRoles 列出全部角色（含内置标记与权限码，角色管理页数据源）
 	ListRoles(ctx context.Context) ([]RoleRow, error)
+	// CountUsers 返回用户总数（分页 total 语义）
+	CountUsers(ctx context.Context) (int, error)
+	// GetRolePermissions 返回给定角色集合的权限码并集（去重、升序）
+	GetRolePermissions(ctx context.Context, roles []string) ([]string, error)
+	// CreateRole 创建自定义角色并保存权限码：同名返回 ErrRoleExists
+	CreateRole(ctx context.Context, name, description string, permissions []string) error
+	// UpdateRole 更新角色说明；replacePermissions=true 时全量替换权限码
+	UpdateRole(ctx context.Context, name, description string, permissions []string, replacePermissions bool) error
+	// DeleteRole 删除自定义角色：内置角色返回 ErrRoleBuiltin，仍被用户引用返回 ErrRoleInUse
+	DeleteRole(ctx context.Context, name string) error
+	// GetTokenVersion 查询用户当前令牌版本（JWT 中间件逐请求校验旧 token 是否已撤销）
+	GetTokenVersion(ctx context.Context, username string) (int, error)
 }
 
-// RoleRow 是 roles 表的行结构
+// RoleRow 是 roles 表的行结构（含内置标记与已分配权限）
 type RoleRow struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Builtin     bool     `json:"builtin"`
+	Permissions []string `json:"permissions"`
 }
 
 // pgUserStore 是 UserStore 的 PostgreSQL 实现
@@ -72,7 +95,7 @@ func NewUserStore(db *sql.DB) UserStore {
 // GetUserByUsername 按 username 查 users 表
 func (s *pgUserStore) GetUserByUsername(ctx context.Context, username string) (*UserRow, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, roles, COALESCE(email,''), to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+		`SELECT id, username, password_hash, roles, COALESCE(email,''), token_version, to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
 		 FROM users WHERE username = $1`,
 		username,
 	)
@@ -82,7 +105,7 @@ func (s *pgUserStore) GetUserByUsername(ctx context.Context, username string) (*
 // GetUserByID 按 id 查 users 表
 func (s *pgUserStore) GetUserByID(ctx context.Context, id int64) (*UserRow, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, roles, COALESCE(email,''), to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+		`SELECT id, username, password_hash, roles, COALESCE(email,''), token_version, to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
 		 FROM users WHERE id = $1`,
 		id,
 	)
@@ -93,7 +116,7 @@ func (s *pgUserStore) GetUserByID(ctx context.Context, id int64) (*UserRow, erro
 func scanUser(row *sql.Row) (*UserRow, error) {
 	var u UserRow
 	var rolesStr string
-	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &rolesStr, &u.Email, &u.CreatedAt); err != nil {
+	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &rolesStr, &u.Email, &u.TokenVersion, &u.CreatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrUserNotFound
 		}
@@ -148,7 +171,7 @@ func (s *pgUserStore) ListUsers(ctx context.Context, limit, offset int) ([]UserR
 		offset = 0
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, username, password_hash, roles, COALESCE(email,''), to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+		`SELECT id, username, password_hash, roles, COALESCE(email,''), token_version, to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
 		 FROM users ORDER BY id LIMIT $1 OFFSET $2`,
 		limit, offset,
 	)
@@ -160,7 +183,7 @@ func (s *pgUserStore) ListUsers(ctx context.Context, limit, offset int) ([]UserR
 	for rows.Next() {
 		var u UserRow
 		var rolesStr string
-		if err := rows.Scan(&u.ID, &u.Username, &u.PasswordHash, &rolesStr, &u.Email, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Username, &u.PasswordHash, &rolesStr, &u.Email, &u.TokenVersion, &u.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan user: %w", err)
 		}
 		u.Roles = parsePGArray(rolesStr)
@@ -175,7 +198,7 @@ func (s *pgUserStore) UpdateUserRoles(ctx context.Context, id int64, roles []str
 		roles = []string{}
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE users SET roles = $1, updated_at = now() WHERE id = $2`,
+		`UPDATE users SET roles = $1, token_version = token_version + 1, updated_at = now() WHERE id = $2`,
 		roles, id,
 	)
 	if err != nil {
@@ -191,7 +214,7 @@ func (s *pgUserStore) UpdateUserRoles(ctx context.Context, id int64, roles []str
 // UpdateUserPassword 更新密码（找回密码流程）
 func (s *pgUserStore) UpdateUserPassword(ctx context.Context, username, passwordHash string) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE users SET password_hash = $1, updated_at = now() WHERE username = $2`,
+		`UPDATE users SET password_hash = $1, token_version = token_version + 1, updated_at = now() WHERE username = $2`,
 		passwordHash, username,
 	)
 	if err != nil {
@@ -236,22 +259,180 @@ func (s *pgUserStore) ConsumeResetToken(ctx context.Context, token string) (stri
 	return username, nil
 }
 
-// ListRoles 列出全部角色
+// GetTokenVersion 查询用户当前 token_version。
+func (s *pgUserStore) GetTokenVersion(ctx context.Context, username string) (int, error) {
+	var v int
+	err := s.db.QueryRowContext(ctx, `SELECT token_version FROM users WHERE username = $1`, username).Scan(&v)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrUserNotFound
+		}
+		return 0, fmt.Errorf("query token version: %w", err)
+	}
+	return v, nil
+}
+
+// ListRoles 列出全部角色（含角色权限映射，角色权限管理页数据源）
 func (s *pgUserStore) ListRoles(ctx context.Context) ([]RoleRow, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT name, description FROM roles ORDER BY name`,
+		`SELECT r.name, r.description, r.builtin,
+		        COALESCE(array_agg(rp.permission ORDER BY rp.permission) FILTER (WHERE rp.permission IS NOT NULL), '{}')::text
+		 FROM roles r
+		 LEFT JOIN role_permissions rp ON rp.role_name = r.name
+		 GROUP BY r.name, r.description, r.builtin
+		 ORDER BY r.name`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list roles: %w", err)
 	}
 	defer rows.Close()
-	var out []RoleRow
+	out := []RoleRow{}
 	for rows.Next() {
 		var r RoleRow
-		if err := rows.Scan(&r.Name, &r.Description); err != nil {
+		var permsStr string
+		if err := rows.Scan(&r.Name, &r.Description, &r.Builtin, &permsStr); err != nil {
 			return nil, fmt.Errorf("scan role: %w", err)
 		}
+		r.Permissions = parsePGArray(permsStr)
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// CountUsers 返回用户总数（分页 total 语义）
+func (s *pgUserStore) CountUsers(ctx context.Context) (int, error) {
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&total); err != nil {
+		return 0, fmt.Errorf("count users: %w", err)
+	}
+	return total, nil
+}
+
+// GetRolePermissions 返回给定角色集合的权限码并集（去重、升序）。
+func (s *pgUserStore) GetRolePermissions(ctx context.Context, roles []string) ([]string, error) {
+	if len(roles) == 0 {
+		return []string{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT DISTINCT permission FROM role_permissions WHERE role_name = ANY($1) ORDER BY permission`,
+		roles,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get role permissions: %w", err)
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, fmt.Errorf("scan role permission: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// insertRolePermissions 在当前事务内写入权限映射（ON CONFLICT 幂等，调用方负责去重与校验）。
+func insertRolePermissions(ctx context.Context, tx *sql.Tx, role string, permissions []string) error {
+	for _, p := range permissions {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO role_permissions (role_name, permission) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+			role, p,
+		); err != nil {
+			return fmt.Errorf("insert role permission %s/%s: %w", role, p, err)
+		}
+	}
+	return nil
+}
+
+// CreateRole 创建自定义角色并保存权限码。
+func (s *pgUserStore) CreateRole(ctx context.Context, name, description string, permissions []string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin create role: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO roles (name, description, builtin) VALUES ($1, $2, false) ON CONFLICT (name) DO NOTHING`,
+		name, description,
+	)
+	if err != nil {
+		return fmt.Errorf("create role %s: %w", name, err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrRoleExists
+	}
+	if err := insertRolePermissions(ctx, tx, name, permissions); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit create role: %w", err)
+	}
+	return nil
+}
+
+// UpdateRole 更新角色说明；replacePermissions=true 时全量替换权限码（admin 由 logic 禁止替换）。
+func (s *pgUserStore) UpdateRole(ctx context.Context, name, description string, permissions []string, replacePermissions bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin update role: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `UPDATE roles SET description = $2 WHERE name = $1`, name, description)
+	if err != nil {
+		return fmt.Errorf("update role %s: %w", name, err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrRoleNotFound
+	}
+	if replacePermissions {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM role_permissions WHERE role_name = $1`, name); err != nil {
+			return fmt.Errorf("clear role permissions %s: %w", name, err)
+		}
+		if err := insertRolePermissions(ctx, tx, name, permissions); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit update role: %w", err)
+	}
+	return nil
+}
+
+// DeleteRole 删除自定义角色；内置角色或仍被用户引用的角色拒绝删除。
+func (s *pgUserStore) DeleteRole(ctx context.Context, name string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete role: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var builtin bool
+	if err := tx.QueryRowContext(ctx, `SELECT builtin FROM roles WHERE name = $1 FOR UPDATE`, name).Scan(&builtin); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrRoleNotFound
+		}
+		return fmt.Errorf("query role %s: %w", name, err)
+	}
+	if builtin {
+		return ErrRoleBuiltin
+	}
+	var inUse bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE $1 = ANY(roles))`, name).Scan(&inUse); err != nil {
+		return fmt.Errorf("check role %s in use: %w", name, err)
+	}
+	if inUse {
+		return ErrRoleInUse
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM roles WHERE name = $1`, name); err != nil {
+		return fmt.Errorf("delete role %s: %w", name, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete role: %w", err)
+	}
+	return nil
 }

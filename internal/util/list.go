@@ -8,11 +8,16 @@ const (
 	MaxListLimit     = 200 // limit 上限（防滥用大查询）
 )
 
-// NormalizeListLimit 归一化列表分页参数：limit<=0 或超上限回落默认值。
-// 所有 store 层 List 系列方法统一调用，替换散落各文件的重复判断。
+// NormalizeListLimit 归一化列表分页参数：limit<=0 回落默认值，超过上限则截断为上限。
+// 注意：不要把「超过上限」回落为默认值 50 —— 调用方显式要求大页（如配额统计、DAG）
+// 时会被静默缩成 50 条，导致配额绕过 / 数据截断（审计 P1-5）。
+// 所有 store 层 List 系列方法统一调用。
 func NormalizeListLimit(limit int) int {
-	if limit <= 0 || limit > MaxListLimit {
+	if limit <= 0 {
 		return DefaultListLimit
+	}
+	if limit > MaxListLimit {
+		return MaxListLimit
 	}
 	return limit
 }

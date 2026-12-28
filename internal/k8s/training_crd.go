@@ -21,6 +21,15 @@ const (
 	appTrainingTask = "training-task"
 )
 
+// 训练配置挂载路径常量：Training Controller 与 worker 注入共享同一份定义，避免路径漂移。
+const (
+	TrainingConfigMountPath         = "/config"
+	TrainingConfigFileName          = "training.yaml"
+	TrainingConfigPath              = TrainingConfigMountPath + "/" + TrainingConfigFileName
+	TrainingHyperparametersFileName = "hyperparameters.json"
+	TrainingHyperparametersPath     = TrainingConfigMountPath + "/" + TrainingHyperparametersFileName
+)
+
 // trainingNameFor 把训练任务 id 清洗为 DNS-1123 合法名（预留 worker 后缀空间）
 func trainingNameFor(id string) string {
 	return sanitizeName("train-"+strings.ToLower(id), 54)

@@ -69,6 +69,13 @@ func ProjectUpdateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
 			return
 		}
+		pathID := pathvar.Vars(r)["id"]
+		if req.ID == "" {
+			req.ID = pathID
+		} else if pathID != "" && req.ID != pathID {
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "project id in path and body mismatch")
+			return
+		}
 		l := logic.NewProjectLogic(r.Context(), svcCtx)
 		p, err := l.Update(req)
 		if err != nil {
@@ -76,6 +83,49 @@ func ProjectUpdateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, p)
+	}
+}
+
+// ProjectMembersListHandler GET /api/v1/projects/:id/members
+func ProjectMembersListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		l := logic.NewProjectLogic(r.Context(), svcCtx)
+		members, err := l.ListMembers(pathvar.Vars(r)["id"])
+		if err != nil {
+			WriteLogicError(w, err, "list project members failed", "project logic")
+			return
+		}
+		errcode.WriteOK(w, http.StatusOK, members)
+	}
+}
+
+// ProjectMemberAddHandler POST /api/v1/projects/:id/members
+func ProjectMemberAddHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.AddProjectMemberReq
+		if err := httpx.Parse(r, &req); err != nil {
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			return
+		}
+		l := logic.NewProjectLogic(r.Context(), svcCtx)
+		member, err := l.AddMember(pathvar.Vars(r)["id"], req.Username, req.Role)
+		if err != nil {
+			WriteLogicError(w, err, "add project member failed", "project logic")
+			return
+		}
+		errcode.WriteOK(w, http.StatusCreated, member)
+	}
+}
+
+// ProjectMemberRemoveHandler DELETE /api/v1/projects/:id/members/:username
+func ProjectMemberRemoveHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		l := logic.NewProjectLogic(r.Context(), svcCtx)
+		if err := l.RemoveMember(pathvar.Vars(r)["id"], pathvar.Vars(r)["username"]); err != nil {
+			WriteLogicError(w, err, "remove project member failed", "project logic")
+			return
+		}
+		errcode.WriteOK(w, http.StatusOK, map[string]bool{"removed": true})
 	}
 }
 

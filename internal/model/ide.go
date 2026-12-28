@@ -40,14 +40,16 @@ type RepoFile struct {
 
 // RepoCommit 是版本控制 commit 快照（支持回溯与差异对比）。
 type RepoCommit struct {
-	ID         int64     `json:"id"`         // commit ID
-	RepoID     string    `json:"repoId"`     // 所属仓库
-	Hash       string    `json:"hash"`       // commit hash（sha256 前 12 位）
-	ParentHash string    `json:"parentHash"` // 父 commit hash（空 = 初始提交）
-	Message    string    `json:"message"`    // 提交说明
-	Author     string    `json:"author"`     // 作者
-	Files      any       `json:"files"`      // 新增/修改文件列表 [{path, action}]
-	CreatedAt  time.Time `json:"createdAt"`
+	ID         int64  `json:"id"`         // commit ID
+	RepoID     string `json:"repoId"`     // 所属仓库
+	Hash       string `json:"hash"`       // commit hash（sha256 前 12 位）
+	ParentHash string `json:"parentHash"` // 父 commit hash（空 = 初始提交）
+	Message    string `json:"message"`    // 提交说明
+	Author     string `json:"author"`     // 作者
+	Files      any    `json:"files"`      // 新增/修改文件列表 [{path, action}]
+	// Snapshot 文件快照（path -> content），仅详情接口返回；列表接口省略以控制响应体大小。
+	Snapshot  map[string]string `json:"snapshot,omitempty"`
+	CreatedAt time.Time         `json:"createdAt"`
 }
 
 // ExperimentRun 是从仓库代码一键触发的实验运行。

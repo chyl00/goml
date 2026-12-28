@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -31,6 +33,60 @@ func InferenceIDOf(isvc *InferenceService) string {
 		return ""
 	}
 	return isvc.Labels[labelInferenceID]
+}
+
+// EnsureInferenceServiceCRD 幂等收敛 CRD 到期望 spec：不存在则创建，spec 漂移则更新，
+// 一致则 no-op。返回 (crdName, action, err)，action ∈ created|updated|unchanged。
+func (c *Client) EnsureInferenceServiceCRD(ctx context.Context, namespace, serviceID string, spec *InferenceServiceSpec) (string, string, error) {
+	crdName := inferenceNameFor(serviceID)
+	existing, err := c.GetInferenceServiceCRD(ctx, namespace, crdName)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			name, createErr := c.SubmitInferenceServiceCRD(ctx, namespace, serviceID, spec)
+			if createErr != nil {
+				return "", "", createErr
+			}
+			return name, "created", nil
+		}
+		return "", "", fmt.Errorf("get inference crd %s: %w", crdName, err)
+	}
+	if specsEqual(&existing.Spec, spec) {
+		return crdName, "unchanged", nil
+	}
+	existing.Spec = *spec
+	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(existing)
+	if err != nil {
+		return "", "", fmt.Errorf("convert inference crd: %w", err)
+	}
+	if _, err := c.dynamic.Resource(InferenceServiceCRDResource).Namespace(namespace).Update(ctx, &unstructured.Unstructured{Object: obj}, metav1.UpdateOptions{}); err != nil {
+		return "", "", fmt.Errorf("update inference crd %s: %w", crdName, err)
+	}
+	return crdName, "updated", nil
+}
+
+// specsEqual 比较期望 spec 与 CRD 现有 spec；nil 与空 slice/map 视为等价，避免对账热循环。
+func specsEqual(a, b *InferenceServiceSpec) bool {
+	return equality.Semantic.DeepEqual(normalizeInferenceSpec(a), normalizeInferenceSpec(b))
+}
+
+func normalizeInferenceSpec(s *InferenceServiceSpec) *InferenceServiceSpec {
+	if s == nil {
+		return &InferenceServiceSpec{}
+	}
+	cp := *s
+	if len(cp.Command) == 0 {
+		cp.Command = nil
+	}
+	if len(cp.Args) == 0 {
+		cp.Args = nil
+	}
+	if len(cp.Resources) == 0 {
+		cp.Resources = nil
+	}
+	if len(cp.Env) == 0 {
+		cp.Env = nil
+	}
+	return &cp
 }
 
 // SubmitInferenceServiceCRD 幂等下发 InferenceService CRD

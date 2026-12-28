@@ -34,8 +34,8 @@ func TestQueueRoundTrip(t *testing.T) {
 	q := queue.New(cli)
 	ctx := context.Background()
 
-	// 清队列：防残留消息干扰
-	_ = cli.Del(ctx, queue.QueueName).Err()
+	// 清队列与去重集合：防残留消息干扰
+	_ = cli.Del(ctx, queue.QueueName, queue.DedupName).Err()
 
 	if err := q.Push(ctx, "task-a"); err != nil {
 		t.Fatalf("push: %v", err)

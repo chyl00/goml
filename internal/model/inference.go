@@ -153,6 +153,8 @@ type InferenceEvaluation struct {
 	TotalCost     float64         `json:"totalCost"`
 	Result        json.RawMessage `json:"result,omitempty"`
 	Error         string          `json:"error,omitempty"`
+	ProjectID     string          `json:"projectId,omitempty"` // 所属项目 ID
+	CreatedBy     string          `json:"createdBy,omitempty"` // 创建者主体
 	CreatedAt     time.Time       `json:"createdAt"`
 	UpdatedAt     time.Time       `json:"updatedAt"`
 }
@@ -162,6 +164,7 @@ type BatchInference struct {
 	ID        string          `json:"id"`                // 批量任务 ID（幂等键，客户端生成或服务端生成）
 	Items     json.RawMessage `json:"items"`             // 批量请求项（[]PlaygroundReq）
 	Status    string          `json:"status"`            // pending | running | completed | failed
+	Owner     string          `json:"owner,omitempty"`   // 创建者 API Key ID（空 = 历史数据，不限制读取）
 	Results   json.RawMessage `json:"results,omitempty"` // 批量结果（[]BatchResult）
 	CreatedAt time.Time       `json:"createdAt"`
 	UpdatedAt time.Time       `json:"updatedAt"`

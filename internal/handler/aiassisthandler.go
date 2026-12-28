@@ -9,6 +9,14 @@ import (
 	"base/internal/types"
 )
 
+// AIAssistConfigHandler GET /api/v1/ai/assist/config —— AI 助手配置目录（模型/供应商/联网检索）
+func AIAssistConfigHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		l := logic.NewAIAssistLogic(r.Context(), svcCtx)
+		errcode.WriteOK(w, http.StatusOK, l.ConfigInfo())
+	}
+}
+
 // AIAssistHandler POST /api/v1/ai/assist —— AI 智能辅助编辑
 func AIAssistHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

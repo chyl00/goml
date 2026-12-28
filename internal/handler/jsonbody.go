@@ -20,5 +20,7 @@ func decodeJSONBody(r *http.Request, dst any) error {
 	if r.Body == nil {
 		return io.EOF
 	}
+	// 统一限制 JSON 请求体大小（1MB），防止未鉴权/低权限请求用超大 body 占用内存（审计 P2）
+	r.Body = http.MaxBytesReader(nil, r.Body, 1<<20)
 	return json.NewDecoder(r.Body).Decode(dst)
 }

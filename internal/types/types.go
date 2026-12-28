@@ -7,6 +7,7 @@ import (
 	"time" // createdAt/updatedAt 字段类型
 
 	"base/internal/mlflow" // 阶段 B：实验/模型响应直接复用 MLflow 简化 DTO
+	"base/internal/model"  // 推理日志/用量响应直接复用领域模型，避免 DTO 字段镜像漂移
 )
 
 // ---- 统一响应外壳 ----
@@ -385,7 +386,8 @@ type PipelineResp struct {
 
 // InferenceAutoscalingReq 自定义弹性伸缩参数
 type InferenceAutoscalingReq struct {
-	Enabled                bool    `json:"enabled,optional"`
+	// Enabled 用指针区分“未传”(nil) 与显式 false：更新时 nil 保留原值，false 可真正关闭自动伸缩。
+	Enabled                *bool   `json:"enabled,optional"`
 	TargetLatencyMs        int     `json:"targetLatencyMs,optional"`
 	TargetConcurrency      int     `json:"targetConcurrency,optional"`
 	TargetGPUCacheUsage    float64 `json:"targetGpuCacheUsage,optional"`
@@ -531,31 +533,8 @@ type DeployModelVersionReq struct {
 	Submitter      string                   `json:"submitter,optional"`
 }
 
-// InferenceRequestLogResp 推理请求日志
-type InferenceRequestLogResp struct {
-	ID               int64     `json:"id"`
-	RequestID        string    `json:"requestId"`
-	Model            string    `json:"model"`
-	ServiceID        string    `json:"serviceId"`
-	Provider         string    `json:"provider,omitempty"`
-	ModelVersion     string    `json:"modelVersion,omitempty"`
-	APIKeyID         string    `json:"apiKeyId,omitempty"`
-	Project          string    `json:"project,omitempty"`
-	IsCanary         bool      `json:"isCanary,omitempty"`
-	Status           int       `json:"status"`
-	Stream           bool      `json:"stream"`
-	PromptTokens     int       `json:"promptTokens"`
-	CompletionTokens int       `json:"completionTokens"`
-	CachedTokens     int       `json:"cachedTokens,omitempty"`
-	PromptLength     int       `json:"promptLength,omitempty"`
-	TTFTMs           float64   `json:"ttftMs"`
-	TPOTMs           float64   `json:"tpotMs"`
-	LatencyMs        float64   `json:"latencyMs"`
-	TotalCost        float64   `json:"totalCost,omitempty"`
-	ClientIP         string    `json:"clientIp"`
-	Error            string    `json:"error,omitempty"`
-	CreatedAt        time.Time `json:"createdAt"`
-}
+// InferenceRequestLogResp 推理请求日志（与领域模型同构，直接复用避免字段镜像漂移）
+type InferenceRequestLogResp = model.InferenceRequestLog
 
 // ---- 阶段 C 优化：网关治理（API Key / 成本台账 / 评测 / 模型血缘）----
 
@@ -573,7 +552,15 @@ type CreateInferenceAPIKeyReq struct {
 	CreatedBy       string     `json:"createdBy,optional"`
 }
 
-// InferenceAPIKeyResp API Key 元数据响应（明文 apiKey 仅在创建时返回一次）
+// RotateInferenceAPIKeyReq POST /api/v1/inference/api-keys/:id/rotate
+type RotateInferenceAPIKeyReq struct {
+	// GraceSeconds 旧 Key 宽限保留秒数（0 表示立即吊销；最大 7 天 = 604800）。
+	GraceSeconds int `json:"graceSeconds,optional"`
+	// ExpiresAt 新 Key 过期时间（可选；省略时继承旧 Key 尚未到期的 expiresAt）。
+	ExpiresAt *time.Time `json:"expiresAt,optional"`
+}
+
+// InferenceAPIKeyResp API Key 元数据响应（明文 apiKey 仅在创建/轮转时返回一次）
 type InferenceAPIKeyResp struct {
 	ID              string     `json:"id"`
 	Name            string     `json:"name"`
@@ -590,34 +577,11 @@ type InferenceAPIKeyResp struct {
 	CreatedBy       string     `json:"createdBy,omitempty"`
 	CreatedAt       time.Time  `json:"createdAt"`
 	APIKey          string     `json:"apiKey,omitempty"`
+	RotatedFrom     string     `json:"rotatedFrom,omitempty"`
 }
 
-// InferenceUsageResp Token/成本台账行
-type InferenceUsageResp struct {
-	ID               int64     `json:"id"`
-	RequestID        string    `json:"requestId"`
-	Provider         string    `json:"provider"`
-	Model            string    `json:"model"`
-	ModelVersion     string    `json:"modelVersion,omitempty"`
-	ServiceID        string    `json:"serviceId,omitempty"`
-	APIKeyID         string    `json:"apiKeyId,omitempty"`
-	Project          string    `json:"project,omitempty"`
-	PromptTokens     int       `json:"promptTokens"`
-	CompletionTokens int       `json:"completionTokens"`
-	CachedTokens     int       `json:"cachedTokens,omitempty"`
-	InputCost        float64   `json:"inputCost"`
-	OutputCost       float64   `json:"outputCost"`
-	TotalCost        float64   `json:"totalCost"`
-	LatencyMs        float64   `json:"latencyMs"`
-	TTFTMs           float64   `json:"ttftMs"`
-	TPOTMs           float64   `json:"tpotMs"`
-	Status           int       `json:"status"`
-	Stream           bool      `json:"stream"`
-	IsCanary         bool      `json:"isCanary,omitempty"`
-	FallbackFrom     string    `json:"fallbackFrom,omitempty"`
-	Error            string    `json:"error,omitempty"`
-	CreatedAt        time.Time `json:"createdAt"`
-}
+// InferenceUsageResp Token/成本台账行（与领域模型同构，直接复用避免字段镜像漂移）
+type InferenceUsageResp = model.InferenceUsage
 
 // CanaryStatsResp Canary 窗口统计（A/B 测试评估）
 type CanaryStatsResp struct {
@@ -666,6 +630,12 @@ type UpdateProjectReq struct {
 	Enabled     bool   `json:"enabled,optional"`          // 可选：是否启用
 }
 
+// AddProjectMemberReq POST /api/v1/projects/:id/members 请求体
+type AddProjectMemberReq struct {
+	Username string `json:"username"`      // 必填：平台用户名
+	Role     string `json:"role,optional"` // 可选：admin / developer / viewer（默认 developer）
+}
+
 // ---- F1: 推理 Playground ----
 
 // PlaygroundReq 在线试模型请求（不部署推理服务，直接路由到 provider）
@@ -688,6 +658,7 @@ type PlaygroundResp struct {
 	Model            string  `json:"model"`            // 实际路由的模型
 	Provider         string  `json:"provider"`         // 实际路由的 provider
 	LatencyMs        float64 `json:"latencyMs"`        // 总延迟（ms）
+	TTFTMs           float64 `json:"ttftMs,omitempty"` // 首 Token 延迟（ms，仅流式返回）
 	PromptTokens     int     `json:"promptTokens"`     // 输入 token 数
 	CompletionTokens int     `json:"completionTokens"` // 输出 token 数
 	TotalCost        float64 `json:"totalCost"`        // 成本（USD）
@@ -701,6 +672,7 @@ type CreateInferenceEvaluationReq struct {
 	Temperature     float64                  `json:"temperature,optional"`
 	PassRateMin     float64                  `json:"passRateMin,optional"` // 质量门禁：通过率下限（如 0.8）
 	AvgLatencyMaxMs float64                  `json:"avgLatencyMaxMs,optional"`
+	ProjectID       string                   `json:"projectId,optional"` // 可选：所属项目 ID（需为项目 owner/成员）
 }
 
 // InferenceEvaluationResp 评测任务响应
@@ -717,6 +689,8 @@ type InferenceEvaluationResp struct {
 	GatePassed    *bool           `json:"gatePassed,omitempty"`
 	Result        json.RawMessage `json:"result,omitempty"`
 	Error         string          `json:"error,omitempty"`
+	ProjectID     string          `json:"projectId,omitempty"`
+	CreatedBy     string          `json:"createdBy,omitempty"`
 	CreatedAt     time.Time       `json:"createdAt"`
 	UpdatedAt     time.Time       `json:"updatedAt"`
 }
@@ -837,7 +811,9 @@ type BatchInferenceStatus struct {
 	BatchID   string        `json:"batchId"`
 	Status    string        `json:"status"` // pending | running | completed | failed
 	Total     int           `json:"total"`
-	Completed int           `json:"completed"`
+	Completed int           `json:"completed"`         // 已处理条数 = succeeded + failed
+	Succeeded int           `json:"succeeded"`         // 成功条数（HTTP 2xx）
+	Failed    int           `json:"failed"`            // 失败条数（HTTP 非 2xx）
 	Results   []BatchResult `json:"results,omitempty"` // 各项结果
 	CreatedAt time.Time     `json:"createdAt"`
 }
@@ -921,40 +897,75 @@ type WebhookTemplateResp struct {
 
 // CreateModelVersionReq POST /api/v1/model-versions —— 创建模型版本
 type CreateModelVersionReq struct {
-	ID            string `json:"id"`            // 必填：版本 ID（幂等键）
-	ModelName     string `json:"modelName"`     // 必填：模型名
-	Version       string `json:"version"`       // 必填：版本标识
-	TrainingJobID string `json:"trainingJobId"` // 必填：关联训练任务 ID
-	WeightPath    string `json:"weightPath"`    // 必填：权重文件路径
-	Metrics       any    `json:"metrics"`       // 可选：评测指标（JSON）
-	Hyperparams   any    `json:"hyperparams"`   // 可选：超参数配置（JSON）
-	AblationGroup string `json:"ablationGroup"` // 可选：消融实验组名
-	AblationVars  any    `json:"ablationVars"`  // 可选：消融变量差异（JSON）
-	Experimenter  string `json:"experimenter"`  // 可选：实验人员
-	Description   string `json:"description"`   // 可选：版本说明
+	ID                string `json:"id"`                // 可选：版本 ID（缺省由服务端生成唯一 ID）
+	ModelName         string `json:"modelName"`         // 必填：模型名
+	Version           string `json:"version"`           // 可选：版本标识（缺省自动生成 vN）
+	TrainingJobID     string `json:"trainingJobId"`     // 可选：关联训练任务 ID
+	WeightPath        string `json:"weightPath"`        // 可选：权重文件路径（本地文件自动归档，s3:// 记录外部引用）
+	Metrics           any    `json:"metrics"`           // 可选：评测指标（JSON）
+	Hyperparams       any    `json:"hyperparams"`       // 可选：超参数配置（JSON）
+	AblationGroup     string `json:"ablationGroup"`     // 可选：消融实验组名
+	AblationVars      any    `json:"ablationVars"`      // 可选：消融变量差异（JSON；缺省相对基线自动计算）
+	BaselineVersionID string `json:"baselineVersionId"` // 可选：显式指定消融基线版本 ID（缺省取组内最早版本）
+	ExperimentBatch   string `json:"experimentBatch"`   // 可选：实验批次
+	Iteration         int    `json:"iteration"`         // 可选：迭代次数
+	Experimenter      string `json:"experimenter"`      // 可选：实验人员
+	Description       string `json:"description"`       // 可选：版本说明
+	ProjectID         string `json:"projectId"`         // 可选：所属项目 ID（需为项目 owner/成员）
 }
 
 // ModelVersionResp 模型版本详情/列表响应
 type ModelVersionResp struct {
-	ID            string    `json:"id"`
-	ModelName     string    `json:"modelName"`
-	Version       string    `json:"version"`
-	TrainingJobID string    `json:"trainingJobId"`
-	WeightPath    string    `json:"weightPath"`
-	Metrics       any       `json:"metrics"`
-	Hyperparams   any       `json:"hyperparams"`
-	AblationGroup string    `json:"ablationGroup"`
-	AblationVars  any       `json:"ablationVars"`
-	Experimenter  string    `json:"experimenter"`
-	Description   string    `json:"description"`
-	CreatedAt     time.Time `json:"createdAt"`
+	ID                string    `json:"id"`
+	ModelName         string    `json:"modelName"`
+	Version           string    `json:"version"`
+	TrainingJobID     string    `json:"trainingJobId"`
+	WeightPath        string    `json:"weightPath"`
+	WeightArchivePath string    `json:"weightArchivePath"`
+	WeightSHA256      string    `json:"weightSha256"`
+	WeightSize        int64     `json:"weightSize"`
+	ArchiveStatus     string    `json:"archiveStatus"`
+	Metrics           any       `json:"metrics"`
+	Hyperparams       any       `json:"hyperparams"`
+	AblationGroup     string    `json:"ablationGroup"`
+	AblationVars      any       `json:"ablationVars"`
+	BaselineVersionID string    `json:"baselineVersionId"`
+	ExperimentBatch   string    `json:"experimentBatch"`
+	Iteration         int       `json:"iteration"`
+	Experimenter      string    `json:"experimenter"`
+	Description       string    `json:"description"`
+	ProjectID         string    `json:"projectId,omitempty"`
+	CreatedBy         string    `json:"createdBy,omitempty"`
+	CreatedAt         time.Time `json:"createdAt"`
+}
+
+// AblationGroupResp 消融实验组摘要
+type AblationGroupResp struct {
+	Group             string    `json:"group"`
+	ModelName         string    `json:"modelName"`
+	VersionCount      int       `json:"versionCount"`
+	BaselineVersionID string    `json:"baselineVersionId"`
+	LatestCreatedAt   time.Time `json:"latestCreatedAt"`
 }
 
 // AblationCompareResp 消融实验组版本对比响应
 type AblationCompareResp struct {
-	Group    string              `json:"group"`    // 消融实验组名
-	Versions []*ModelVersionResp `json:"versions"` // 组下全部版本
-	Diffs    []ModelVersionDiff  `json:"diffs"`    // 变量差异矩阵
+	Group           string                      `json:"group"`           // 消融实验组名
+	BaselineID      string                      `json:"baselineId"`      // 基线版本 ID
+	BaselineVersion string                      `json:"baselineVersion"` // 基线版本标识
+	Versions        []*ModelVersionResp         `json:"versions"`        // 组下全部版本
+	Diffs           []ModelVersionDiff          `json:"diffs"`           // 相邻版本变量差异（兼容旧契约）
+	Comparisons     []AblationVersionComparison `json:"comparisons"`     // 每个版本相对基线的变量差异与指标
+}
+
+// AblationVersionComparison 单个消融版本相对基线的差异与指标变化
+type AblationVersionComparison struct {
+	VersionID      string             `json:"versionId"`
+	Version        string             `json:"version"`
+	IsBaseline     bool               `json:"isBaseline"`
+	Diffs          []ModelVersionDiff `json:"diffs"`
+	MetricDeltas   map[string]float64 `json:"metricDeltas"`   // 相对基线的数值指标增量（当前 - 基线）
+	ChangedMetrics []string           `json:"changedMetrics"` // 发生变化的指标名
 }
 
 // ModelVersionDiff 两个版本的变量差异
@@ -969,42 +980,75 @@ type ModelVersionDiff struct {
 
 // CreateExperimentDataReq POST /api/v1/experiment-data —— 创建实验数据记录
 type CreateExperimentDataReq struct {
-	ID             string `json:"id"`             // 必填：数据 ID（幂等键）
-	DataVersion    string `json:"dataVersion"`    // 必填：数据版本标识
-	SourceDataset  string `json:"sourceDataset"`  // 可选：来源数据集
-	ModelVersionID string `json:"modelVersionId"` // 可选：关联的模型版本 ID
-	WeightPath     string `json:"weightPath"`     // 可选：权重文件路径
-	Hyperparams    any    `json:"hyperparams"`    // 可选：超参数配置（JSON）
-	TrainingEnv    any    `json:"trainingEnv"`    // 可选：训练环境信息（JSON）
-	Experimenter   string `json:"experimenter"`   // 可选：实验人员
-	Metrics        any    `json:"metrics"`        // 可选：实验指标（JSON）
-	Description    string `json:"description"`    // 可选：说明
+	ID                   string `json:"id"`                   // 可选：数据 ID（缺省由服务端生成）
+	DataVersion          string `json:"dataVersion"`          // 可选：数据版本标识（缺省自动生成 dv-N）
+	SourceDataset        string `json:"sourceDataset"`        // 可选：来源数据集
+	SourceDatasetVersion string `json:"sourceDatasetVersion"` // 可选：来源数据集版本
+	ModelVersionID       string `json:"modelVersionId"`       // 可选：关联的模型版本 ID
+	WeightPath           string `json:"weightPath"`           // 可选：权重文件路径（缺省继承模型版本）
+	Hyperparams          any    `json:"hyperparams"`          // 可选：超参数配置（JSON；缺省继承模型版本）
+	TrainingEnv          any    `json:"trainingEnv"`          // 可选：训练环境信息（JSON）
+	Experimenter         string `json:"experimenter"`         // 可选：实验人员
+	Metrics              any    `json:"metrics"`              // 可选：实验指标（JSON）
+	ExperimentBatch      string `json:"experimentBatch"`      // 可选：实验批次
+	TrainingJobID        string `json:"trainingJobId"`        // 可选：关联训练任务 ID
+	CodeVersion          string `json:"codeVersion"`          // 可选：代码版本（commit/tag）
+	Description          string `json:"description"`          // 可选：说明
+	ProjectID            string `json:"projectId"`            // 可选：所属项目 ID（需为项目 owner/成员）
 }
 
 // ExperimentDataResp 实验数据详情/列表响应
 type ExperimentDataResp struct {
-	ID             string    `json:"id"`
-	DataVersion    string    `json:"dataVersion"`
-	SourceDataset  string    `json:"sourceDataset"`
-	ModelVersionID string    `json:"modelVersionId"`
-	WeightPath     string    `json:"weightPath"`
-	Hyperparams    any       `json:"hyperparams"`
-	TrainingEnv    any       `json:"trainingEnv"`
-	Experimenter   string    `json:"experimenter"`
-	Metrics        any       `json:"metrics"`
-	Description    string    `json:"description"`
-	CreatedAt      time.Time `json:"createdAt"`
+	ID                   string            `json:"id"`
+	DataVersion          string            `json:"dataVersion"`
+	SourceDataset        string            `json:"sourceDataset"`
+	SourceDatasetVersion string            `json:"sourceDatasetVersion"`
+	ModelVersionID       string            `json:"modelVersionId"`
+	WeightPath           string            `json:"weightPath"`
+	Hyperparams          any               `json:"hyperparams"`
+	TrainingEnv          any               `json:"trainingEnv"`
+	Experimenter         string            `json:"experimenter"`
+	Metrics              any               `json:"metrics"`
+	ExperimentBatch      string            `json:"experimentBatch"`
+	TrainingJobID        string            `json:"trainingJobId"`
+	CodeVersion          string            `json:"codeVersion"`
+	Description          string            `json:"description"`
+	ProjectID            string            `json:"projectId,omitempty"`
+	CreatedBy            string            `json:"createdBy,omitempty"`
+	CreatedAt            time.Time         `json:"createdAt"`
+	ModelVersion         *ModelVersionResp `json:"modelVersion,omitempty"`
+}
+
+// ExperimentLineageEdgeResp 实验关系映射边响应
+type ExperimentLineageEdgeResp struct {
+	ID         int64          `json:"id,omitempty"`
+	SourceType string         `json:"sourceType"`
+	SourceID   string         `json:"sourceId"`
+	TargetType string         `json:"targetType"`
+	TargetID   string         `json:"targetId"`
+	Relation   string         `json:"relation"`
+	Metadata   map[string]any `json:"metadata"`
+	CreatedAt  time.Time      `json:"createdAt,omitempty"`
+}
+
+// ExperimentLineageResp GET /api/v1/experiment-data/:id/lineage —— 完整链路响应
+type ExperimentLineageResp struct {
+	ExperimentData *ExperimentDataResp         `json:"experimentData"`
+	ModelVersion   *ModelVersionResp           `json:"modelVersion,omitempty"`
+	Relations      []ExperimentLineageEdgeResp `json:"relations"`
+	RelatedData    []*ExperimentDataResp       `json:"relatedData"` // 同模型版本或同批次的关联实验数据
 }
 
 // ---- M3：导出工具集 ----
 
 // CreateExportJobReq POST /api/v1/exports —— 创建导出任务
 type CreateExportJobReq struct {
-	ID        string   `json:"id"`        // 必填：导出任务 ID（幂等键）
+	ID        string   `json:"id"`        // 可选：导出任务 ID（缺省由服务端生成）
 	Type      string   `json:"type"`      // 必填：model_version | experiment_data | batch
 	TargetIDs []string `json:"targetIds"` // 必填：导出目标 ID 列表
-	Format    string   `json:"format"`    // 可选：导出格式（zip/tar，默认 zip）
-	DestPath  string   `json:"destPath"`  // 可选：存储路径（默认 MinIO）
+	Format    string   `json:"format"`    // 可选：导出格式（zip/tar/tar.gz，默认 zip）
+	DestPath  string   `json:"destPath"`  // 可选：导出根目录下的相对子路径
+	ProjectID string   `json:"projectId"` // 可选：所属项目 ID（需为项目 owner/成员）
 }
 
 // ExportJobResp 导出任务详情/列表响应
@@ -1017,6 +1061,8 @@ type ExportJobResp struct {
 	Status     string    `json:"status"`
 	ResultPath string    `json:"resultPath"`
 	Error      string    `json:"error"`
+	ProjectID  string    `json:"projectId,omitempty"`
+	CreatedBy  string    `json:"createdBy,omitempty"`
 	CreatedAt  time.Time `json:"createdAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
 }
@@ -1026,6 +1072,13 @@ type ExportJobResp struct {
 // CreateWorkspaceReq POST /api/v1/workspaces
 type CreateWorkspaceReq struct {
 	ID          string `json:"id"`          // 必填：工作空间 ID（幂等键）
+	Name        string `json:"name"`        // 必填：名称
+	Description string `json:"description"` // 可选：描述
+	Config      any    `json:"config"`      // 可选：环境配置（JSON）
+}
+
+// UpdateWorkspaceReq PUT /api/v1/workspaces/:id
+type UpdateWorkspaceReq struct {
 	Name        string `json:"name"`        // 必填：名称
 	Description string `json:"description"` // 可选：描述
 	Config      any    `json:"config"`      // 可选：环境配置（JSON）
@@ -1053,6 +1106,14 @@ type CreateRepositoryReq struct {
 	Config      any    `json:"config"`      // 可选：依赖环境/配置参数（JSON）
 }
 
+// UpdateRepositoryReq PUT /api/v1/repos/:id
+type UpdateRepositoryReq struct {
+	Name        string `json:"name"`        // 必填：仓库名
+	Description string `json:"description"` // 可选：描述
+	Language    string `json:"language"`    // 可选：主语言
+	Config      any    `json:"config"`      // 可选：隔离的依赖环境/配置参数（JSON）
+}
+
 // RepositoryResp 仓库详情/列表响应
 type RepositoryResp struct {
 	ID          string    `json:"id"`
@@ -1067,17 +1128,29 @@ type RepositoryResp struct {
 
 // ---- IDE：文件 ----
 
-// SaveRepoFileReq PUT /api/v1/repos/:id/files/:path
+// SaveRepoFileReq PUT /api/v1/repos/:id/file?path= 或 /files/:path
 type SaveRepoFileReq struct {
-	Content string `json:"content"` // 文件内容
+	Content string `json:"content"`         // 文件内容（目录为空）
+	IsDir   bool   `json:"isDir,omitempty"` // 可选：创建目录
+}
+
+// CreateDirReq POST /api/v1/repos/:id/files/mkdir
+type CreateDirReq struct {
+	Path string `json:"path"` // 必填：目录相对路径（如 src/models）
+}
+
+// MoveRepoPathReq POST /api/v1/repos/:id/files/move
+type MoveRepoPathReq struct {
+	From string `json:"from"` // 必填：源路径
+	To   string `json:"to"`   // 必填：目标路径
 }
 
 // ---- IDE：版本控制 ----
 
 // CreateCommitReq POST /api/v1/repos/:id/commits
 type CreateCommitReq struct {
-	Message string       `json:"message"` // 必填：提交说明
-	Files   []CommitFile `json:"files"`   // 必填：变更文件列表
+	Message string       `json:"message"`         // 必填：提交说明
+	Files   []CommitFile `json:"files,omitempty"` // 可选：兼容旧客户端；留空时由快照自动计算
 }
 
 // CommitFile commit 中的单个文件变更
@@ -1098,30 +1171,56 @@ type CommitResp struct {
 	CreatedAt  time.Time `json:"createdAt"`
 }
 
-// DiffResp commit diff 响应
+// DiffResp commit diff 响应（真实内容级差异）
 type DiffResp struct {
-	Hash  string     `json:"hash"`
-	Files []DiffFile `json:"files"`
+	Hash       string     `json:"hash"`
+	ParentHash string     `json:"parentHash"`
+	Message    string     `json:"message"`
+	Author     string     `json:"author"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	Stats      DiffStats  `json:"stats"`
+	Files      []DiffFile `json:"files"`
+}
+
+// DiffStats 汇总统计
+type DiffStats struct {
+	FilesChanged int `json:"filesChanged"`
+	Additions    int `json:"additions"`
+	Deletions    int `json:"deletions"`
 }
 
 // DiffFile diff 中的单个文件差异
 type DiffFile struct {
-	Path    string `json:"path"`
-	Action  string `json:"action"`
-	OldLine int    `json:"oldLine"`
-	NewLine int    `json:"newLine"`
+	Path       string     `json:"path"`
+	Action     string     `json:"action"` // added | modified | deleted
+	OldContent string     `json:"oldContent"`
+	NewContent string     `json:"newContent"`
+	OldLine    int        `json:"oldLine"` // 旧文件行数（兼容字段）
+	NewLine    int        `json:"newLine"` // 新文件行数（兼容字段）
+	Additions  int        `json:"additions"`
+	Deletions  int        `json:"deletions"`
+	Lines      []DiffLine `json:"lines"` // 逐行差异（含行号），供前端着色渲染
+}
+
+// DiffLine 行级差异
+type DiffLine struct {
+	Type    string `json:"type"` // equal | add | del
+	OldLine int    `json:"oldLine,omitempty"`
+	NewLine int    `json:"newLine,omitempty"`
+	Content string `json:"content"`
 }
 
 // ---- IDE：实验运行 ----
 
 // CreateExperimentRunReq POST /api/v1/repos/:id/experiment-runs
 type CreateExperimentRunReq struct {
-	ID          string `json:"id"`          // 必填：运行 ID（幂等键）
-	Type        string `json:"type"`        // 必填：training | inference
-	CommitHash  string `json:"commitHash"`  // 可选：基于哪个 commit
-	ModelWeight string `json:"modelWeight"` // 可选：指定模型权重路径
-	Params      any    `json:"params"`      // 可选：运行参数（JSON）
-	EnvConfig   any    `json:"envConfig"`   // 可选：环境配置（JSON）
+	ID          string `json:"id"`                    // 必填：运行 ID（幂等键）
+	Name        string `json:"name,omitempty"`        // 可选：实验名称
+	Type        string `json:"type"`                  // 必填：training | inference
+	CommitHash  string `json:"commitHash,omitempty"`  // 可选：基于哪个 commit（空则取最新 commit 或工作区）
+	ModelWeight string `json:"modelWeight,omitempty"` // 可选：指定模型权重路径
+	Params      any    `json:"params,omitempty"`      // 可选：运行参数（lr/epochs/batch_size/command 等）
+	EnvConfig   any    `json:"envConfig,omitempty"`   // 可选：环境配置（image/workers/gpuPerWorker/env 等）
 }
 
 // ExperimentRunResp 实验运行详情/列表响应
@@ -1144,15 +1243,71 @@ type ExperimentRunResp struct {
 
 // AIAssistReq POST /api/v1/ai/assist
 type AIAssistReq struct {
-	Action   string `json:"action"`   // 必填：complete | fix | generate | explain
-	Code     string `json:"code"`     // 必填：当前代码
-	Language string `json:"language"` // 可选：代码语言
-	Context  string `json:"context"`  // 可选：上下文（如光标位置/错误信息）
-	Prompt   string `json:"prompt"`   // 可选：生成提示（generate 时）
+	Action      string        `json:"action"`                // 必填：complete | fix | generate | explain | chat | review | search
+	Code        string        `json:"code,omitempty"`        // 当前代码（search 时可空）
+	Language    string        `json:"language,omitempty"`    // 可选：代码语言
+	Context     string        `json:"context,omitempty"`     // 可选：上下文（如错误信息/文件路径）
+	Prompt      string        `json:"prompt,omitempty"`      // 可选：生成/问答/检索提示
+	FileName    string        `json:"fileName,omitempty"`    // 可选：当前文件名
+	Model       string        `json:"model,omitempty"`       // 可选：指定模型别名（默认 ai.assistModel）
+	Temperature *float64      `json:"temperature,omitempty"` // 可选：采样温度
+	MaxTokens   int           `json:"maxTokens,omitempty"`   // 可选：最大输出 token
+	WebSearch   bool          `json:"webSearch,omitempty"`   // 可选：启用联网检索增强
+	History     []ChatMessage `json:"history,omitempty"`     // 可选：多轮对话上下文
+}
+
+// AISource 联网检索来源
+type AISource struct {
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Snippet string `json:"snippet"`
 }
 
 // AIAssistResp AI 辅助响应
 type AIAssistResp struct {
-	Suggestion  string `json:"suggestion"`  // AI 建议代码
-	Explanation string `json:"explanation"` // 解释说明
+	Action           string     `json:"action,omitempty"`
+	Suggestion       string     `json:"suggestion"`             // AI 建议代码/回答
+	Explanation      string     `json:"explanation"`            // 解释说明
+	Model            string     `json:"model,omitempty"`        // 实际路由模型
+	Provider         string     `json:"provider,omitempty"`     // 实际 provider
+	LatencyMs        float64    `json:"latencyMs,omitempty"`    // 总延迟
+	PromptTokens     int        `json:"promptTokens,omitempty"` // 输入 token
+	CompletionTokens int        `json:"completionTokens,omitempty"`
+	TotalCost        float64    `json:"totalCost,omitempty"`
+	Sources          []AISource `json:"sources,omitempty"`  // 联网检索来源
+	Warnings         []string   `json:"warnings,omitempty"` // 降级提示（如搜索失败）
+}
+
+// AIModelOption AI 助手可选模型
+type AIModelOption struct {
+	ID            string   `json:"id"`
+	Capabilities  []string `json:"capabilities,omitempty"`
+	ContextWindow int      `json:"contextWindow,omitempty"`
+	Providers     []string `json:"providers,omitempty"`
+	HasLocal      bool     `json:"hasLocal,omitempty"`
+}
+
+// AIProviderOption AI 助手可选大模型提供方（密钥脱敏）
+type AIProviderOption struct {
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	BaseURL  string `json:"baseUrl,omitempty"`
+	HasKey   bool   `json:"hasKey"`
+	Disabled bool   `json:"disabled"`
+	Healthy  bool   `json:"configured"`
+}
+
+// AIAssistConfigResp GET /api/v1/ai/assist/config
+type AIAssistConfigResp struct {
+	DefaultModel       string             `json:"defaultModel"`
+	Models             []AIModelOption    `json:"models"`
+	Providers          []AIProviderOption `json:"providers"`
+	WebSearchEnabled   bool               `json:"webSearchEnabled"`
+	WebSearchEndpoint  string             `json:"webSearchEndpoint,omitempty"`
+	MaxCodeBytes       int                `json:"maxCodeBytes"`
+	MaxContextBytes    int                `json:"maxContextBytes"`
+	PerUserRPM         int                `json:"perUserRpm,omitempty"`
+	PerUserConcurrency int                `json:"perUserConcurrency,omitempty"`
+	PerUserDailyTokens int                `json:"perUserDailyTokens,omitempty"`
+	RequestTimeoutSec  int                `json:"requestTimeoutSeconds,omitempty"`
 }

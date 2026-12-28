@@ -1,0 +1,20 @@
+# Mini ML Platform 模型推理镜像（共享训练预处理 + OpenAI 兼容 + Triton v2 协议）
+# 构建（仓库根目录）：docker build -f inference/Dockerfile.model -t mini-ml-model-server:latest .
+FROM python:3.12-slim
+
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
+    PORT=8000
+
+RUN pip install --no-cache-dir \
+    --index-url https://download.pytorch.org/whl/cpu \
+    torch==2.5.1+cpu
+RUN pip install --no-cache-dir numpy==1.26.4
+
+COPY training/ml_model.py training/ml_preprocess.py /app/
+COPY inference/model_server.py /app/
+WORKDIR /app
+
+EXPOSE 8000
+CMD ["python", "/app/model_server.py"]

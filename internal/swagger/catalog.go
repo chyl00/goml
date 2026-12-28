@@ -3,6 +3,7 @@ package swagger
 import (
 	"reflect"
 
+	"base/internal/model"
 	"base/internal/types"
 )
 
@@ -74,6 +75,7 @@ var Catalog = []Route{
 	{Method: "GET", Path: "/api/v1/models/:name/versions", Summary: "查模型版本", Req: tp((*types.ModelNamePath)(nil)), Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/models/:name/versions/compare", Summary: "模型版本对比", Req: tp((*types.ModelVersionCompareReq)(nil)), Resp: tp((*types.ModelVersionCompareResp)(nil)), Role: "viewer"},
 	{Method: "POST", Path: "/api/v1/models/:name/versions/:version/stage", Summary: "转换模型版本阶段", Req: tp((*types.TransitionStageBody)(nil)), Role: "admin"},
+	{Method: "POST", Path: "/api/v1/models/:name/versions/:version/deploy", Summary: "从模型版本一键部署推理服务", Req: tp((*types.DeployModelVersionReq)(nil)), Resp: tp((*types.InferenceServiceResp)(nil)), Role: "submit"},
 
 	// ---- 训练流水线 ----
 	{Method: "POST", Path: "/api/v1/pipelines", Summary: "提交流水线", Req: tp((*types.SubmitPipelineReq)(nil)), Resp: tp((*types.PipelineResp)(nil)), Role: "submit"},
@@ -100,6 +102,7 @@ var Catalog = []Route{
 	{Method: "POST", Path: "/api/v1/inference/api-keys", Summary: "创建推理 API Key", Req: tp((*types.CreateInferenceAPIKeyReq)(nil)), Resp: tp((*types.InferenceAPIKeyResp)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/inference/api-keys", Summary: "列出推理 API Key", Role: "viewer"},
 	{Method: "DELETE", Path: "/api/v1/inference/api-keys/:id", Summary: "吊销推理 API Key", Req: tp((*types.GetReq)(nil)), Role: "admin"},
+	{Method: "POST", Path: "/api/v1/inference/api-keys/:id/rotate", Summary: "轮转推理 API Key（支持旧 Key 宽限期）", Req: tp((*types.RotateInferenceAPIKeyReq)(nil)), Resp: tp((*types.InferenceAPIKeyResp)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/inference/usage", Summary: "推理用量台账", Resp: tp((*types.InferenceUsageResp)(nil)), Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/inference/usage/summary", Summary: "推理用量汇总", Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/inference/canary/stats", Summary: "灰度统计", Resp: tp((*types.CanaryStatsResp)(nil)), Role: "viewer"},
@@ -109,6 +112,7 @@ var Catalog = []Route{
 
 	// ---- Playground / Quick Start / 成本 / 仪表盘 / Webhook / 收藏 ----
 	{Method: "POST", Path: "/api/v1/inference/playground", Summary: "在线试模型（Playground）", Req: tp((*types.PlaygroundReq)(nil)), Resp: tp((*types.PlaygroundResp)(nil)), Role: "submit"},
+	{Method: "POST", Path: "/api/v1/inference/playground/stream", Summary: "在线试模型（SSE 流式输出）", Req: tp((*types.PlaygroundReq)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/quickstart", Summary: "Quick Start 向导", Req: tp((*types.QuickStartReq)(nil)), Resp: tp((*types.QuickStartResp)(nil)), Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/training/cost-estimate", Summary: "训练成本预估", Req: tp((*types.CostEstimateReq)(nil)), Resp: tp((*types.CostEstimateResp)(nil)), Role: "viewer"},
 	{Method: "POST", Path: "/api/v1/dashboards", Summary: "创建仪表盘", Req: tp((*types.DashboardReq)(nil)), Resp: tp((*types.DashboardResp)(nil)), Role: "submit"},
@@ -125,48 +129,71 @@ var Catalog = []Route{
 	{Method: "GET", Path: "/api/v1/projects/:id", Summary: "查项目详情", Req: tp((*types.GetReq)(nil)), Role: "viewer"},
 	{Method: "PUT", Path: "/api/v1/projects/:id", Summary: "更新项目", Req: tp((*types.UpdateProjectReq)(nil)), Role: "admin"},
 	{Method: "DELETE", Path: "/api/v1/projects/:id", Summary: "删除项目", Req: tp((*types.GetReq)(nil)), Role: "admin"},
+	{Method: "GET", Path: "/api/v1/projects/:id/members", Summary: "列出项目成员", Role: "viewer"},
+	{Method: "POST", Path: "/api/v1/projects/:id/members", Summary: "新增/更新项目成员", Req: tp((*types.AddProjectMemberReq)(nil)), Role: "admin"},
+	{Method: "DELETE", Path: "/api/v1/projects/:id/members/:username", Summary: "移除项目成员", Role: "admin"},
 
 	// ---- 模型版本管理 / 实验数据 / 导出 ----
 	{Method: "POST", Path: "/api/v1/model-versions", Summary: "创建模型版本", Req: tp((*types.CreateModelVersionReq)(nil)), Resp: tp((*types.ModelVersionResp)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/model-versions", Summary: "列出模型版本", Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/model-versions/compare", Summary: "消融对比", Resp: tp((*types.AblationCompareResp)(nil)), Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/model-versions/ablation-groups", Summary: "消融实验组摘要列表", Resp: reflect.TypeOf([]types.AblationGroupResp{}), Role: "viewer"},
+	{Method: "POST", Path: "/api/v1/model-versions/:id/archive", Summary: "重新归档模型权重", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.ModelVersionResp)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/model-versions/:id", Summary: "查模型版本详情", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.ModelVersionResp)(nil)), Role: "viewer"},
 	{Method: "POST", Path: "/api/v1/experiment-data", Summary: "创建实验数据", Req: tp((*types.CreateExperimentDataReq)(nil)), Resp: tp((*types.ExperimentDataResp)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/experiment-data", Summary: "列出实验数据", Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/experiment-data/by-model", Summary: "按模型查实验数据", Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/experiment-data/:id/lineage", Summary: "实验数据全链路血缘", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.ExperimentLineageResp)(nil)), Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/experiment-data/:id", Summary: "查实验数据详情", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.ExperimentDataResp)(nil)), Role: "viewer"},
 	{Method: "POST", Path: "/api/v1/exports", Summary: "创建导出任务", Req: tp((*types.CreateExportJobReq)(nil)), Resp: tp((*types.ExportJobResp)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/exports", Summary: "列出导出任务", Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/exports/:id/download", Summary: "下载导出包（附件流）", Req: tp((*types.GetReq)(nil)), Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/exports/:id", Summary: "查导出任务详情", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.ExportJobResp)(nil)), Role: "viewer"},
 
 	// ---- IDE 工作台：工作空间 / 仓库 / 文件 / 版本控制 / 实验运行 ----
 	{Method: "POST", Path: "/api/v1/workspaces", Summary: "创建工作空间", Req: tp((*types.CreateWorkspaceReq)(nil)), Resp: tp((*types.WorkspaceResp)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/workspaces", Summary: "列出工作空间", Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/workspaces/:id", Summary: "查工作空间详情", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.WorkspaceResp)(nil)), Role: "viewer"},
-	{Method: "DELETE", Path: "/api/v1/workspaces/:id", Summary: "删除工作空间", Req: tp((*types.GetReq)(nil)), Role: "admin"},
+	{Method: "PUT", Path: "/api/v1/workspaces/:id", Summary: "更新工作空间", Req: tp((*types.UpdateWorkspaceReq)(nil)), Resp: tp((*types.WorkspaceResp)(nil)), Role: "submit"},
+	{Method: "DELETE", Path: "/api/v1/workspaces/:id", Summary: "删除工作空间", Req: tp((*types.GetReq)(nil)), Role: "submit"},
 	{Method: "POST", Path: "/api/v1/workspaces/:id/repos", Summary: "创建仓库", Req: tp((*types.CreateRepositoryReq)(nil)), Resp: tp((*types.RepositoryResp)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/workspaces/:id/repos", Summary: "列出仓库", Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/repos/:id", Summary: "查仓库详情", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.RepositoryResp)(nil)), Role: "viewer"},
-	{Method: "DELETE", Path: "/api/v1/repos/:id", Summary: "删除仓库", Req: tp((*types.GetReq)(nil)), Role: "admin"},
-	{Method: "PUT", Path: "/api/v1/repos/:id/files/:path", Summary: "保存仓库文件", Req: tp((*types.SaveRepoFileReq)(nil)), Role: "submit"},
-	{Method: "GET", Path: "/api/v1/repos/:id/files/:path", Summary: "读取仓库文件", Role: "viewer"},
+	{Method: "PUT", Path: "/api/v1/repos/:id", Summary: "更新仓库", Req: tp((*types.UpdateRepositoryReq)(nil)), Resp: tp((*types.RepositoryResp)(nil)), Role: "submit"},
+	{Method: "DELETE", Path: "/api/v1/repos/:id", Summary: "删除仓库", Req: tp((*types.GetReq)(nil)), Role: "submit"},
+	{Method: "PUT", Path: "/api/v1/repos/:id/files/:path", Summary: "保存仓库文件（路径参数版）", Req: tp((*types.SaveRepoFileReq)(nil)), Role: "submit"},
+	{Method: "GET", Path: "/api/v1/repos/:id/files/:path", Summary: "读取仓库文件（路径参数版）", Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/repos/:id/files", Summary: "列出仓库文件", Role: "viewer"},
-	{Method: "DELETE", Path: "/api/v1/repos/:id/files/:path", Summary: "删除仓库文件", Role: "submit"},
+	{Method: "DELETE", Path: "/api/v1/repos/:id/files/:path", Summary: "删除仓库文件（路径参数版）", Role: "submit"},
+	{Method: "GET", Path: "/api/v1/repos/:id/file", Summary: "读取仓库文件（查询参数版）", Req: tp((*types.GetReq)(nil)), Resp: reflect.TypeOf(model.RepoFile{}), Role: "viewer"},
+	{Method: "PUT", Path: "/api/v1/repos/:id/file", Summary: "保存仓库文件（查询参数版）", Req: tp((*types.SaveRepoFileReq)(nil)), Role: "submit"},
+	{Method: "DELETE", Path: "/api/v1/repos/:id/file", Summary: "删除仓库文件（查询参数版）", Req: tp((*types.GetReq)(nil)), Role: "submit"},
+	{Method: "POST", Path: "/api/v1/repos/:id/fs/mkdir", Summary: "创建目录", Req: tp((*types.CreateDirReq)(nil)), Role: "submit"},
+	{Method: "POST", Path: "/api/v1/repos/:id/fs/move", Summary: "移动/重命名文件或目录", Req: tp((*types.MoveRepoPathReq)(nil)), Role: "submit"},
 	{Method: "POST", Path: "/api/v1/repos/:id/commits", Summary: "创建提交", Req: tp((*types.CreateCommitReq)(nil)), Resp: tp((*types.CommitResp)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/repos/:id/commits", Summary: "列出提交", Role: "viewer"},
-	{Method: "GET", Path: "/api/v1/repos/:id/commits/:hash/diff", Summary: "查提交 diff", Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/repos/:id/commits/:hash", Summary: "查提交详情（含快照）", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.CommitResp)(nil)), Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/repos/:id/commits/:hash/diff", Summary: "查提交 diff", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.DiffResp)(nil)), Role: "viewer"},
+	{Method: "POST", Path: "/api/v1/repos/:id/commits/:hash/rollback", Summary: "回滚到历史版本（追加新提交）", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.CommitResp)(nil)), Role: "submit"},
 	{Method: "POST", Path: "/api/v1/repos/:id/experiment-runs", Summary: "创建实验运行", Req: tp((*types.CreateExperimentRunReq)(nil)), Resp: tp((*types.ExperimentRunResp)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/repos/:id/experiment-runs", Summary: "列出实验运行", Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/repos/:id/experiment-runs/:runId", Summary: "查实验运行详情", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.ExperimentRunResp)(nil)), Role: "viewer"},
+	{Method: "POST", Path: "/api/v1/repos/:id/experiment-runs/:runId/cancel", Summary: "取消实验运行", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.ExperimentRunResp)(nil)), Role: "submit"},
 
 	// ---- AI 辅助 ----
 	{Method: "POST", Path: "/api/v1/ai/assist", Summary: "AI 代码辅助", Req: tp((*types.AIAssistReq)(nil)), Resp: tp((*types.AIAssistResp)(nil)), Role: "submit"},
+	{Method: "GET", Path: "/api/v1/ai/assist/config", Summary: "AI 辅助配置状态", Resp: tp((*types.AIAssistConfigResp)(nil)), Role: "viewer"},
 
 	// ---- 鉴权扩展 ----
 	{Method: "GET", Path: "/api/v1/auth/me", Summary: "当前用户信息", Resp: tp((*types.MeResp)(nil)), Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/users", Summary: "列出用户", Resp: tp((*types.UserListResp)(nil)), Role: "admin"},
 	{Method: "POST", Path: "/api/v1/users", Summary: "创建用户", Req: tp((*types.CreateUserReq)(nil)), Resp: tp((*types.RegisterResp)(nil)), Role: "admin"},
 	{Method: "PUT", Path: "/api/v1/users/:id/roles", Summary: "更新用户角色", Req: tp((*types.UpdateRolesReq)(nil)), Role: "admin"},
-	{Method: "GET", Path: "/api/v1/roles", Summary: "列出角色", Resp: tp((*types.RoleRowResp)(nil)), Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/roles", Summary: "列出角色（含权限码）", Resp: tp((*types.RoleRowResp)(nil)), Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/permissions", Summary: "列出权限目录", Resp: tp((*types.PermissionDef)(nil)), Role: "admin"},
+	{Method: "POST", Path: "/api/v1/roles", Summary: "创建自定义角色", Req: tp((*types.CreateRoleReq)(nil)), Role: "admin"},
+	{Method: "PUT", Path: "/api/v1/roles/:name", Summary: "更新角色说明与权限", Req: tp((*types.UpdateRoleReq)(nil)), Role: "admin"},
+	{Method: "DELETE", Path: "/api/v1/roles/:name", Summary: "删除自定义角色", Role: "admin"},
 
 	// ---- OpenAI 兼容推理网关（独立 API Key 鉴权）----
 	{Method: "POST", Path: "/v1/chat/completions", Summary: "Chat 补全（OpenAI 兼容，请求体同 OpenAI schema）"},

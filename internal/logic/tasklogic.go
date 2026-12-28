@@ -8,8 +8,10 @@ import (
 	"encoding/json" // 审计日志 detail 反序列化
 	"errors"        // errors.Is：区分 ErrNotFound 与其他错误
 	"fmt"           // 错误包装 fmt.Errorf
+	"log"           // 入队失败降级日志
 	"strconv"       // limit/offset 字符串转整数（ListReq 收敛）
 	"strings"       // 标签过滤：Split / SplitN
+	"time"          // 进度流轮询间隔
 
 	"base/internal/model"   // 领域模型（状态机定义）
 	"base/internal/store"   // 状态机仓储接口
@@ -44,6 +46,8 @@ func (l *TaskLogic) Submit(req *types.SubmitReq) (*types.TaskResp, int, error) {
 	if req.ID == "" || req.Image == "" {
 		return nil, 422, errors.New("id and image are required")
 	}
+	// 已认证请求强制以 JWT subject 作为 submitter（P1-02）
+	req.Submitter = actorSubmitter(l.ctx, req.Submitter)
 	// 缺省值（与旧 handler 一致）
 	if req.TimeoutSeconds == 0 {
 		req.TimeoutSeconds = 600
@@ -60,9 +64,68 @@ func (l *TaskLogic) Submit(req *types.SubmitReq) (*types.TaskResp, int, error) {
 	if req.Priority < 0 {
 		return nil, 422, errors.New("priority must be >= 0")
 	}
+	// Webhook 回调 URL 校验：拒绝非 http(s)、内网/回环/链路本地地址（防 SSRF）
+	if req.CallbackURL != "" {
+		if err := webhook.ValidateURL(req.CallbackURL); err != nil {
+			return nil, 422, fmt.Errorf("%w: callbackUrl: %v", ErrInvalidArgument, err)
+		}
+	}
 
-	// 租户配额检查（对标阿里云 RAM / AWS IAM 配额管理）
-	if l.svcCtx.Config.Quota.SubmitQuota != nil {
+	// 数组作业规模上限（审计 P1-12）
+	if req.ArraySize > 1000 {
+		return nil, 422, fmt.Errorf("%w: arraySize must be <= 1000", ErrInvalidArgument)
+	}
+
+	// 幂等快速路径：已存在直接返回（HTTP 200，不是 201）——必须在配额检查与数组分支之前，
+	// 否则重复提交会被配额拦截或重复创建子任务（审计 P1-12）
+	// 账号归属校验 + 幂等快速路径：已存在任务仅允许提交者本人/admin 读取；
+	// 数组作业若首子任务已存在但尾部缺失（上次部分失败），继续走 SubmitArray 幂等补齐。
+	arrayPartial := false
+	if req.ArraySize > 1 {
+		firstID := fmt.Sprintf("%s-0", req.ID)
+		if existing, err := l.svcCtx.Store.Get(l.ctx, firstID); err == nil {
+			if !actorCanAccessOwner(l.ctx, existing.Submitter) {
+				return nil, 403, fmt.Errorf("%w: task %s belongs to another submitter", ErrForbidden, firstID)
+			}
+			lastID := fmt.Sprintf("%s-%d", req.ID, req.ArraySize-1)
+			if _, err := l.svcCtx.Store.Get(l.ctx, lastID); err == nil {
+				return convertTask(existing), 200, nil
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return nil, 500, err
+			}
+			arrayPartial = true // 已存在部分子任务：跳过配额，补齐缺失项
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, 500, err
+		}
+	} else if existing, err := l.svcCtx.Store.Get(l.ctx, req.ID); err == nil {
+		if !actorCanAccessOwner(l.ctx, existing.Submitter) {
+			return nil, 403, fmt.Errorf("%w: task %s belongs to another submitter", ErrForbidden, req.ID)
+		}
+		return convertTask(existing), 200, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, 500, err // 非"不存在"的错误是真故障
+	}
+
+	// 依赖合法性校验（P2-02）：拒绝自依赖与不存在的上游任务，避免任务永久停留 Blocked。
+	for _, dep := range req.DependsOn {
+		dep = strings.TrimSpace(dep)
+		if dep == "" || dep == req.ID {
+			return nil, 422, fmt.Errorf("%w: invalid dependency %q", ErrInvalidArgument, dep)
+		}
+		depTask, err := l.svcCtx.Store.Get(l.ctx, dep)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, 422, fmt.Errorf("%w: dependency %q not found", ErrInvalidArgument, dep)
+			}
+			return nil, 500, err
+		}
+		if !actorCanAccessOwner(l.ctx, depTask.Submitter) {
+			return nil, 422, fmt.Errorf("%w: dependency %q not found or inaccessible", ErrInvalidArgument, dep)
+		}
+	}
+
+	// 租户配额检查（对标阿里云 RAM / AWS IAM 配额管理）；补齐已有数组子任务不重复占配额
+	if !arrayPartial && l.svcCtx.Config.Quota.SubmitQuota != nil {
 		if limit, ok := l.svcCtx.Config.Quota.SubmitQuota[req.Submitter]; ok && limit > 0 {
 			if err := l.checkQuota(l.ctx, req.Submitter, limit); err != nil {
 				return nil, 429, fmt.Errorf("quota exceeded: %w", err)
@@ -78,32 +141,31 @@ func (l *TaskLogic) Submit(req *types.SubmitReq) (*types.TaskResp, int, error) {
 			ConcurrencyGroup: req.ConcurrencyGroup, Submitter: req.Submitter,
 			Priority: req.Priority, DependsOn: req.DependsOn, Spot: req.Spot,
 			CallbackURL: req.CallbackURL, Labels: req.Labels, GangSize: req.GangSize,
-			QueueID: req.QueueID,
+			QueueID: req.QueueID, Resources: req.Resources,
 		}
-		created, err := l.svcCtx.Store.SubmitArray(l.ctx, req.ID, t, req.ArraySize)
+		created, newCount, err := l.svcCtx.Store.SubmitArray(l.ctx, req.ID, t, req.ArraySize)
 		if err != nil {
 			return nil, 500, err
 		}
 		if len(created) == 0 {
 			return nil, 500, errors.New("array job creation produced no tasks") // 全部子任务创建失败
 		}
-		// 入队（降级：Redis 不可用时跳过）
-		if l.svcCtx.Queue != nil {
+		// 仅在确有新建子任务时入队（Redis 不可用时跳过，dispatch 兜底扫描会补发）
+		if newCount > 0 && l.svcCtx.Queue != nil {
 			for _, ct := range created {
-				_ = l.svcCtx.Queue.Push(l.ctx, ct.ID)
+				if err := l.svcCtx.Queue.Push(l.ctx, ct.ID); err != nil {
+					log.Printf("submit array %s: enqueue failed: %v", ct.ID, err)
+				}
 			}
 		}
-		return convertTask(created[0]), 201, nil // 返回第一个任务（其余按 id 查询）
+		status := 201
+		if arrayPartial || newCount == 0 {
+			status = 200
+		}
+		return convertTask(created[0]), status, nil // 返回第一个任务（其余按 id 查询）
 	}
 
-	// 幂等快速路径：已存在直接返回（HTTP 200，不是 201）
-	if existing, err := l.svcCtx.Store.Get(l.ctx, req.ID); err == nil {
-		return convertTask(existing), 200, nil
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return nil, 500, err // 非"不存在"的错误是真故障
-	}
-
-	// 落 PG（SQL 侧 ON CONFLICT DO NOTHING 是并发兜底）
+	// 落 PG（SQL 侧 ON CONFLICT DO NOTHING 是并发兜底，RowsAffected=0 表示并发重复提交）
 	t := &model.Task{
 		ID: req.ID, Image: req.Image, Command: req.Command,
 		TimeoutSeconds: req.TimeoutSeconds, BackoffLimit: req.BackoffLimit,
@@ -113,28 +175,16 @@ func (l *TaskLogic) Submit(req *types.SubmitReq) (*types.TaskResp, int, error) {
 		QueueID: req.QueueID, Resources: req.Resources,
 		Phase: model.PhasePending,
 	}
-	if err := l.svcCtx.Store.Submit(l.ctx, t); err != nil {
+	inserted, err := l.svcCtx.Store.Submit(l.ctx, t)
+	if err != nil {
 		return nil, 500, err
 	}
+	// 初始态（Blocked/Queued/Pending）已由 Store.Submit 在插入事务内原子计算，避免提前下发窗口。
 
-	// 初始态路由：依赖检查 + 并发分组
-	depsMet := len(req.DependsOn) == 0 // 无依赖视为满足
-	if len(req.DependsOn) > 0 {
-		// 有依赖：检查是否全部已 Succeeded
-		allMet, err := l.svcCtx.Store.CheckDeps(l.ctx, req.ID)
-		if err == nil {
-			depsMet = allMet
-		}
-	}
-	hasConcurrency := req.ConcurrencyGroup != ""
-	if err := l.svcCtx.Store.SetInitialPhase(l.ctx, req.ID, depsMet, hasConcurrency, 0); err != nil {
-		// 路由失败不阻断响应：任务已落 PG，调度器会兜底
-	}
-
-	// 入队（Redis 不可用时降级：queue.Push 返回错误，记日志但不阻断响应）
-	if l.svcCtx.Queue != nil {
+	// 只有本次真正插入的任务才入队，避免并发重复提交重复入队
+	if inserted && l.svcCtx.Queue != nil {
 		if err := l.svcCtx.Queue.Push(l.ctx, req.ID); err != nil {
-			// 降级：任务已落 PG，worker 循环发现队列空但 PG 有 Pending 时仍能兜底
+			log.Printf("submit %s: enqueue failed (task persisted, relies on reconcile): %v", req.ID, err)
 		}
 	}
 
@@ -143,20 +193,30 @@ func (l *TaskLogic) Submit(req *types.SubmitReq) (*types.TaskResp, int, error) {
 	if err != nil {
 		return nil, 0, fmt.Errorf("submit %s: read back: %w", req.ID, err)
 	}
+	if !inserted {
+		return convertTask(created), 200, nil
+	}
 	return convertTask(created), 201, nil
 }
 
 // checkQuota 检查 submitter 的并发任务数是否超过配额。
 // 实现：统计当前 Running 状态的 task 数，超过 limit 返回错误。
 func (l *TaskLogic) checkQuota(ctx context.Context, submitter string, limit int) error {
-	rows, err := l.svcCtx.Store.List(ctx, string(model.PhaseRunning), 10000, 0)
-	if err != nil {
-		return err
-	}
+	// 分页统计全部 Running 任务：不能只取第一页（曾经传入 10000 被归一成 50 条导致配额绕过）
+	const pageSize = util.MaxListLimit
 	count := 0
-	for _, t := range rows {
-		if t.Submitter == submitter {
-			count++
+	for offset := 0; offset <= 1000000; offset += pageSize {
+		rows, err := l.svcCtx.Store.List(ctx, string(model.PhaseRunning), pageSize, offset)
+		if err != nil {
+			return err
+		}
+		for _, t := range rows {
+			if t.Submitter == submitter {
+				count++
+			}
+		}
+		if len(rows) < pageSize {
+			break
 		}
 	}
 	if count >= limit {
@@ -172,6 +232,9 @@ func (l *TaskLogic) GetTask(id string) (*types.TaskResp, error) {
 	if err != nil {
 		return nil, err // handler 层判断是否 ErrNotFound
 	}
+	if err := requireOwnerAccess(l.ctx, t.Submitter, "task "+id); err != nil {
+		return nil, err
+	}
 	return convertTask(t), nil
 }
 
@@ -184,19 +247,40 @@ func (l *TaskLogic) ListTasks(phase string, limit, offsetStr, labels string) ([]
 		offsetN = 0
 	}
 
-	tasks, err := l.svcCtx.Store.List(l.ctx, phase, limitN, offsetN)
+	// 标签过滤（客户端传 "team=ml,env=prod" 格式）：过滤条件下沉 SQL，保证分页条数与页内内容正确
+	var (
+		tasks []*model.Task
+		err   error
+	)
+	if labelMap := parseLabelFilter(labels); len(labelMap) > 0 {
+		tasks, err = l.svcCtx.Store.ListFiltered(l.ctx, phase, labelMap, limitN, offsetN)
+	} else {
+		tasks, err = l.svcCtx.Store.List(l.ctx, phase, limitN, offsetN)
+	}
 	if err != nil {
 		return nil, err
 	}
-	// 标签过滤（客户端传 "team=ml,env=prod" 格式）
-	var out []*types.TaskResp
+	out := make([]*types.TaskResp, 0, len(tasks))
 	for _, t := range tasks {
-		if labels != "" && !matchLabels(t.Labels, labels) {
+		if !actorCanAccessOwner(l.ctx, t.Submitter) {
 			continue
 		}
 		out = append(out, convertTask(t))
 	}
 	return out, nil
+}
+
+// parseLabelFilter 解析 "team=ml,env=prod" 为 map；缺失 '=' 的畸形项沿用旧语义忽略。
+func parseLabelFilter(filter string) map[string]string {
+	out := map[string]string{}
+	for _, pair := range strings.Split(filter, ",") {
+		kv := strings.SplitN(pair, "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		out[kv[0]] = kv[1]
+	}
+	return out
 }
 
 // matchLabels 检查任务标签是否匹配过滤条件（逗号分隔 key=value 对）
@@ -217,7 +301,10 @@ func matchLabels(taskLabels map[string]string, filter string) bool {
 func (l *TaskLogic) CancelTask(id string) (*types.TaskResp, error) {
 	t, err := l.svcCtx.Store.Get(l.ctx, id)
 	if err != nil {
-		return nil, err // handler 层判断 ErrNotFound → 404
+		return nil, err // handler 层判断是否 ErrNotFound → 404
+	}
+	if err := requireOwnerAccess(l.ctx, t.Submitter, "task "+id); err != nil {
+		return nil, err
 	}
 	if t.Phase.IsTerminal() {
 		return convertTask(t), nil // 幂等：终态不重复操作
@@ -249,12 +336,25 @@ func (l *TaskLogic) Stats() (*types.StatsResp, error) {
 
 // ---- Cron 定时任务（第一梯队-1，对标 Argo Workflows CronWorkflows）----
 
-// CreateCron 创建定时任务
+// CreateCron 创建定时任务（归属强制取 JWT subject；同 ID 幂等返回前先校验归属）
 func (l *TaskLogic) CreateCron(req *types.CronJobReq) (*types.CronJobResp, error) {
 	if req.ID == "" || req.Expression == "" || req.TaskSpec.Image == "" {
 		return nil, fmt.Errorf("%w: id, expression and taskSpec.image are required", ErrInvalidArgument)
 	}
-	if err := l.svcCtx.Store.CreateCronJob(l.ctx, req.ID, req.Name, req.Expression, req.TaskSpec); err != nil {
+	submitter := actorSubmitter(l.ctx, "")
+	if existing, err := l.svcCtx.Store.GetCronJob(l.ctx, req.ID); err == nil {
+		cj, ok := existing.(store.CronJobRow)
+		if !ok {
+			return nil, fmt.Errorf("unexpected cron job type %T", existing)
+		}
+		if err := requireOwnerAccess(l.ctx, cj.Submitter, "cron job "+req.ID); err != nil {
+			return nil, err
+		}
+		return convertCronJob(cj)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	if err := l.svcCtx.Store.CreateCronJob(l.ctx, req.ID, req.Name, req.Expression, submitter, req.TaskSpec); err != nil {
 		return nil, err
 	}
 	j, err := l.svcCtx.Store.GetCronJob(l.ctx, req.ID)
@@ -265,12 +365,21 @@ func (l *TaskLogic) CreateCron(req *types.CronJobReq) (*types.CronJobResp, error
 	if !ok {
 		return nil, fmt.Errorf("unexpected cron job type %T", j)
 	}
+	if err := requireOwnerAccess(l.ctx, cj.Submitter, "cron job "+req.ID); err != nil {
+		return nil, err
+	}
 	return convertCronJob(cj)
 }
 
-// ListCron 列出所有定时任务
+// ListCron 列出定时任务（非 admin 仅返回自己创建的 Cron；历史无归属数据仅 admin 可见）
 func (l *TaskLogic) ListCron() ([]*types.CronJobResp, error) {
-	jobs, err := l.svcCtx.Store.ListCronJobs(l.ctx)
+	var jobs []any
+	var err error
+	if subject, admin, ok := actorIdentity(l.ctx); ok && !admin {
+		jobs, err = l.svcCtx.Store.ListCronJobsBySubmitter(l.ctx, subject)
+	} else {
+		jobs, err = l.svcCtx.Store.ListCronJobs(l.ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +398,7 @@ func (l *TaskLogic) ListCron() ([]*types.CronJobResp, error) {
 	return out, nil
 }
 
-// GetCron 查定时任务详情
+// GetCron 查定时任务详情（归属校验：仅创建者或 admin）
 func (l *TaskLogic) GetCron(id string) (*types.CronJobResp, error) {
 	j, err := l.svcCtx.Store.GetCronJob(l.ctx, id)
 	if err != nil {
@@ -299,20 +408,47 @@ func (l *TaskLogic) GetCron(id string) (*types.CronJobResp, error) {
 	if !ok {
 		return nil, fmt.Errorf("unexpected cron job type %T", j)
 	}
+	if err := requireOwnerAccess(l.ctx, cj.Submitter, "cron job "+id); err != nil {
+		return nil, err
+	}
 	return convertCronJob(cj)
 }
 
-// DeleteCron 删除定时任务
+// DeleteCron 删除定时任务（先校验归属，防止跨租户删除）
 func (l *TaskLogic) DeleteCron(id string) error {
+	j, err := l.svcCtx.Store.GetCronJob(l.ctx, id)
+	if err != nil {
+		return err
+	}
+	cj, ok := j.(store.CronJobRow)
+	if !ok {
+		return fmt.Errorf("unexpected cron job type %T", j)
+	}
+	if err := requireOwnerAccess(l.ctx, cj.Submitter, "cron job "+id); err != nil {
+		return err
+	}
 	return l.svcCtx.Store.DeleteCronJob(l.ctx, id)
 }
 
 // ---- 任务模板（第一梯队-2，对标 Argo Workflows WorkflowTemplate）----
 
-// CreateTemplate 创建任务模板
+// CreateTemplate 创建任务模板（submitter 强制取 JWT subject，忽略请求体自报；同 ID 幂等前先校验归属）
 func (l *TaskLogic) CreateTemplate(req *types.TemplateReq) (*types.TemplateResp, error) {
 	if req.ID == "" || req.Name == "" || req.Image == "" {
 		return nil, fmt.Errorf("%w: id, name and image are required", ErrInvalidArgument)
+	}
+	req.Submitter = actorSubmitter(l.ctx, req.Submitter)
+	if existing, err := l.svcCtx.Store.GetTemplate(l.ctx, req.ID); err == nil {
+		tr, ok := existing.(store.TemplateRow)
+		if !ok {
+			return nil, fmt.Errorf("unexpected template type %T", existing)
+		}
+		if err := requireOwnerAccess(l.ctx, tr.Submitter, "template "+req.ID); err != nil {
+			return nil, err
+		}
+		return convertTemplate(tr)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
 	}
 	if err := l.svcCtx.Store.CreateTemplate(l.ctx, req); err != nil {
 		return nil, err
@@ -325,12 +461,21 @@ func (l *TaskLogic) CreateTemplate(req *types.TemplateReq) (*types.TemplateResp,
 	if !ok {
 		return nil, fmt.Errorf("unexpected template type %T", t)
 	}
+	if err := requireOwnerAccess(l.ctx, tr.Submitter, "template "+req.ID); err != nil {
+		return nil, err
+	}
 	return convertTemplate(tr)
 }
 
-// ListTemplate 列出所有模板
+// ListTemplate 列出模板（非 admin 仅返回自己创建的模板；历史无归属数据仅 admin 可见）
 func (l *TaskLogic) ListTemplate() ([]*types.TemplateResp, error) {
-	templates, err := l.svcCtx.Store.ListTemplates(l.ctx)
+	var templates []any
+	var err error
+	if subject, admin, ok := actorIdentity(l.ctx); ok && !admin {
+		templates, err = l.svcCtx.Store.ListTemplatesBySubmitter(l.ctx, subject)
+	} else {
+		templates, err = l.svcCtx.Store.ListTemplates(l.ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +494,7 @@ func (l *TaskLogic) ListTemplate() ([]*types.TemplateResp, error) {
 	return out, nil
 }
 
-// GetTemplate 查模板详情
+// GetTemplate 查模板详情（归属校验：仅创建者或 admin）
 func (l *TaskLogic) GetTemplate(id string) (*types.TemplateResp, error) {
 	t, err := l.svcCtx.Store.GetTemplate(l.ctx, id)
 	if err != nil {
@@ -359,11 +504,25 @@ func (l *TaskLogic) GetTemplate(id string) (*types.TemplateResp, error) {
 	if !ok {
 		return nil, fmt.Errorf("unexpected template type %T", t)
 	}
+	if err := requireOwnerAccess(l.ctx, tr.Submitter, "template "+id); err != nil {
+		return nil, err
+	}
 	return convertTemplate(tr)
 }
 
-// DeleteTemplate 删除模板
+// DeleteTemplate 删除模板（先校验归属，防止跨租户删除）
 func (l *TaskLogic) DeleteTemplate(id string) error {
+	t, err := l.svcCtx.Store.GetTemplate(l.ctx, id)
+	if err != nil {
+		return err
+	}
+	tr, ok := t.(store.TemplateRow)
+	if !ok {
+		return fmt.Errorf("unexpected template type %T", t)
+	}
+	if err := requireOwnerAccess(l.ctx, tr.Submitter, "template "+id); err != nil {
+		return err
+	}
 	return l.svcCtx.Store.DeleteTemplate(l.ctx, id)
 }
 
@@ -444,6 +603,34 @@ func (l *TaskLogic) GetDAG(rootID string) (*types.DAGResp, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := requireOwnerAccess(l.ctx, root.Submitter, "task "+rootID); err != nil {
+		return nil, err
+	}
+	// 分页拉取全部任务（每页 200，直到不足一页或达到 10000 条上限），一次建图，
+	// 避免 BFS 每层都全表 List（O(V×N) 且旧 limit 归一化会截断到 50 条导致漏边）。
+	const pageSize = util.MaxListLimit
+	const maxTasks = 10000
+	all := make([]*model.Task, 0, pageSize)
+	for offset := 0; offset < maxTasks; offset += pageSize {
+		rows, err := l.svcCtx.Store.List(l.ctx, "", pageSize, offset)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, rows...)
+		if len(rows) < pageSize {
+			break
+		}
+	}
+	children := make(map[string][]string, len(all))
+	phaseByID := make(map[string]model.Phase, len(all))
+	ownerByID := make(map[string]string, len(all))
+	for _, t := range all {
+		phaseByID[t.ID] = t.Phase
+		ownerByID[t.ID] = t.Submitter
+		for _, dep := range t.DependsOn {
+			children[dep] = append(children[dep], t.ID)
+		}
+	}
 	// BFS 遍历所有下游任务
 	visited := map[string]bool{rootID: true}
 	queue := []string{rootID}
@@ -454,29 +641,17 @@ func (l *TaskLogic) GetDAG(rootID string) (*types.DAGResp, error) {
 	for len(queue) > 0 {
 		curID := queue[0]
 		queue = queue[1:]
-		// 查所有 depends_on 包含 curID 的任务
-		all, err := l.svcCtx.Store.List(l.ctx, "", 1000, 0)
-		if err != nil {
-			return nil, err
-		}
-		for _, t := range all {
-			if visited[t.ID] {
+		for _, childID := range children[curID] {
+			if visited[childID] {
 				continue
 			}
-			hasDep := false
-			for _, dep := range t.DependsOn {
-				if dep == curID {
-					hasDep = true
-					break
-				}
+			if !actorCanAccessOwner(l.ctx, ownerByID[childID]) {
+				continue // 不向非管理员暴露其他用户的下游任务
 			}
-			if !hasDep {
-				continue
-			}
-			visited[t.ID] = true
-			queue = append(queue, t.ID)
-			nodes = append(nodes, types.DAGNode{ID: t.ID, Phase: string(t.Phase)})
-			edges = append(edges, types.DAGEdge{From: curID, To: t.ID})
+			visited[childID] = true
+			queue = append(queue, childID)
+			nodes = append(nodes, types.DAGNode{ID: childID, Phase: string(phaseByID[childID])})
+			edges = append(edges, types.DAGEdge{From: curID, To: childID})
 		}
 	}
 	return &types.DAGResp{Nodes: nodes, Edges: edges}, nil
@@ -539,35 +714,63 @@ func (l *TaskLogic) DeleteCluster(id string) error {
 	return l.svcCtx.Store.DeleteCluster(l.ctx, id)
 }
 
-// StreamProgress 实时进度流：以 SSE 方式推送结构化事件（progress/loss/epoch/eta/status/complete）。
-// emit 回调由 handler 注入（负责写 SSE 帧）；循环轮询任务状态，模拟训练进度指标。
+// StreamProgress 实时进度流：基于真实任务状态轮询推送结构化 SSE 事件。
+// 不再伪造 loss/epoch/progress 曲线——仅推送数据库中的真实 phase/attempt/message，
+// 任务进入终态后发送 complete 并结束；客户端断开（ctx 取消）立即停止轮询。
 func (l *TaskLogic) StreamProgress(id string, emit func(types.ProgressEvent) error) error {
 	task, err := l.GetTask(id)
 	if err != nil {
 		return err
 	}
-	for p := 0; p <= 100; p += 20 {
-		ev := types.ProgressEvent{
-			Type: "progress",
+	emitStatus := func(t *types.TaskResp) error {
+		return emit(types.ProgressEvent{
+			Type: "status",
 			Data: map[string]any{
-				"taskId":   id,
-				"phase":    string(task.Phase),
-				"progress": p,
-				"attempt":  int(task.Attempt),
+				"taskId":  id,
+				"phase":   t.Phase,
+				"attempt": int(t.Attempt),
+				"message": t.Message,
 			},
-		}
-		if p > 0 {
-			ev.Data["loss"] = float64(1.0*p) / 100.0
-			ev.Data["epoch"] = p / 20
-			ev.Data["eta"] = map[string]any{"seconds": (100 - p) * 6}
-		}
-		if err := emit(ev); err != nil {
-			return err
+		})
+	}
+	if err := emitStatus(task); err != nil {
+		return err
+	}
+	if isTerminalPhase(task.Phase) {
+		return emit(types.ProgressEvent{Type: "complete", Data: map[string]any{"taskId": id, "phase": task.Phase}})
+	}
+
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-l.ctx.Done():
+			return nil
+		case <-ticker.C:
+			latest, err := l.GetTask(id)
+			if err != nil {
+				return err
+			}
+			if latest.Phase != task.Phase || latest.Attempt != task.Attempt || latest.Message != task.Message {
+				if err := emitStatus(latest); err != nil {
+					return err
+				}
+				task = latest
+			}
+			if isTerminalPhase(latest.Phase) {
+				return emit(types.ProgressEvent{Type: "complete", Data: map[string]any{"taskId": id, "phase": latest.Phase}})
+			}
 		}
 	}
-	emit(types.ProgressEvent{Type: "status", Data: map[string]any{"taskId": id, "phase": string(task.Phase)}})
-	emit(types.ProgressEvent{Type: "complete", Data: map[string]any{"taskId": id, "progress": 100}})
-	return nil
+}
+
+// isTerminalPhase 判断任务响应 phase 是否终态
+func isTerminalPhase(phase string) bool {
+	switch model.Phase(phase) {
+	case model.PhaseSucceeded, model.PhaseFailed, model.PhaseCancelled, model.PhaseTimedOut:
+		return true
+	}
+	return false
 }
 
 // convertTask 把领域模型转成响应 DTO（model → types，json tag 完全一致所以直接字段映射）

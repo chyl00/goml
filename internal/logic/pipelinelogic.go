@@ -30,18 +30,9 @@ func (l *PipelineLogic) Submit(req *types.SubmitPipelineReq) (*types.PipelineRes
 	if req.ID == "" || req.ModelName == "" {
 		return nil, 422, fmt.Errorf("%w: id and modelName are required", ErrInvalidArgument)
 	}
-	if req.Image == "" {
-		req.Image = l.svcCtx.Config.Training.Image
-		if req.Image == "" {
-			req.Image = "mini-ml-trainer:latest"
-		}
-	}
-	if req.ExperimentName == "" {
-		req.ExperimentName = l.svcCtx.Config.Training.ExperimentName
-		if req.ExperimentName == "" {
-			req.ExperimentName = "ml-platform"
-		}
-	}
+	req.Submitter = actorSubmitter(l.ctx, req.Submitter)
+	req.Image = defaultTrainingImageFor(l.svcCtx.Config, req.Image)
+	req.ExperimentName = defaultTrainingExperimentName(l.svcCtx.Config, req.ExperimentName)
 	if req.Config == "" {
 		req.Config = "{}"
 	}
@@ -54,25 +45,19 @@ func (l *PipelineLogic) Submit(req *types.SubmitPipelineReq) (*types.PipelineRes
 	if req.Workers <= 0 {
 		req.Workers = 1
 	}
-	if req.TimeoutSeconds == 0 {
-		req.TimeoutSeconds = l.svcCtx.Config.Training.TimeoutSeconds
-		if req.TimeoutSeconds == 0 {
-			req.TimeoutSeconds = 3600
-		}
+	timeout, err := resolveTrainingTimeout(l.svcCtx.Config, req.TimeoutSeconds)
+	if err != nil {
+		return nil, 422, err
 	}
-	if req.TimeoutSeconds < 0 || req.TimeoutSeconds > 86400 {
-		return nil, 422, fmt.Errorf("%w: timeoutSeconds must be in [0, 86400]", ErrInvalidArgument)
-	}
-	if req.BackoffLimit == 0 {
-		req.BackoffLimit = l.svcCtx.Config.Training.DefaultBackoffLimit
-		if req.BackoffLimit == 0 {
-			req.BackoffLimit = 2
-		}
-	}
+	req.TimeoutSeconds = timeout
+	req.BackoffLimit = resolveTrainingBackoff(l.svcCtx.Config, req.BackoffLimit)
 
 	// 幂等：已存在返回 200
 	existing, err := l.svcCtx.Store.GetPipeline(l.ctx, req.ID)
 	if err == nil && existing != nil {
+		if !actorCanAccessOwner(l.ctx, existing.Submitter) {
+			return nil, 403, fmt.Errorf("%w: pipeline %s belongs to another submitter", ErrForbidden, req.ID)
+		}
 		resp, err := l.withSteps(existing)
 		if err != nil {
 			return nil, 500, err
@@ -110,6 +95,9 @@ func (l *PipelineLogic) GetPipeline(id string) (*types.PipelineResp, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := requireOwnerAccess(l.ctx, p.Submitter, "pipeline "+id); err != nil {
+		return nil, err
+	}
 	return l.withSteps(p)
 }
 
@@ -125,27 +113,43 @@ func (l *PipelineLogic) ListPipelines(limitStr, offsetStr string) ([]*types.Pipe
 	if err != nil {
 		return nil, err
 	}
-	out := make([]*types.PipelineResp, 0, len(ps))
+	visible := ps[:0]
+	ids := make([]string, 0, len(ps))
 	for _, p := range ps {
-		resp, err := l.withSteps(p)
-		if err != nil {
-			return nil, err
+		if !actorCanAccessOwner(l.ctx, p.Submitter) {
+			continue
 		}
-		out = append(out, resp)
+		visible = append(visible, p)
+		ids = append(ids, p.ID)
+	}
+	stepsByPipeline, err := l.svcCtx.Store.ListPipelineStepsBatch(l.ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*types.PipelineResp, 0, len(visible))
+	for _, p := range visible {
+		out = append(out, convertPipeline(p, stepsByPipeline[p.ID]))
 	}
 	return out, nil
 }
 
 // RetryPipeline 手动重试失败流水线（重置 Pending 并递增 attempt，整体重跑）
 func (l *PipelineLogic) RetryPipeline(id string) (*types.PipelineResp, error) {
-	if err := l.svcCtx.Store.RetryPipeline(l.ctx, id); err != nil {
-		return nil, err
-	}
 	p, err := l.svcCtx.Store.GetPipeline(l.ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	return l.withSteps(p)
+	if err := requireOwnerAccess(l.ctx, p.Submitter, "pipeline "+id); err != nil {
+		return nil, err
+	}
+	if err := l.svcCtx.Store.RetryPipeline(l.ctx, id); err != nil {
+		return nil, err
+	}
+	updated, err := l.svcCtx.Store.GetPipeline(l.ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return l.withSteps(updated)
 }
 
 func (l *PipelineLogic) withSteps(p *model.Pipeline) (*types.PipelineResp, error) {

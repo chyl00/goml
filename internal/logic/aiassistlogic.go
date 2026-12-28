@@ -2,16 +2,36 @@ package logic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
-	"base/internal/config"
+	"base/internal/auth"
+	"base/internal/metrics"
 	"base/internal/svc"
 	"base/internal/types"
 )
 
-// AIAssistLogic AI 智能辅助编辑（代码补全/错误修复/逻辑生成/代码解释）
-// 复用推理网关 PlaygroundCall 走真实 LLM 调用，禁止 TODO/pass 占位。
+const (
+	maxAIAssistCodeBytes       = 64 * 1024 // 单次代码片段上限 64KB
+	maxAIAssistContextBytes    = 8 * 1024  // 上下文/提示词上限 8KB
+	maxAIAssistHistoryMessages = 12        // 多轮对话最多携带 12 条历史
+	maxAIAssistHistoryBytes    = 32 * 1024 // 历史消息总字节上限
+	maxAIAssistTokens          = 8192      // 单次输出 token 硬上限
+	defaultAIAssistTokens      = 2048
+	defaultAIAssistModel       = "qwen-7b" // 免费 AI 辅助默认走本地 vLLM
+	defaultAIAssistTimeoutSec  = 90
+)
+
+// ErrAIUnavailable AI 辅助依赖不可用（网关未初始化/上游 vLLM 不可达/超时/熔断），handler 映射 503。
+var ErrAIUnavailable = errors.New("ai assist unavailable")
+
+// ErrAIQuotaExceeded 免费 AI 辅助超过每用户限流/并发/日 token 配额，handler 映射 429。
+var ErrAIQuotaExceeded = errors.New("ai assist quota exceeded")
+
+// AIAssistLogic AI 智能辅助编辑（代码补全/错误修复/逻辑生成/解释/审查/对话/联网检索）
+// 复用推理网关 PlaygroundCall 走真实 LLM 调用；支持模型选择与可选联网检索增强。
 type AIAssistLogic struct {
 	ctx    context.Context
 	svcCtx *svc.ServiceContext
@@ -21,97 +41,461 @@ func NewAIAssistLogic(ctx context.Context, svcCtx *svc.ServiceContext) *AIAssist
 	return &AIAssistLogic{ctx: ctx, svcCtx: svcCtx}
 }
 
-// Assist AI 辅助：根据 action 分发到不同处理逻辑
-func (l *AIAssistLogic) Assist(req types.AIAssistReq) (*types.AIAssistResp, error) {
-	if req.Action == "" || req.Code == "" {
-		return nil, fmt.Errorf("action and code are required")
+// ConfigInfo 返回 AI 助手配置目录（可选模型/供应商/联网检索开关/免费额度限制），密钥脱敏。
+func (l *AIAssistLogic) ConfigInfo() *types.AIAssistConfigResp {
+	resp := &types.AIAssistConfigResp{
+		DefaultModel:       l.assistModel(),
+		WebSearchEnabled:   l.svcCtx.Config.AI.WebSearchEnabled,
+		WebSearchEndpoint:  strings.TrimSpace(l.svcCtx.Config.AI.WebSearchEndpoint),
+		MaxCodeBytes:       maxAIAssistCodeBytes,
+		MaxContextBytes:    maxAIAssistContextBytes,
+		PerUserRPM:         l.svcCtx.Config.AI.PerUserRPM,
+		PerUserConcurrency: l.svcCtx.Config.AI.PerUserConcurrency,
+		PerUserDailyTokens: l.svcCtx.Config.AI.PerUserDailyTokens,
+		RequestTimeoutSec:  l.requestTimeout(),
+		Models:             []types.AIModelOption{},
+		Providers:          []types.AIProviderOption{},
+	}
+	if resp.WebSearchEndpoint == "" {
+		resp.WebSearchEndpoint = defaultWebSearchEndpoint
+	}
+	if l.svcCtx.Gateway != nil {
+		models := l.svcCtx.Gateway.ModelCatalog()
+		allowed := l.allowedModelSet()
+		hasDefault := false
+		for _, m := range models {
+			if allowed != nil {
+				if _, ok := allowed[m.Alias]; !ok {
+					continue
+				}
+			}
+			if m.Alias == resp.DefaultModel {
+				hasDefault = true
+			}
+			resp.Models = append(resp.Models, types.AIModelOption{
+				ID:            m.Alias,
+				Capabilities:  m.Capabilities,
+				ContextWindow: m.ContextWindow,
+				Providers:     m.Providers,
+				HasLocal:      m.HasLocal,
+			})
+		}
+		if !hasDefault && resp.DefaultModel != "" {
+			resp.Models = append([]types.AIModelOption{{ID: resp.DefaultModel}}, resp.Models...)
+		}
+		for _, p := range l.svcCtx.Gateway.ProviderCatalog() {
+			resp.Providers = append(resp.Providers, types.AIProviderOption{
+				Name:     p.Name,
+				Type:     p.Type,
+				BaseURL:  p.BaseURL,
+				HasKey:   p.HasKey,
+				Disabled: p.Disabled,
+				Healthy:  p.Healthy,
+			})
+		}
+	} else if resp.DefaultModel != "" {
+		resp.Models = append(resp.Models, types.AIModelOption{ID: resp.DefaultModel})
+	}
+	return resp
+}
+
+// Assist AI 辅助：校验参数、可选联网检索、组装上下文并调用真实 LLM。
+// 免费本地模型路径内置每用户配额护栏、降级计数与端到端可观测指标。
+func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp, err error) {
+	started := time.Now()
+	metricsAction := "invalid"
+	metricsModel := "unknown"
+	inflightModel := ""
+	defer func() {
+		if inflightModel != "" {
+			metrics.DecAIAssistInflight(inflightModel)
+		}
+		status := "ok"
+		switch {
+		case err == nil && resp != nil && len(resp.Warnings) > 0:
+			status = "degraded"
+		case err == nil:
+			status = "ok"
+		case errors.Is(err, ErrInvalidArgument):
+			status = "invalid"
+		case errors.Is(err, ErrAIQuotaExceeded):
+			status = "rate_limited"
+		case errors.Is(err, ErrAIUnavailable):
+			status = "unavailable"
+		default:
+			status = "error"
+		}
+		var promptTokens, completionTokens int
+		if resp != nil {
+			promptTokens, completionTokens = resp.PromptTokens, resp.CompletionTokens
+			if resp.Model != "" {
+				metricsModel = resp.Model
+			}
+		}
+		metrics.ObserveAIAssistRequest(metricsAction, metricsModel, status, time.Since(started).Seconds(), promptTokens, completionTokens)
+	}()
+
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	switch action {
+	case "complete", "fix", "generate", "explain", "chat", "review", "search":
+		metricsAction = action
+	default:
+		return nil, fmt.Errorf("%w: unsupported action %q", ErrInvalidArgument, req.Action)
+	}
+	if action != "generate" && action != "chat" && action != "search" && strings.TrimSpace(req.Code) == "" {
+		return nil, fmt.Errorf("%w: code is required for action %q", ErrInvalidArgument, action)
+	}
+	if action == "search" && strings.TrimSpace(req.Prompt) == "" && strings.TrimSpace(req.Context) == "" {
+		return nil, fmt.Errorf("%w: prompt is required for web search", ErrInvalidArgument)
+	}
+	if len(req.Code) > maxAIAssistCodeBytes {
+		return nil, fmt.Errorf("%w: code exceeds %d bytes", ErrInvalidArgument, maxAIAssistCodeBytes)
+	}
+	if len(req.Context) > maxAIAssistContextBytes {
+		return nil, fmt.Errorf("%w: context exceeds %d bytes", ErrInvalidArgument, maxAIAssistContextBytes)
+	}
+	if len(req.Prompt) > maxAIAssistContextBytes {
+		return nil, fmt.Errorf("%w: prompt exceeds %d bytes", ErrInvalidArgument, maxAIAssistContextBytes)
+	}
+	if len(req.Language) > 32 {
+		return nil, fmt.Errorf("%w: language name too long", ErrInvalidArgument)
+	}
+	if len(req.FileName) > 256 {
+		return nil, fmt.Errorf("%w: fileName too long", ErrInvalidArgument)
+	}
+	if len(req.Model) > 64 {
+		return nil, fmt.Errorf("%w: model name too long", ErrInvalidArgument)
+	}
+	if req.Temperature != nil && (*req.Temperature < 0 || *req.Temperature > 2) {
+		return nil, fmt.Errorf("%w: temperature must be in [0, 2]", ErrInvalidArgument)
+	}
+	if req.MaxTokens < 0 || req.MaxTokens > maxAIAssistTokens {
+		return nil, fmt.Errorf("%w: maxTokens must be in [0, %d]", ErrInvalidArgument, maxAIAssistTokens)
+	}
+	history, err := validateAssistHistory(req.History)
+	if err != nil {
+		return nil, err
 	}
 	if l.svcCtx.Gateway == nil {
-		return nil, fmt.Errorf("AI assist unavailable: gateway not initialized")
+		return nil, fmt.Errorf("%w: gateway not initialized", ErrAIUnavailable)
 	}
-
-	// 构建 system prompt（按 action 区分）
-	systemPrompt := l.buildSystemPrompt(req.Action, req.Language)
-	userPrompt := l.buildUserPrompt(req)
-
-	// 调用真实 LLM（复用网关 PlaygroundCall 路由）
-	resp, err := l.svcCtx.Gateway.PlaygroundCall(l.ctx, types.PlaygroundReq{
-		Model: l.assistModel(),
-		Messages: []types.ChatMessage{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: userPrompt},
-		},
-		MaxTokens: intPtr(2048),
-	})
+	modelName, err := l.resolveModel(req.Model)
 	if err != nil {
-		return nil, fmt.Errorf("AI assist call failed: %w", err)
+		metrics.IncAIAssistRejected("invalid_model")
+		return nil, err
+	}
+	metricsModel = modelName
+
+	// 免费 AI 辅助护栏：在任何联网检索/LLM 调用之前占用配额，避免被脚本刷爆共享 GPU。
+	user := aiAssistUser(l.ctx)
+	aiCfg := l.svcCtx.Config.AI
+	if reason := aiAssistGuardDefault.acquire(user, aiCfg.PerUserRPM, aiCfg.PerUserConcurrency, aiCfg.PerUserDailyTokens, time.Now()); reason != "" {
+		metrics.IncAIAssistRejected(reason)
+		return nil, fmt.Errorf("%w: %s", ErrAIQuotaExceeded, aiAssistLimitMessage(reason))
+	}
+	defer aiAssistGuardDefault.release(user)
+	inflightModel = modelName
+	metrics.IncAIAssistInflight(modelName)
+
+	warnings := make([]string, 0)
+	sources := make([]types.AISource, 0)
+	if req.WebSearch || action == "search" {
+		query := strings.TrimSpace(req.Prompt)
+		if query == "" {
+			query = strings.TrimSpace(req.Context)
+		}
+		if len([]rune(query)) > 300 {
+			query = string([]rune(query)[:300])
+		}
+		if !l.svcCtx.Config.AI.WebSearchEnabled {
+			warnings = append(warnings, "联网检索已被服务端配置禁用，已仅使用模型知识回答")
+			metrics.IncAIAssistDegradation("websearch_disabled")
+		} else {
+			timeout := l.svcCtx.Config.AI.WebSearchTimeoutSeconds
+			if timeout <= 0 {
+				timeout = 8
+			}
+			searchStart := time.Now()
+			searchCtx, cancel := context.WithTimeout(l.ctx, time.Duration(timeout)*time.Second)
+			found, searchErr := webSearchFunc(searchCtx, l.svcCtx.Config.AI.WebSearchEndpoint, query, defaultWebSearchResults)
+			cancel()
+			elapsed := time.Since(searchStart).Seconds()
+			if searchErr != nil {
+				metrics.ObserveAIAssistWebSearch("error", elapsed)
+				metrics.IncAIAssistDegradation("websearch_failed")
+				warnings = append(warnings, fmt.Sprintf("联网检索失败，已降级为模型知识回答：%v", searchErr))
+			} else if len(found) == 0 {
+				metrics.ObserveAIAssistWebSearch("empty", elapsed)
+				metrics.IncAIAssistDegradation("websearch_empty")
+				warnings = append(warnings, "联网检索未返回结果，已降级为模型知识回答")
+			} else {
+				metrics.ObserveAIAssistWebSearch("ok", elapsed)
+				sources = found
+			}
+		}
 	}
 
+	messages := l.buildMessages(action, req, history, sources)
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = l.svcCtx.Config.AI.AssistMaxTokens
+		if maxTokens <= 0 {
+			maxTokens = defaultAIAssistTokens
+		}
+	}
+	if maxTokens > maxAIAssistTokens {
+		maxTokens = maxAIAssistTokens
+	}
+	start := time.Now()
+	playgroundReq := types.PlaygroundReq{
+		Model:       modelName,
+		Messages:    messages,
+		Temperature: req.Temperature,
+		MaxTokens:   intPtr(maxTokens),
+	}
+	callCtx := l.ctx
+	cancelCall := func() {}
+	if timeout := l.requestTimeout(); timeout > 0 {
+		callCtx, cancelCall = context.WithTimeout(l.ctx, time.Duration(timeout)*time.Second)
+	}
+	callResp, err := l.svcCtx.Gateway.PlaygroundCall(callCtx, playgroundReq)
+	cancelCall()
+	if err != nil {
+		return nil, fmt.Errorf("%w: AI assist call failed: %v", ErrAIUnavailable, err)
+	}
+	if callResp == nil {
+		return nil, fmt.Errorf("%w: AI assist call failed: empty gateway response", ErrAIUnavailable)
+	}
+	aiAssistGuardDefault.addTokens(user, callResp.PromptTokens+callResp.CompletionTokens, time.Now())
+	latency := callResp.LatencyMs
+	if latency <= 0 {
+		latency = float64(time.Since(start).Milliseconds())
+	}
 	explanation := fmt.Sprintf("由 %s 模型生成（provider: %s，延迟 %.0fms，token: %d+%d）",
-		resp.Model, resp.Provider, resp.LatencyMs, resp.PromptTokens, resp.CompletionTokens)
-
+		callResp.Model, callResp.Provider, latency, callResp.PromptTokens, callResp.CompletionTokens)
+	if len(sources) > 0 {
+		explanation += fmt.Sprintf("，已检索 %d 条网络资料", len(sources))
+	}
 	return &types.AIAssistResp{
-		Suggestion:  resp.Content,
-		Explanation: explanation,
+		Action:           action,
+		Suggestion:       callResp.Content,
+		Explanation:      explanation,
+		Model:            callResp.Model,
+		Provider:         callResp.Provider,
+		LatencyMs:        latency,
+		PromptTokens:     callResp.PromptTokens,
+		CompletionTokens: callResp.CompletionTokens,
+		TotalCost:        callResp.TotalCost,
+		Sources:          sources,
+		Warnings:         warnings,
 	}, nil
+}
+
+func validateAssistHistory(history []types.ChatMessage) ([]types.ChatMessage, error) {
+	if len(history) == 0 {
+		return nil, nil
+	}
+	if len(history) > maxAIAssistHistoryMessages {
+		history = history[len(history)-maxAIAssistHistoryMessages:]
+	}
+	total := 0
+	out := make([]types.ChatMessage, 0, len(history))
+	for _, m := range history {
+		role := strings.ToLower(strings.TrimSpace(m.Role))
+		if role != "user" && role != "assistant" {
+			return nil, fmt.Errorf("%w: history role must be user or assistant", ErrInvalidArgument)
+		}
+		content := strings.TrimSpace(m.Content)
+		if content == "" {
+			continue
+		}
+		total += len(content)
+		if total > maxAIAssistHistoryBytes {
+			return nil, fmt.Errorf("%w: history exceeds %d bytes", ErrInvalidArgument, maxAIAssistHistoryBytes)
+		}
+		out = append(out, types.ChatMessage{Role: role, Content: content})
+	}
+	return out, nil
+}
+
+func (l *AIAssistLogic) resolveModel(requested string) (string, error) {
+	defaultModel := l.assistModel()
+	modelName := strings.TrimSpace(requested)
+	allowed := l.allowedModelSet()
+	if modelName == "" {
+		return defaultModel, nil
+	}
+	models := l.svcCtx.Gateway.ModelCatalog()
+	if len(models) == 0 {
+		if allowed != nil {
+			if _, ok := allowed[modelName]; !ok {
+				return "", fmt.Errorf("%w: model %q is not allowed for AI assist (available: %s)", ErrInvalidArgument, modelName, strings.Join(l.allowedModelList(), ", "))
+			}
+		}
+		return modelName, nil
+	}
+	ids := make([]string, 0, len(models))
+	inCatalog := false
+	allowedSet := map[string]struct{}{}
+	for _, m := range models {
+		if m.Alias == modelName {
+			inCatalog = true
+		}
+		if allowed != nil {
+			if _, ok := allowed[m.Alias]; !ok {
+				continue
+			}
+			allowedSet[m.Alias] = struct{}{}
+		}
+		ids = append(ids, m.Alias)
+	}
+	if allowed != nil {
+		if _, ok := allowedSet[modelName]; ok {
+			return modelName, nil
+		}
+		if inCatalog {
+			return "", fmt.Errorf("%w: model %q is not allowed for AI assist (available: %s)", ErrInvalidArgument, modelName, strings.Join(ids, ", "))
+		}
+	} else if inCatalog {
+		return modelName, nil
+	}
+	return "", fmt.Errorf("%w: unknown model %q (available: %s)", ErrInvalidArgument, modelName, strings.Join(ids, ", "))
+}
+
+func (l *AIAssistLogic) buildMessages(action string, req types.AIAssistReq, history []types.ChatMessage, sources []types.AISource) []types.ChatMessage {
+	systemPrompt := l.buildSystemPrompt(action, req.Language)
+	if len(sources) > 0 {
+		systemPrompt += "\n\n以下是实时联网检索到的参考资料，请优先结合资料回答，并用 [编号] 标注引用来源；资料不足时明确说明。\n" +
+			formatWebSourcesForPrompt(sources)
+	}
+	messages := make([]types.ChatMessage, 0, len(history)+2)
+	messages = append(messages, types.ChatMessage{Role: "system", Content: systemPrompt})
+	messages = append(messages, history...)
+	messages = append(messages, types.ChatMessage{Role: "user", Content: l.buildUserPrompt(action, req)})
+	return messages
 }
 
 // buildSystemPrompt 按 action 构建 system prompt
 func (l *AIAssistLogic) buildSystemPrompt(action, language string) string {
-	base := "You are an expert programming assistant. Analyze the user's code and provide precise, production-ready suggestions. Respond in the user's language."
+	base := "You are an expert AI programming assistant embedded in an online IDE. Be precise and production-ready. Respond in the user's language unless the task explicitly asks for code only."
 	switch action {
 	case "complete":
-		return base + " Your task: complete the code by suggesting what comes next (imports, function signatures, missing logic). Output ONLY the suggested code, no explanation."
+		return base + " Your task: complete the code by suggesting what comes next (imports, function signatures, missing logic). Output ONLY the suggested code, no markdown fences, no explanation."
 	case "fix":
-		return base + " Your task: identify errors in the code and provide the corrected version. Output ONLY the fixed code, no explanation."
+		return base + " Your task: identify errors in the code and provide the corrected version. Output ONLY the corrected code, no markdown fences, no explanation."
 	case "generate":
-		return base + " Your task: generate code based on the user's prompt. Output ONLY the generated code, no explanation."
+		return base + " Your task: generate code based on the user's requirement. Output ONLY the generated code, no markdown fences, no explanation."
 	case "explain":
-		return base + " Your task: explain the code's functionality, logic flow, and potential issues in clear, concise language. Output a structured explanation."
+		return base + " Your task: explain the code's functionality, logic flow, and potential issues in clear, concise markdown."
+	case "review":
+		return base + " Your task: perform a strict code review. List concrete defects/risks (correctness, edge cases, performance, security) and actionable fixes. Use concise markdown."
+	case "search":
+		return base + " Your task: answer the user's technical question using the provided web search results when available, with [n] citations; if results are insufficient, say so explicitly and give best-effort guidance."
+	case "chat":
+		return base + " You are an agentic coding assistant. Help the user understand, modify, debug and extend the current file. Prefer concrete code and short explanations in markdown."
 	}
 	return base
 }
 
 // buildUserPrompt 按 action 构建 user prompt
-func (l *AIAssistLogic) buildUserPrompt(req types.AIAssistReq) string {
-	switch req.Action {
+func (l *AIAssistLogic) buildUserPrompt(action string, req types.AIAssistReq) string {
+	lang := req.Language
+	if lang == "" {
+		lang = "text"
+	}
+	header := ""
+	if req.FileName != "" {
+		header += fmt.Sprintf("File: %s\n", req.FileName)
+	}
+	switch action {
 	case "complete":
-		return fmt.Sprintf("Language: %s\nContext: %s\n\nCode:\n```%s\n%s\n```\n\nSuggest the next logical code to complete this snippet.",
-			req.Language, req.Context, req.Language, req.Code)
+		return fmt.Sprintf("%sLanguage: %s\nContext: %s\n\nCode:\n```%s\n%s\n```\n\nSuggest the next logical code to complete this snippet.",
+			header, lang, req.Context, lang, req.Code)
 	case "fix":
-		return fmt.Sprintf("Language: %s\nError context: %s\n\nCode:\n```%s\n%s\n```\n\nFix all errors and provide the corrected code.",
-			req.Language, req.Context, req.Language, req.Code)
+		return fmt.Sprintf("%sLanguage: %s\nError context: %s\n\nCode:\n```%s\n%s\n```\n\nFix all errors and provide the corrected code.",
+			header, lang, req.Context, lang, req.Code)
 	case "generate":
-		return fmt.Sprintf("Language: %s\nPrompt: %s\n\nGenerate production-ready code for this requirement.",
-			req.Language, req.Prompt)
+		b := fmt.Sprintf("%sLanguage: %s\nRequirement: %s\n", header, lang, req.Prompt)
+		if req.Context != "" {
+			b += fmt.Sprintf("Context: %s\n", req.Context)
+		}
+		if strings.TrimSpace(req.Code) != "" {
+			b += fmt.Sprintf("Existing code:\n```%s\n%s\n```\n", lang, req.Code)
+		}
+		return b + "\nGenerate production-ready code for this requirement."
 	case "explain":
-		return fmt.Sprintf("Language: %s\n\nCode:\n```%s\n%s\n```\n\nExplain what this code does, its logic flow, and any potential issues.",
-			req.Language, req.Language, req.Code)
+		return fmt.Sprintf("%sLanguage: %s\n\nCode:\n```%s\n%s\n```\n\nExplain what this code does, its logic flow, and any potential issues.",
+			header, lang, lang, req.Code)
+	case "review":
+		return fmt.Sprintf("%sLanguage: %s\nFocus: %s\n\nCode:\n```%s\n%s\n```\n\nReview this code and list concrete issues with fixes.",
+			header, lang, req.Context, lang, req.Code)
+	case "search":
+		return fmt.Sprintf("%sQuestion: %s\nContext: %s\n%s", header, req.Prompt, req.Context, req.Code)
+	case "chat":
+		b := fmt.Sprintf("%sUser request: %s\n", header, req.Prompt)
+		if req.Context != "" {
+			b += fmt.Sprintf("Context: %s\n", req.Context)
+		}
+		if req.Code != "" {
+			b += fmt.Sprintf("Current code (%s):\n```%s\n%s\n```\n", lang, lang, req.Code)
+		}
+		return b
 	}
 	return req.Code
 }
 
-// assistModel 返回 AI 辅助使用的模型名（配置优先，默认 qwen2.5-coder）
+// assistModel 返回 AI 辅助使用的默认模型名（配置优先，默认 qwen-7b 免费本地模型）
 func (l *AIAssistLogic) assistModel() string {
 	if l.svcCtx.Config.AI.AssistModel != "" {
 		return l.svcCtx.Config.AI.AssistModel
 	}
-	return "qwen2.5-coder"
+	return defaultAIAssistModel
+}
+
+// allowedModelSet 返回免费 AI 辅助模型白名单（nil 表示不限制）。
+func (l *AIAssistLogic) allowedModelSet() map[string]struct{} {
+	allowed := l.svcCtx.Config.AI.AllowedModels
+	if len(allowed) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(allowed))
+	for _, m := range allowed {
+		if m = strings.TrimSpace(m); m != "" {
+			set[m] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return set
+}
+
+func (l *AIAssistLogic) allowedModelList() []string {
+	out := make([]string, 0, len(l.svcCtx.Config.AI.AllowedModels))
+	for _, m := range l.svcCtx.Config.AI.AllowedModels {
+		if m = strings.TrimSpace(m); m != "" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (l *AIAssistLogic) requestTimeout() int {
+	if l.svcCtx.Config.AI.RequestTimeoutSeconds > 0 {
+		return l.svcCtx.Config.AI.RequestTimeoutSeconds
+	}
+	return defaultAIAssistTimeoutSec
+}
+
+// aiAssistUser 从已鉴权 JWT claims 取用户名作为配额键；dev/测试无 claims 时归入 anonymous。
+func aiAssistUser(ctx context.Context) string {
+	if claims := auth.FromContext(ctx); claims != nil {
+		if sub := strings.TrimSpace(claims.Subject); sub != "" {
+			return sub
+		}
+	}
+	return "anonymous"
 }
 
 // intPtr 辅助：指针构造
 func intPtr(v int) *int { return &v }
-
-// truncate 截断字符串（调试用）
-func truncate(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen] + "..."
-}
-
-// init 确保 strings 包被引用（buildSystemPrompt 使用 strings.Contains 场景预留）
-func init() {
-	_ = strings.Contains
-	_ = config.Config{}
-}

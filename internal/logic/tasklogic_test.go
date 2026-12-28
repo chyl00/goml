@@ -2,8 +2,12 @@ package logic
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"base/internal/model"
+	"base/internal/store"
+	"base/internal/svc"
 	"base/internal/types"
 )
 
@@ -37,6 +41,30 @@ func TestSubmitValidation(t *testing.T) {
 		_, status, err := l.Submit(req)
 		if status != 422 || err == nil {
 			t.Fatalf("空 id/image 应 422，got status=%d err=%v", status, err)
+		}
+	}
+}
+
+type fakeDepStore struct {
+	store.Store
+	existing map[string]bool
+}
+
+func (f *fakeDepStore) Get(_ context.Context, id string) (*model.Task, error) {
+	if f.existing[id] {
+		return &model.Task{ID: id}, nil
+	}
+	return nil, store.ErrNotFound
+}
+
+// 依赖缺失/自依赖必须 422，避免创建后永久 Blocked（P2-02）
+func TestSubmitRejectsMissingOrSelfDependency(t *testing.T) {
+	fs := &fakeDepStore{existing: map[string]bool{}}
+	l := &TaskLogic{ctx: context.Background(), svcCtx: &svc.ServiceContext{Store: fs}}
+	for _, deps := range [][]string{{"missing-upstream"}, {"task-bad-dep"}} {
+		_, status, err := l.Submit(&types.SubmitReq{ID: "task-bad-dep", Image: "busybox", DependsOn: deps})
+		if status != 422 || !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("deps=%v: want 422 ErrInvalidArgument, got status=%d err=%v", deps, status, err)
 		}
 	}
 }

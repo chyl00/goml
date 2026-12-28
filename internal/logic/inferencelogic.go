@@ -8,11 +8,12 @@ import (
 	"strconv"
 	"strings"
 
-	"base/internal/k8s"
+	"base/internal/mapping"
 	"base/internal/model"
 	"base/internal/store"
 	"base/internal/svc"
 	"base/internal/types"
+	"base/internal/util"
 )
 
 // InferenceLogic 封装推理服务 CRUD / 手动扩缩容 / 网关指标与请求日志查询
@@ -25,12 +26,22 @@ func NewInferenceLogic(ctx context.Context, svcCtx *svc.ServiceContext) *Inferen
 	return &InferenceLogic{ctx: ctx, svcCtx: svcCtx}
 }
 
+// defaultInferenceHealthPath 按引擎选择默认探针路径（Triton/MLP 使用 /v2/health/ready）。
+func defaultInferenceHealthPath(engine string) string {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "triton", "mlp", "pytorch_mlp":
+		return "/v2/health/ready"
+	default:
+		return "/health"
+	}
+}
+
 func autoscalingFromReq(req *types.InferenceAutoscalingReq) model.InferenceAutoscaling {
 	if req == nil {
 		return model.InferenceAutoscaling{}
 	}
 	return model.InferenceAutoscaling{
-		Enabled:                req.Enabled,
+		Enabled:                req.Enabled != nil && *req.Enabled,
 		TargetLatencyMs:        req.TargetLatencyMs,
 		TargetConcurrency:      req.TargetConcurrency,
 		TargetGPUCacheUsage:    req.TargetGPUCacheUsage,
@@ -40,8 +51,9 @@ func autoscalingFromReq(req *types.InferenceAutoscalingReq) model.InferenceAutos
 }
 
 func autoscalingToResp(a model.InferenceAutoscaling) *types.InferenceAutoscalingReq {
+	enabled := a.Enabled
 	return &types.InferenceAutoscalingReq{
-		Enabled:                a.Enabled,
+		Enabled:                &enabled,
 		TargetLatencyMs:        a.TargetLatencyMs,
 		TargetConcurrency:      a.TargetConcurrency,
 		TargetGPUCacheUsage:    a.TargetGPUCacheUsage,
@@ -68,23 +80,46 @@ func inferenceToResp(s *model.InferenceService) *types.InferenceServiceResp {
 	}
 }
 
-func (l *InferenceLogic) crdSpec(s *model.InferenceService) *k8s.InferenceServiceSpec {
-	return &k8s.InferenceServiceSpec{
-		ModelName: s.ModelName, ModelVersion: s.ModelVersion, Engine: s.Engine, Backend: s.Backend,
-		Image: s.Image, Command: s.Command, Args: s.Args, Port: s.Port,
-		Replicas: s.Replicas, MinReplicas: s.MinReplicas, MaxReplicas: s.MaxReplicas,
-		GPUPerReplica: s.GPUPerReplica, Resources: s.Resources, Env: s.Env,
-		Endpoint: s.Endpoint, ServiceType: s.ServiceType, NodePort: s.NodePort,
-		HealthPath: s.HealthPath, MaxConcurrency: int32(s.MaxConcurrency),
-		Autoscaling: k8s.InferenceAutoscalingSpec{
-			Enabled:                s.Autoscaling.Enabled,
-			TargetLatencyMs:        int32(s.Autoscaling.TargetLatencyMs),
-			TargetConcurrency:      int32(s.Autoscaling.TargetConcurrency),
-			TargetGPUCacheUsage:    s.Autoscaling.TargetGPUCacheUsage,
-			ScaleUpCooldownSeconds: int32(s.Autoscaling.ScaleUpCooldownSeconds),
-			ScaleDownAfterSeconds:  int32(s.Autoscaling.ScaleDownAfterSeconds),
-		},
+// validateInferenceService 校验推理服务最终配置（Submit 与 Update 共用，P2-07）。
+func (l *InferenceLogic) validateInferenceService(svc *model.InferenceService) error {
+	allowPrivate := false
+	if l.svcCtx != nil {
+		allowPrivate = l.svcCtx.Config.Gateway.AllowPrivateEndpoints
 	}
+	switch svc.Backend {
+	case "external":
+		if strings.TrimSpace(svc.Endpoint) == "" {
+			return fmt.Errorf("%w: endpoint is required for backend=external", ErrInvalidArgument)
+		}
+		if err := util.ValidateEndpointURL(svc.Endpoint, allowPrivate); err != nil {
+			return fmt.Errorf("%w: endpoint: %v", ErrInvalidArgument, err)
+		}
+	case "k8s":
+		if strings.TrimSpace(svc.Image) == "" {
+			return fmt.Errorf("%w: image is required for backend=k8s", ErrInvalidArgument)
+		}
+		if svc.ServiceType != "NodePort" && svc.ServiceType != "ClusterIP" {
+			return fmt.Errorf("%w: serviceType must be NodePort or ClusterIP", ErrInvalidArgument)
+		}
+		if svc.Replicas <= 0 || svc.Replicas > 100 || svc.MinReplicas <= 0 || svc.MaxReplicas < svc.MinReplicas || svc.MaxReplicas > 100 {
+			return fmt.Errorf("%w: replicas must be in [1, 100] and minReplicas <= replicas <= maxReplicas", ErrInvalidArgument)
+		}
+		if svc.NodePort != 0 && (svc.NodePort < 30000 || svc.NodePort > 32767) {
+			return fmt.Errorf("%w: nodePort must be in [30000, 32767]", ErrInvalidArgument)
+		}
+	default:
+		return fmt.Errorf("%w: backend must be k8s or external", ErrInvalidArgument)
+	}
+	if svc.Port <= 0 || svc.Port > 65535 {
+		return fmt.Errorf("%w: port must be in [1, 65535]", ErrInvalidArgument)
+	}
+	if svc.MaxConcurrency < 0 || svc.MaxConcurrency > 10000 {
+		return fmt.Errorf("%w: maxConcurrency must be in [0, 10000]", ErrInvalidArgument)
+	}
+	if svc.HealthPath != "" && (!strings.HasPrefix(svc.HealthPath, "/") || strings.HasPrefix(svc.HealthPath, "//")) {
+		return fmt.Errorf("%w: healthPath must start with a single '/'", ErrInvalidArgument)
+	}
+	return nil
 }
 
 // Submit 幂等提交推理服务（PG Pending → dispatch loop 下发 InferenceService CRD）
@@ -92,8 +127,12 @@ func (l *InferenceLogic) Submit(req *types.SubmitInferenceServiceReq) (*types.In
 	if req.ID == "" || req.ModelName == "" {
 		return nil, 422, fmt.Errorf("%w: id and modelName are required", ErrInvalidArgument)
 	}
+	req.Submitter = actorSubmitter(l.ctx, req.Submitter)
 	existing, err := l.svcCtx.Store.GetInferenceService(l.ctx, req.ID)
 	if err == nil && existing != nil {
+		if !actorCanAccessOwner(l.ctx, existing.Submitter) {
+			return nil, 403, fmt.Errorf("%w: inference service %s belongs to another submitter", ErrForbidden, req.ID)
+		}
 		return inferenceToResp(existing), 200, nil
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -129,7 +168,7 @@ func (l *InferenceLogic) Submit(req *types.SubmitInferenceServiceReq) (*types.In
 		svc.Port = 8000
 	}
 	if svc.HealthPath == "" {
-		svc.HealthPath = "/health"
+		svc.HealthPath = defaultInferenceHealthPath(svc.Engine)
 	}
 	if svc.MaxConcurrency <= 0 {
 		svc.MaxConcurrency = l.svcCtx.Config.Gateway.DefaultMaxConcurrency
@@ -138,22 +177,11 @@ func (l *InferenceLogic) Submit(req *types.SubmitInferenceServiceReq) (*types.In
 		}
 	}
 	if svc.Backend == "k8s" {
-		if svc.Image == "" {
-			return nil, 422, fmt.Errorf("%w: image is required for backend=k8s", ErrInvalidArgument)
-		}
 		if svc.ServiceType == "" {
 			svc.ServiceType = "NodePort"
 		}
-		if svc.ServiceType != "NodePort" && svc.ServiceType != "ClusterIP" {
-			return nil, 422, fmt.Errorf("%w: serviceType must be NodePort or ClusterIP", ErrInvalidArgument)
-		}
 	} else if svc.Backend == "external" {
-		if strings.TrimSpace(svc.Endpoint) == "" {
-			return nil, 422, fmt.Errorf("%w: endpoint is required for backend=external", ErrInvalidArgument)
-		}
 		svc.ServiceType = ""
-	} else {
-		return nil, 422, fmt.Errorf("%w: backend must be k8s or external", ErrInvalidArgument)
 	}
 	if svc.Replicas <= 0 {
 		svc.Replicas = 1
@@ -176,8 +204,8 @@ func (l *InferenceLogic) Submit(req *types.SubmitInferenceServiceReq) (*types.In
 	if svc.Replicas > 100 {
 		return nil, 422, fmt.Errorf("%w: replicas must be <= 100", ErrInvalidArgument)
 	}
-	if svc.NodePort != 0 && (svc.NodePort < 30000 || svc.NodePort > 32767) {
-		return nil, 422, fmt.Errorf("%w: nodePort must be in [30000, 32767]", ErrInvalidArgument)
+	if err := l.validateInferenceService(svc); err != nil {
+		return nil, 422, err
 	}
 	if err := l.svcCtx.Store.CreateInferenceService(l.ctx, svc); err != nil {
 		return nil, 500, err
@@ -192,6 +220,9 @@ func (l *InferenceLogic) Submit(req *types.SubmitInferenceServiceReq) (*types.In
 func (l *InferenceLogic) Get(id string) (*types.InferenceServiceResp, error) {
 	svc, err := l.svcCtx.Store.GetInferenceService(l.ctx, id)
 	if err != nil {
+		return nil, err
+	}
+	if err := requireOwnerAccess(l.ctx, svc.Submitter, "inference service "+id); err != nil {
 		return nil, err
 	}
 	return inferenceToResp(svc), nil
@@ -212,6 +243,9 @@ func (l *InferenceLogic) List(phase, limitStr, offsetStr string) ([]*types.Infer
 	}
 	out := make([]*types.InferenceServiceResp, 0, len(items))
 	for _, s := range items {
+		if !actorCanAccessOwner(l.ctx, s.Submitter) {
+			continue
+		}
 		out = append(out, inferenceToResp(s))
 	}
 	return out, nil
@@ -223,8 +257,12 @@ func (l *InferenceLogic) Update(id string, req *types.UpdateInferenceServiceReq)
 	if err != nil {
 		return nil, err
 	}
+	if err := requireOwnerAccess(l.ctx, svc.Submitter, "inference service "+id); err != nil {
+		return nil, err
+	}
 	// 记录上一可用版本快照：版本/镜像/模型资产引用变化时用于一键回滚
 	prevVersion, prevRef, prevRun, prevImage := svc.ModelVersion, svc.ModelVersionRef, svc.SourceRunID, svc.Image
+	prevModelName := svc.ModelName
 	if req.Name != "" {
 		svc.Name = req.Name
 	}
@@ -296,8 +334,8 @@ func (l *InferenceLogic) Update(id string, req *types.UpdateInferenceServiceReq)
 		// wholesale 替换会零掉未在请求中出现的阈值（如只发 enabled:true 时
 		// TargetLatencyMs/TargetConcurrency 等被清零），导致静默配置丢失。
 		a := svc.Autoscaling
-		if req.Autoscaling.Enabled {
-			a.Enabled = true
+		if req.Autoscaling.Enabled != nil {
+			a.Enabled = *req.Autoscaling.Enabled
 		}
 		if req.Autoscaling.TargetLatencyMs > 0 {
 			a.TargetLatencyMs = req.Autoscaling.TargetLatencyMs
@@ -330,43 +368,46 @@ func (l *InferenceLogic) Update(id string, req *types.UpdateInferenceServiceReq)
 		svc.PreviousImage = prevImage
 	}
 	if svc.Backend == "external" {
-		if svc.Endpoint == "" {
-			return nil, fmt.Errorf("%w: endpoint is required for backend=external", ErrInvalidArgument)
-		}
 		svc.Replicas, svc.MinReplicas, svc.MaxReplicas = 1, 1, 1
-	} else {
-		if svc.Image == "" {
-			return nil, fmt.Errorf("%w: image is required for backend=k8s", ErrInvalidArgument)
-		}
+	} else if svc.Backend == "k8s" {
 		if svc.ServiceType == "" {
 			svc.ServiceType = "NodePort"
 		}
 		if svc.MinReplicas <= 0 {
 			svc.MinReplicas = 1
 		}
-		if svc.MaxReplicas < svc.MinReplicas {
+		if svc.MaxReplicas <= 0 {
 			svc.MaxReplicas = svc.MinReplicas
+		}
+		if svc.MaxReplicas < svc.MinReplicas {
+			return nil, fmt.Errorf("%w: maxReplicas must be >= minReplicas", ErrInvalidArgument)
 		}
 		if svc.Replicas <= 0 {
 			svc.Replicas = svc.MinReplicas
 		}
-		if svc.Replicas < svc.MinReplicas {
-			svc.Replicas = svc.MinReplicas
-		}
-		if svc.Replicas > svc.MaxReplicas {
-			svc.Replicas = svc.MaxReplicas
+		if svc.Replicas < svc.MinReplicas || svc.Replicas > svc.MaxReplicas {
+			return nil, fmt.Errorf("%w: replicas must be between minReplicas and maxReplicas", ErrInvalidArgument)
 		}
 	}
-	if l.svcCtx.K8s != nil && svc.CRDName != "" {
-		if err := l.svcCtx.K8s.UpdateInferenceServiceCRDSpec(l.ctx, l.svcCtx.Config.K8s.Namespace, svc.CRDName, l.crdSpec(svc)); err != nil {
-			return nil, fmt.Errorf("update inference crd: %w", err)
-		}
+	if err := l.validateInferenceService(svc); err != nil {
+		return nil, err
 	}
+	// 先写 DB（source of truth），再同步 CRD；CRD 失败时返回错误，
+	// 由 worker 的 inference dispatch 对账循环按 PG 期望 spec 自动收敛到 CRD
+	// （EnsureInferenceServiceCRD），避免 CRD 已改而 DB 未改的裂脑。
 	if err := l.svcCtx.Store.UpdateInferenceServiceSpec(l.ctx, svc); err != nil {
 		return nil, err
 	}
+	if l.svcCtx.K8s != nil && svc.CRDName != "" {
+		if err := l.svcCtx.K8s.UpdateInferenceServiceCRDSpec(l.ctx, l.svcCtx.Config.K8s.Namespace, svc.CRDName, mapping.InferenceCRDSpec(svc)); err != nil {
+			return nil, fmt.Errorf("update inference crd: %w", err)
+		}
+	}
 	if l.svcCtx.Gateway != nil {
 		l.svcCtx.Gateway.InvalidateServiceCache(svc.ModelName)
+		if prevModelName != "" && prevModelName != svc.ModelName {
+			l.svcCtx.Gateway.InvalidateServiceCache(prevModelName)
+		}
 	}
 	updated, err := l.svcCtx.Store.GetInferenceService(l.ctx, id)
 	if err != nil {
@@ -384,20 +425,29 @@ func (l *InferenceLogic) Scale(id string, replicas int32) (*types.InferenceServi
 	if err != nil {
 		return nil, err
 	}
+	if err := requireOwnerAccess(l.ctx, svc.Submitter, "inference service "+id); err != nil {
+		return nil, err
+	}
 	if svc.Backend == "external" {
 		return nil, fmt.Errorf("%w: external backend does not support manual scaling", ErrInvalidArgument)
+	}
+	if svc.MaxReplicas > 0 && replicas > svc.MaxReplicas {
+		return nil, fmt.Errorf("%w: replicas %d exceeds maxReplicas %d", ErrInvalidArgument, replicas, svc.MaxReplicas)
+	}
+	if svc.MinReplicas > 0 && replicas < svc.MinReplicas {
+		return nil, fmt.Errorf("%w: replicas %d below minReplicas %d", ErrInvalidArgument, replicas, svc.MinReplicas)
 	}
 	svc.Replicas = replicas
 	// 不自动调整 min/max bounds：手动 scale 仅改当前副本数，bounds 应通过
 	// PUT /inference-services/:id 显式修改。自动改 bounds 会导致扩缩容后
 	// minReplicas 永久下移/maxReplicas 永久上移，无法恢复原值。
-	if l.svcCtx.K8s != nil && svc.CRDName != "" {
-		if err := l.svcCtx.K8s.UpdateInferenceServiceCRDSpec(l.ctx, l.svcCtx.Config.K8s.Namespace, svc.CRDName, l.crdSpec(svc)); err != nil {
-			return nil, fmt.Errorf("scale inference crd: %w", err)
-		}
-	}
 	if err := l.svcCtx.Store.UpdateInferenceServiceSpec(l.ctx, svc); err != nil {
 		return nil, err
+	}
+	if l.svcCtx.K8s != nil && svc.CRDName != "" {
+		if err := l.svcCtx.K8s.UpdateInferenceServiceCRDSpec(l.ctx, l.svcCtx.Config.K8s.Namespace, svc.CRDName, mapping.InferenceCRDSpec(svc)); err != nil {
+			return nil, fmt.Errorf("scale inference crd: %w", err)
+		}
 	}
 	if l.svcCtx.Gateway != nil {
 		l.svcCtx.Gateway.InvalidateServiceCache(svc.ModelName)
@@ -413,6 +463,9 @@ func (l *InferenceLogic) Scale(id string, replicas int32) (*types.InferenceServi
 func (l *InferenceLogic) Delete(id string) error {
 	svc, err := l.svcCtx.Store.GetInferenceService(l.ctx, id)
 	if err != nil {
+		return err
+	}
+	if err := requireOwnerAccess(l.ctx, svc.Submitter, "inference service "+id); err != nil {
 		return err
 	}
 	if l.svcCtx.K8s != nil && svc.CRDName != "" {
@@ -439,15 +492,30 @@ func (l *InferenceLogic) Stats() map[string]any {
 	return out
 }
 
-// Requests 查询推理请求日志
+// Requests 查询推理请求日志（非 admin 仅能查看自己拥有项目的请求，防跨项目日志泄露）。
 func (l *InferenceLogic) Requests(modelName, limitStr string) ([]*types.InferenceRequestLogResp, error) {
 	limit, _ := strconv.Atoi(limitStr)
 	logs, err := l.svcCtx.Store.ListInferenceRequestLogs(l.ctx, modelName, limit)
 	if err != nil {
 		return nil, err
 	}
+	admin := isAdminRequest(l.ctx)
+	var allowedProjects map[string]bool
+	if !admin {
+		names, err := accessibleProjectNames(l.ctx, l.svcCtx.Store)
+		if err != nil {
+			return nil, err
+		}
+		allowedProjects = make(map[string]bool, len(names))
+		for _, name := range names {
+			allowedProjects[name] = true
+		}
+	}
 	out := make([]*types.InferenceRequestLogResp, 0, len(logs))
 	for _, item := range logs {
+		if !admin && !allowedProjects[item.Project] {
+			continue
+		}
 		out = append(out, &types.InferenceRequestLogResp{
 			ID: item.ID, RequestID: item.RequestID, Model: item.Model, ServiceID: item.ServiceID,
 			Provider: item.Provider, ModelVersion: item.ModelVersion, APIKeyID: item.APIKeyID,

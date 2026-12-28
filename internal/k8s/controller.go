@@ -54,6 +54,16 @@ func reconcile(ctx context.Context, c *Client, namespace string) {
 		return
 	}
 
+	// 一次性列出 Job，避免每个 Task CRD 各调一次 ListJobs（N+1 API 调用）
+	jobsByName := map[string]JobStatus{}
+	if jobs, err := c.ListJobs(ctx, namespace); err != nil {
+		log.Printf("controller: list jobs (fallback per-task): %v", err)
+	} else {
+		for _, j := range jobs {
+			jobsByName[j.JobName] = j
+		}
+	}
+
 	// ② 逐个调和（ensureJob + syncStatus）
 	for i := range crds {
 		task := &crds[i]
@@ -62,8 +72,8 @@ func reconcile(ctx context.Context, c *Client, namespace string) {
 			log.Printf("controller: ensure job %s: %v", task.Name, err)
 			continue // 单条失败不阻塞其他 CRD
 		}
-		// syncStatus：读 Job 状态 → 回写 CRD status
-		if err := syncStatus(ctx, c, namespace, task); err != nil {
+		// syncStatus：读 Job 状态 → 回写 CRD status（使用批量快照查表）
+		if err := syncStatus(ctx, c, namespace, task, jobsByName); err != nil {
 			log.Printf("controller: sync status %s: %v", task.Name, err)
 			continue
 		}
@@ -109,27 +119,15 @@ func ensureJob(ctx context.Context, c *Client, namespace string, task *Task) err
 //	Job.Failed > 0     → CRD phase = "Failed"
 //	Job.Active > 0     → CRD phase = "Running"
 //	否则                → CRD phase = "Pending"
-func syncStatus(ctx context.Context, c *Client, namespace string, task *Task) error {
+func syncStatus(ctx context.Context, c *Client, namespace string, task *Task, jobsByName map[string]JobStatus) error {
 	jobName := task.Status.JobName
 	if jobName == "" {
 		return nil // Job 还没创建（ensureJob 刚跑，下次再同步）
 	}
 
-	// 读取 Job 状态（ListJobs 按 label 过滤平台下发的 Job）
-	jobs, err := c.ListJobs(ctx, namespace)
-	if err != nil {
-		return err
-	}
-
-	// 找到对应 Job（按 jobName 匹配）
-	var found *JobStatus
-	for i := range jobs {
-		if jobs[i].JobName == jobName {
-			found = &jobs[i]
-			break
-		}
-	}
-	if found == nil {
+	// 从本轮批量快照查找对应 Job（避免每任务一次 ListJobs）
+	found, ok := jobsByName[jobName]
+	if !ok {
 		return nil // Job 还没被 K8s 调度器创建（刚 Create，Pod 还没起来）
 	}
 

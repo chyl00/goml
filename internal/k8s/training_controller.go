@@ -2,11 +2,15 @@ package k8s // k8s 层：Training Controller —— TrainingJob CRD → ConfigMa
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
+
+	"gopkg.in/yaml.v2"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -106,11 +110,90 @@ func reconcileTrainingOne(ctx context.Context, c *Client, namespace string, tj *
 	return c.UpdateTrainingJobCRDStatus(ctx, namespace, tj.Name, &status)
 }
 
-// ensureTrainingConfigMap 创建训练配置 ConfigMap（训练脚本挂载到 /config/training.yaml）
-func (c *Client) ensureTrainingConfigMap(ctx context.Context, namespace, id, config string) error {
-	name := trainingConfigMapName(id)
+// trainingHyperparametersJSON 将训练 YAML 转为 SageMaker 超参文件 JSON（SM_HYPERPARAMETERS）。
+// 转换失败会返回错误而不是静默写入空对象，避免训练 Pod 在错误超参下运行。
+func trainingHyperparametersJSON(config string) (string, error) {
+	if strings.TrimSpace(config) == "" {
+		return "{}", nil
+	}
+	var raw any
+	if err := yaml.Unmarshal([]byte(config), &raw); err != nil {
+		return "", err
+	}
+	normalized, err := normalizeYAMLValue(raw)
+	if err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(normalized)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func normalizeYAMLValue(v any) (any, error) {
+	switch val := v.(type) {
+	case map[any]any:
+		out := make(map[string]any, len(val))
+		for k, item := range val {
+			key, ok := k.(string)
+			if !ok {
+				return nil, fmt.Errorf("training config contains non-string mapping key: %v", k)
+			}
+			norm, err := normalizeYAMLValue(item)
+			if err != nil {
+				return nil, err
+			}
+			out[key] = norm
+		}
+		return out, nil
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, item := range val {
+			norm, err := normalizeYAMLValue(item)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = norm
+		}
+		return out, nil
+	case []any:
+		out := make([]any, len(val))
+		for i, item := range val {
+			norm, err := normalizeYAMLValue(item)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = norm
+		}
+		return out, nil
+	default:
+		return val, nil
+	}
+}
+
+// trainingConfigMapData 构造 ConfigMap data：key 必须是合法文件名（training.yaml / hyperparameters.json），
+// 容器内挂载路径由 TrainingConfigPath/TrainingHyperparametersPath 单独定义，二者不能混用。
+func trainingConfigMapData(config string) (map[string]string, error) {
 	if config == "" {
 		config = "{}"
+	}
+	hyperparameters, err := trainingHyperparametersJSON(config)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{
+		TrainingConfigFileName:          config,
+		TrainingHyperparametersFileName: hyperparameters,
+	}, nil
+}
+
+// ensureTrainingConfigMap 创建训练配置 ConfigMap（挂载到 /config/training.yaml 与 /config/hyperparameters.json）
+func (c *Client) ensureTrainingConfigMap(ctx context.Context, namespace, id, config string) error {
+	name := trainingConfigMapName(id)
+	data, err := trainingConfigMapData(config)
+	if err != nil {
+		return fmt.Errorf("parse training config %s: %w", id, err)
 	}
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
@@ -121,12 +204,14 @@ func (c *Client) ensureTrainingConfigMap(ctx context.Context, namespace, id, con
 				labelTrainingID: id,
 			},
 		},
-		Data: map[string]string{"training.yaml": config},
+		Data: data,
 	}
 	existing, err := c.clientset.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err == nil {
 		// 已存在：数据漂移时收敛更新（训练配置修改后 reconcile 必须生效，否则跑旧配置）
-		if existing.Data["training.yaml"] == config {
+		if existing.Data != nil &&
+			existing.Data[TrainingConfigFileName] == data[TrainingConfigFileName] &&
+			existing.Data[TrainingHyperparametersFileName] == data[TrainingHyperparametersFileName] {
 			return nil
 		}
 		existing.Data = cm.Data
@@ -235,7 +320,7 @@ func (c *Client) trainingPodTemplate(namespace, id string, tj *TrainingJob, rank
 		env = append(env, corev1.EnvVar{Name: k, Value: tj.Spec.Env[k]})
 	}
 	env = append(env,
-		corev1.EnvVar{Name: "TRAIN_CONFIG", Value: "/config/training.yaml"},
+		corev1.EnvVar{Name: "TRAIN_CONFIG", Value: TrainingConfigPath},
 		corev1.EnvVar{Name: "WORLD_SIZE", Value: strconv.Itoa(workers)},
 		corev1.EnvVar{Name: "RANK", Value: strconv.Itoa(rank)},
 		corev1.EnvVar{Name: "LOCAL_RANK", Value: "0"},
@@ -251,7 +336,7 @@ func (c *Client) trainingPodTemplate(namespace, id string, tj *TrainingJob, rank
 		Env:             env,
 		VolumeMounts: []corev1.VolumeMount{{
 			Name:      "config",
-			MountPath: "/config",
+			MountPath: TrainingConfigMountPath,
 			ReadOnly:  true,
 		}},
 	}
@@ -259,7 +344,7 @@ func (c *Client) trainingPodTemplate(namespace, id string, tj *TrainingJob, rank
 		container.Command = tj.Spec.Command
 	} else {
 		// 使用镜像 ENTRYPOINT（python /app/train.py）追加 --config
-		container.Args = []string{"--config", "/config/training.yaml"}
+		container.Args = []string{"--config", TrainingConfigPath}
 	}
 
 	// 资源限制：spec.Resources + GPU 数量

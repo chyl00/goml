@@ -8,6 +8,7 @@ import (
 	"log"      // 服务端日志（出错时记上下文）
 	"net/http" // HTTP 常量与 ResponseWriter
 	"strconv"  // strconv.Atoi：query 参数 limit 转 int
+	"strings"  // SSE 按行拆帧
 
 	"github.com/zeromicro/go-zero/rest/httpx" // go-zero HTTP 工具（httpx.Parse）
 
@@ -185,7 +186,7 @@ func CronGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 				errcode.WriteError(w, errcode.ErrNotFound, "cron job not found")
 				return
 			}
-			errcode.WriteError(w, errcode.ErrInternal, "internal error")
+			WriteLogicError(w, err, "get cron failed", "task logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -202,7 +203,11 @@ func CronDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		if err := l.DeleteCron(req.ID); err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, "delete failed")
+			if errors.Is(err, store.ErrNotFound) {
+				errcode.WriteError(w, errcode.ErrNotFound, "cron job not found")
+				return
+			}
+			WriteLogicError(w, err, "delete cron failed", "task logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, map[string]bool{"deleted": true})
@@ -257,7 +262,7 @@ func TemplateGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 				errcode.WriteError(w, errcode.ErrNotFound, "template not found")
 				return
 			}
-			errcode.WriteError(w, errcode.ErrInternal, "internal error")
+			WriteLogicError(w, err, "get template failed", "task logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -274,7 +279,11 @@ func TemplateDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		if err := l.DeleteTemplate(req.ID); err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, "delete failed")
+			if errors.Is(err, store.ErrNotFound) {
+				errcode.WriteError(w, errcode.ErrNotFound, "template not found")
+				return
+			}
+			WriteLogicError(w, err, "delete template failed", "task logic")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, map[string]bool{"deleted": true})
@@ -291,61 +300,87 @@ func TaskLogsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
 			return
 		}
-		// 查任务详情获取 JobName
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
-		task, err := l.GetTask(req.ID)
+		// 预检任务存在/已下发/K8s 可用，返回 K8s Job 名（不直接访问 Store/K8s）
+		jobName, err := l.ResolveLogJob(req.ID)
 		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
+			switch {
+			case errors.Is(err, store.ErrNotFound):
 				errcode.WriteError(w, errcode.ErrNotFound, "task not found")
-				return
+			case errors.Is(err, logic.ErrTaskNotDispatched):
+				errcode.WriteError(w, errcode.ErrInvalidRequest, "task has no k8s job (not dispatched)")
+			case errors.Is(err, logic.ErrK8sUnavailable):
+				errcode.WriteError(w, errcode.ErrServiceUnavailable, "k8s not connected")
+			case errors.Is(err, logic.ErrForbidden):
+				errcode.WriteError(w, errcode.ErrForbidden, err.Error())
+			default:
+				errcode.WriteError(w, errcode.ErrInternal, "internal error")
 			}
-			errcode.WriteError(w, errcode.ErrInternal, "internal error")
-			return
-		}
-		// 未下发任务（JobName 为空）无 K8s 资源可查，直接返回错误而非
-		// StreamLogs("") 必然失败再走 SSE 错误帧
-		if task.JobName == "" {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "task has no k8s job (not dispatched)")
-			return
-		}
-		// 流式转发 K8s Pod 日志（需要 K8s client）
-		if svcCtx.K8s == nil {
-			errcode.WriteError(w, errcode.ErrServiceUnavailable, "k8s not connected")
 			return
 		}
 		// 设置 SSE 头
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
-		// 日志按标准 SSE 帧封装（data: <chunk>\n\n），前端按事件帧解析
+		// 日志按标准 SSE 帧封装（data: <单行 JSON>\n\n），前端按事件帧解析
 		fw := &sseFrameWriter{ResponseWriter: w}
 		// 调 K8s API 流式获取日志
-		if err := svcCtx.K8s.StreamLogs(r.Context(), task.JobName, fw); err != nil {
+		if err := l.StreamLogs(jobName, fw); err != nil {
 			log.Printf("stream logs %s: %v", req.ID, err)
 			// 头已发出，不能再写 JSON envelope —— 以 SSE 错误事件通知客户端
-			_, _ = fw.Write([]byte("data: {\"error\":\"logs unavailable\"}\n\n"))
-			if f, ok := fw.ResponseWriter.(http.Flusher); ok {
-				f.Flush()
-			}
+			// 注意：fw.Write 会自动加 "data: " 前缀，这里只传 JSON 本体，避免双重前缀
+			_, _ = fw.Write([]byte(`{"error":"logs unavailable"}`))
+			fw.Flush()
 			return
 		}
 	}
 }
 
-// sseFrameWriter 将原始字节流封装为标准 SSE 事件帧（data: <chunk>\n\n）
+// sseFrameWriter 将原始字节流封装为标准 SSE 事件帧（data: <line>\n\n），并透传 Flush。
+// 修复审计 P1-1：
+//   - 实现 http.Flusher（底层被 metrics.statusRecorder 包裹时仍可实时刷出）；
+//   - 实现 Unwrap 支持 http.ResponseController；
+//   - 按行拆帧，避免 k8s StreamLogs 的 4KB 块内含裸换行破坏 SSE 协议；
+//   - Write 返回原始 p 的长度（io.Writer 契约），即使为了拆帧多写了字节。
 type sseFrameWriter struct {
 	http.ResponseWriter
 }
 
+func (s *sseFrameWriter) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Unwrap 供 http.ResponseController 访问底层 ResponseWriter。
+func (s *sseFrameWriter) Unwrap() http.ResponseWriter {
+	return s.ResponseWriter
+}
+
 func (s *sseFrameWriter) Write(p []byte) (int, error) {
-	if _, err := s.ResponseWriter.Write([]byte("data: ")); err != nil {
-		return 0, err
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		defer f.Flush()
 	}
-	n, err := s.ResponseWriter.Write(p)
-	if _, err := s.ResponseWriter.Write([]byte("\n\n")); err != nil {
-		return n, err
+	text := strings.TrimRight(string(p), "\r\n")
+	if text == "" {
+		return len(p), nil
 	}
-	return n, err
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			continue
+		}
+		if _, err := s.ResponseWriter.Write([]byte("data: ")); err != nil {
+			return 0, err
+		}
+		if _, err := s.ResponseWriter.Write([]byte(line)); err != nil {
+			return 0, err
+		}
+		if _, err := s.ResponseWriter.Write([]byte("\n\n")); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil
 }
 
 // ---- 审计日志（第三梯队-15，对标 CloudTrail）----

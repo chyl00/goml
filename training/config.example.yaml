@@ -1,4 +1,5 @@
 # Mini ML Platform 训练配置示例（平台提交时作为 config 字段传入，挂载为 ConfigMap）
+# 所有路径/桶/注册名均由配置注入；SageMaker SM_*/Vertex AI AIP_* 环境变量优先级最高。
 seed: 42
 epochs: 3
 batch_size: 64
@@ -6,12 +7,20 @@ lr: 0.001
 hidden: 128
 device: auto # auto / cpu / cuda
 
+paths:
+  # 容器内可写目录；平台可通过 SM_MODEL_DIR/AIP_MODEL_DIR、SM_OUTPUT_DATA_DIR/AIP_OUTPUT_DIR、
+  # SM_CHECKPOINT_DIR/AIP_CHECKPOINT_DIR 覆盖（远端 gs:// 路径记录到血缘，本地写入回退此处）
+  model_dir: /opt/ml/model
+  checkpoint_dir: /opt/ml/checkpoints
+  output_dir: /opt/ml/output/data
+
 dataset:
   name: synthetic-digits
-  source: auto # auto（优先 MinIO）/ minio / synthetic
+  source: auto # auto（优先 MinIO）/ minio / local / synthetic
   bucket: datasets
   key: synthetic-digits.npz
-  local_path: /tmp/synthetic-digits.npz
+  # 由 SM_CHANNEL_TRAIN/AIP_DATASET_TRAIN 注入时自动覆盖；本地开发可改为自己的缓存路径
+  local_path: /opt/ml/input/data/train/synthetic-digits.npz
   samples: 2048
   features: 64
   classes: 10
@@ -26,5 +35,6 @@ mlflow:
   log_checkpoints: true
 
 model:
+  bucket: models
   name: "" # 非空且 register=true 时自动注册到 MLflow Model Registry
   register: false

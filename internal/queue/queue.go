@@ -17,6 +17,20 @@ import (
 // QueueName 是任务队列的 Redis key（所有 compute 任务共用一个队列）
 const QueueName = constants.QueueKeyPrefix + ":pending"
 
+// DedupName 是队列成员去重集合 key：同一 taskID 在队列中未消费前不会被重复 LPUSH，
+// 避免兜底扫描/延迟重入队造成的重复消息与无效 Pop（P2-04）。
+const DedupName = QueueName + ":members"
+
+// pushDedupScript 原子去重入队：不在集合中才 SADD + LPUSH，返回 1 表示真正入队。
+var pushDedupScript = redis.NewScript(`
+if redis.call("SISMEMBER", KEYS[2], ARGV[1]) == 1 then
+  return 0
+end
+redis.call("SADD", KEYS[2], ARGV[1])
+redis.call("LPUSH", KEYS[1], ARGV[1])
+return 1
+`)
+
 // Queue 封装 Redis List 操作（客户端注入，便于测试）
 type Queue struct {
 	cli *redis.Client
@@ -32,8 +46,8 @@ func (q *Queue) Push(ctx context.Context, taskID string) error {
 	if q.cli == nil {
 		return fmt.Errorf("queue unavailable") // nil 客户端：上层走降级
 	}
-	// 消息体 = taskID（消费端按 id 回读 PG 拿全量 spec）
-	return q.cli.LPush(ctx, QueueName, taskID).Err()
+	// 消息体 = taskID（消费端按 id 回读 PG 拿全量 spec）；去重集合保证同一任务只排队一次
+	return pushDedupScript.Run(ctx, q.cli, []string{QueueName, DedupName}, taskID).Err()
 }
 
 // Len 返回队列积压深度（监控层采样 queue_depth 指标）
@@ -61,5 +75,8 @@ func (q *Queue) Pop(ctx context.Context, timeout time.Duration) (string, error) 
 	if len(res) < 2 {
 		return "", nil // 防御：正常不会发生
 	}
-	return res[1], nil // res[0]=key, res[1]=value
+	id := res[1]
+	// 出队后移除去重标记，允许任务失败重试或兜底扫描再次入队
+	_ = q.cli.SRem(ctx, DedupName, id).Err()
+	return id, nil // res[0]=key, res[1]=value
 }

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"mime"
 	"net/http"
 	"strconv"
 
@@ -65,5 +66,29 @@ func ExportListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, items)
+	}
+}
+
+// ExportDownloadHandler GET /api/v1/exports/:id/download —— 下载已完成的导出归档文件
+func ExportDownloadHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := pathvar.Vars(r)["id"]
+		if id == "" {
+			id = r.URL.Query().Get("id")
+		}
+		if id == "" {
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "id is required")
+			return
+		}
+		l := logic.NewExportLogic(r.Context(), svcCtx)
+		path, filename, err := l.DownloadPath(id)
+		if err != nil {
+			WriteLogicError(w, err, "download export archive failed", "export logic")
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		http.ServeFile(w, r, path)
 	}
 }

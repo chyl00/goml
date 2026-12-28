@@ -2,11 +2,9 @@
 package handler
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net/http"
-	"time"
 
 	"github.com/zeromicro/go-zero/rest/httpx"
 	"github.com/zeromicro/go-zero/rest/pathvar"
@@ -86,6 +84,31 @@ func InferenceAPIKeyRevokeHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, map[string]any{"revoked": true})
+	}
+}
+
+// InferenceAPIKeyRotateHandler POST /api/v1/inference/api-keys/:id/rotate
+// 轮转 API Key：生成新明文并返回，旧 Key 按 graceSeconds 立即吊销或进入宽限期。
+func InferenceAPIKeyRotateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.RotateInferenceAPIKeyReq
+		if r.ContentLength != 0 {
+			if err := httpx.Parse(r, &req); err != nil {
+				errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+				return
+			}
+		}
+		l := logic.NewInferenceLogic(r.Context(), svcCtx)
+		resp, err := l.RotateAPIKey(pathvar.Vars(r)["id"], &req, actorFromRequest(r))
+		if err != nil {
+			if errors.Is(err, logic.ErrInvalidArgument) {
+				errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+				return
+			}
+			WriteLogicError(w, err, "rotate inference api key failed", "governance logic")
+			return
+		}
+		errcode.WriteOK(w, http.StatusCreated, resp)
 	}
 }
 
@@ -267,15 +290,9 @@ func HealthzHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 // ReadyzHandler GET /readyz —— 就绪探针：数据库可达才返回 200（免鉴权）
 func ReadyzHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if svcCtx.Store != nil {
-			if pinger, ok := svcCtx.Store.(interface{ Ping(context.Context) error }); ok {
-				ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-				defer cancel()
-				if err := pinger.Ping(ctx); err != nil {
-					errcode.WriteError(w, errcode.ErrInternal, "database not ready")
-					return
-				}
-			}
+		if err := logic.NewHealthLogic(r.Context(), svcCtx).CheckDatabase(); err != nil {
+			errcode.WriteError(w, errcode.ErrInternal, "database not ready")
+			return
 		}
 		errcode.WriteOK(w, http.StatusOK, map[string]any{
 			"status":  "ready",
