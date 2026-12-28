@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"strconv"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"base/internal/errcode"
+
+	"github.com/redis/go-redis/v9"
 )
 
 func writeAuthRateLimit(w http.ResponseWriter) {
@@ -21,21 +24,56 @@ type authBucket struct {
 	reset time.Time
 }
 
-// authRateLimiter 进程内认证限流器（单副本内存态；多副本部署时每副本独立计数，
-// 作为登录锁定与暴力破解防护的第一道闸门，不依赖 Redis 可用性）。
+// authRateLimiter 认证限流器：Redis 可用时走原子固定窗口（多副本一致计数），
+// 不可用时降级进程内存（单副本语义，保登录可用性）。
 type authRateLimiter struct {
 	mu      sync.Mutex
 	buckets map[string]*authBucket
 	lastGC  time.Time
+	cli     *redis.Client // nil = 内存模式
 }
 
+var authLimiter = newAuthRateLimiter()
+
+// SetAuthRedisClient 注入 Redis 客户端（bootstrap 在 redisx.New 成功后调用）
+func SetAuthRedisClient(cli *redis.Client) {
+	authLimiter.mu.Lock()
+	defer authLimiter.mu.Unlock()
+	authLimiter.cli = cli
+}
+
+// authReserveScript 原子预留固定窗口计数位：n < limit 才 INCR 并刷新 TTL。
+var authReserveScript = redis.NewScript(`
+local n = tonumber(redis.call("GET", KEYS[1]) or "0")
+if n >= tonumber(ARGV[1]) then return 0 end
+redis.call("INCR", KEYS[1])
+redis.call("PEXPIRE", KEYS[1], ARGV[2])
+return 1
+`)
+
 func newAuthRateLimiter() *authRateLimiter {
-	return &authRateLimiter{buckets: map[string]*authBucket{}, lastGC: time.Now()}
+	return &authRateLimiter{buckets: map[string]*authBucket{}}
 }
 
 // allow 判断 key 在窗口内是否仍可放行；超限返回 false 与建议的 Retry-After 秒数。
 func (l *authRateLimiter) allow(key string, limit int, window time.Duration) (bool, int) {
 	now := time.Now()
+	l.mu.Lock()
+	cli := l.cli
+	l.mu.Unlock()
+	if cli != nil {
+		// Redis 原子固定窗口：key 含窗口桶号，跨窗口自动换新 key
+		bucket := strconv.FormatInt(now.UnixNano()/int64(window), 10)
+		ok, err := authReserveScript.Run(context.Background(), cli,
+			[]string{"auth:rl:" + key + ":" + bucket}, limit, window.Milliseconds()*2).Int64()
+		if err == nil {
+			if ok == 0 {
+				return false, int(window.Seconds()) + 1
+			}
+			return true, 0
+		}
+		// Redis 故障：降级内存路径（fail-open 保登录可用性）
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	// 懒清理：每分钟清一次过期桶，防止随机 key 撑爆内存
@@ -69,8 +107,6 @@ func (l *authRateLimiter) reset(key string) {
 	delete(l.buckets, key)
 	l.mu.Unlock()
 }
-
-var authLimiter = newAuthRateLimiter()
 
 // authClientIP 仅从 RemoteAddr 提取 IP（不信任可伪造的 XFF，防绕过限流）。
 func authClientIP(r *http.Request) string {

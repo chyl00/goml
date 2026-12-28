@@ -21,15 +21,17 @@ func Match(expr string, t time.Time) (bool, error) {
 	// 注意：周字段在 Go time 中 0=Sunday, 1=Monday, ..., 6=Saturday
 	// 标准 cron 中 0=Sunday, 1=Monday, ..., 6=Saturday（Sunday 也可用 7）
 	weekday := int(t.Weekday()) // Sunday=0
-	if weekday == 0 {
-		weekday = 7 // 标准 cron 中 Sunday 既可写 0 也可写 7
+	weekMatch := matchField(fields[4], weekday, 0, 6)
+	if !weekMatch && weekday == 0 {
+		// 标准 cron 周日既可写 0 也可写 7：内部统一按 7 匹配，0 写法单独兜底
+		weekMatch = matchField(fields[4], 7, 0, 7) || matchField(fields[4], 0, 0, 0)
 	}
 	matches := []bool{
 		matchField(fields[0], t.Minute(), 0, 59),     // 分
 		matchField(fields[1], t.Hour(), 0, 23),       // 时
 		matchField(fields[2], t.Day(), 1, 31),        // 日
 		matchField(fields[3], int(t.Month()), 1, 12), // 月
-		matchField(fields[4], weekday, 0, 7),         // 周（0 或 7 = Sunday）
+		weekMatch, // 周（0 或 7 = Sunday）
 	}
 	for _, m := range matches {
 		if !m {

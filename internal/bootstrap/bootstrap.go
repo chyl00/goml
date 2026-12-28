@@ -176,6 +176,8 @@ func Run(migrateTo, bootstrapAdmin string) error {
 	// 语义缓存：Redis 可用时多实例共享（相同语义请求直接命中缓存，降本降延迟）
 	if rdb != nil {
 		gw.SetSemanticCache(gateway.NewSemanticCache(rdb, 10*time.Minute))
+		gw.SetQuotaRedis(rdb) // 配额 Redis 原子后端（多副本一致计数）
+		handler.SetAuthRedisClient(rdb)
 		log.Println("semantic cache enabled (redis backend)")
 	}
 

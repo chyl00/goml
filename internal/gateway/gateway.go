@@ -27,6 +27,8 @@ import (
 	"base/internal/store"
 	"base/internal/types"
 	"base/internal/util"
+
+	"github.com/redis/go-redis/v9"
 )
 
 // Store 网关依赖的窄存储接口（便于无容器 httptest / fake store 单测）
@@ -85,7 +87,7 @@ func New(cfg config.GatewayConfig, st Store) *Gateway {
 		registry: provider.NewRegistry(cfg),
 		breaker:  provider.NewBreaker(cfg.CircuitBreakerFailureThreshold, cfg.CircuitBreakerOpenSeconds),
 		canary:   newCanaryGuard(cfg),
-		quota:    gwquota.New(cfg.ProjectQuota),
+		quota:    gwquota.New(cfg.ProjectQuota, nil),
 		client: &http.Client{
 			Transport: &http.Transport{
 				MaxIdleConns:        100,
@@ -122,6 +124,9 @@ func (g *Gateway) Stats() ports.GatewayStats { return g.stats }
 
 // SetSemanticCache 注入语义缓存（main 在 Redis 可用时创建；nil = 关闭）
 func (g *Gateway) SetSemanticCache(c *SemanticCache) { g.semCache = c }
+
+// SetQuotaRedis 注入配额 Redis 后端（Redis 可用时多副本共享计数；nil = 内存降级）
+func (g *Gateway) SetQuotaRedis(cli *redis.Client) { g.quota.SetRedis(cli) }
 
 // Traffic 返回单模型流量快照（供 main 适配为 k8s.TrafficStatsProvider）
 func (g *Gateway) Traffic(modelName string) (Snapshot, bool) { return g.stats.Snapshot(modelName) }

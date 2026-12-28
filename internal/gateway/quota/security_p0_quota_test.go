@@ -19,7 +19,7 @@ func TestP0StaticKeyNotExemptFromQuota(t *testing.T) {
 		RPMLimit: 1,
 	}
 
-	q := New(nil)
+	q := New(nil, nil)
 	if code, msg := q.AllowRequest("env-static", static, now); code != 0 {
 		t.Fatalf("first static request should pass, got %d %q", code, msg)
 	}
@@ -45,7 +45,7 @@ func TestP0StaticKeyHonorsProjectDailyBudget(t *testing.T) {
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 	q := New(map[string]config.ProjectQuotaConfig{
 		"default": {TokenBudgetDaily: 2, TPMLimit: 100},
-	})
+	}, nil)
 	static := gwauth.Identity{APIKeyID: "env-static", Project: "default", Static: true}
 	if code, msg := q.Check("env-static", static, now); code != 0 {
 		t.Fatalf("first check should pass, got %d %q", code, msg)
