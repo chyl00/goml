@@ -1,11 +1,11 @@
-.PHONY: test test-unit test-integration test-api lint lint-go lint-web build deploy clean
+.PHONY: test test-unit test-integration test-api lint lint-go lint-web arch-check openapi openapi-check proto proto-check build deploy clean
 
 # 一键测试：单元 + 集成 + API
 test: test-unit test-integration test-api
 
 # 单元测试（无需 Docker）
 test-unit:
-	go test -race ./internal/util/ ./internal/model/ ./internal/errcode/ ./internal/config/ ./internal/auth/ ./internal/cron/ ./internal/tracing/
+	go test -race ./cmd/... ./internal/...
 
 # 集成测试（需 TEST_PG_DSN 环境变量）
 test-integration:
@@ -23,22 +23,50 @@ lint-go:
 lint-web:
 	cd web && npx vue-tsc -b && npx vitest run
 
-# 构建
+# 架构门禁：分层依赖方向 + 循环依赖 + 重复代码阈值（阈值容纳 model/types DTO 边界 1 块）
+arch-check:
+	python3 scripts/architecture/check_architecture.py
+	python3 scripts/architecture/duplicate_scan.py --area all --min-lines 14 --fail-above 2 --output /tmp/duplicate-scan.md
+
+
+# OpenAPI 生成与漂移校验（docs/openapi.yaml 与 swagger.Catalog 必须同步）
+openapi:
+	go run ./cmd/openapi-gen -out docs/openapi.yaml
+
+openapi-check:
+	go run ./cmd/openapi-gen -check
+
+# gRPC proto 契约校验与 Go 桩代码生成
+proto-check:
+	protoc -I proto -I /usr/include --descriptor_set_out=/dev/null --include_imports proto/*/v1/*.proto
+	go build ./gen/...
+
+proto:
+	rm -rf gen && mkdir -p gen
+	protoc -I proto -I /usr/include --go_out=gen --go_opt=paths=source_relative --go-grpc_out=gen --go-grpc_opt=paths=source_relative proto/*/v1/*.proto
+
+# 构建：先编译前端（供 go:embed 内嵌），再编译 Go 二进制
 build:
+	cd web && npm run build
 	CGO_ENABLED=0 go build -o bin/server ./cmd/server
-	cd web && npx vite build
 
 # Helm 模板校验
 helm-template:
 	helm template deployments/helm/mini-ml-platform/ --debug
 
-# 部署到 60
-deploy:
+# 部署：主机/用户/私钥必须通过环境变量显式注入，禁止硬编码生产地址
+DEPLOY_HOST ?=
+DEPLOY_USER ?= cyl
+DEPLOY_SSH_KEY ?= ~/.ssh/id_ed25519
+DEPLOY_PATH ?=
+deploy: build
+	@test -n "$(DEPLOY_HOST)" || (echo "ERROR: DEPLOY_HOST is required (e.g. make deploy DEPLOY_HOST=<host>)" >&2; exit 1)
+	@test -n "$(DEPLOY_PATH)" || (echo "ERROR: DEPLOY_PATH is required (remote project root)" >&2; exit 1)
 	rsync -avz --exclude '.git' --exclude 'web/node_modules' --exclude 'web/dist' \
 	  --exclude 'docs/' --exclude 'inference/' --exclude 'training/' \
-	  -e "ssh -i ~/.ssh/id_ed25519xd" ./ cyl@10.105.2.60:/home/cyl/goproject/
-	ssh -i ~/.ssh/id_ed25519xd cyl@10.105.2.60 \
-	  'cd /home/cyl/goproject && docker compose -f deployments/docker-compose.prod.yml up -d --build server'
+	  -e "ssh -i $(DEPLOY_SSH_KEY)" ./ $(DEPLOY_USER)@$(DEPLOY_HOST):$(DEPLOY_PATH)/
+	ssh -i $(DEPLOY_SSH_KEY) $(DEPLOY_USER)@$(DEPLOY_HOST) \
+	  'cd $(DEPLOY_PATH) && docker compose -f deployments/docker-compose.prod.yml up -d --build server'
 
 clean:
 	rm -rf bin/ web/dist/

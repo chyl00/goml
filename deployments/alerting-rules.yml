@@ -1,50 +1,267 @@
-# Prometheus 告警规则：推理网关 TTFT/错误率/漂移告警
+# Prometheus 告警规则：推理网关（llm_*）与免费 AI 辅助（ai_assist_*）告警
+# 指标真源：internal/metrics/metrics.go
+# 校验建议：promtool check rules deployments/alerting-rules.yml
 groups:
   - name: llm-inference-alerts
     rules:
-      # TTFT P99 超过历史 P50 的 2 倍（5 分钟窗口 vs 1 小时基线）
+      # TTFT P99 超过历史 P50 的 2 倍（5 分钟窗口 vs 1 小时基线，最小样本 5）
       - alert: HighTTFTP99
         expr: |
-          histogram_quantile(0.99, sum by (le, model) (rate(llm_ttft_seconds_bucket[5m])))
-          >
-          2 * histogram_quantile(0.5, sum by (le, model) (rate(llm_ttft_seconds_bucket[1h])))
+          (
+            histogram_quantile(0.99, sum by (le, model) (rate(llm_ttft_seconds_bucket[5m])))
+            >
+            2 * histogram_quantile(0.5, sum by (le, model) (rate(llm_ttft_seconds_bucket[1h])))
+          )
+          and on(model)
+          (
+            sum by (model) (increase(llm_ttft_seconds_count[5m])) >= 5
+          )
         for: 5m
         labels:
           severity: warning
+          service: inference
         annotations:
           summary: "TTFT P99 exceeds 2x historical P50 for model {{ $labels.model }}"
           description: "Model {{ $labels.model }} TTFT P99 is {{ $value }}s, more than 2x the 1h P50 baseline. Check upstream provider latency or GPU saturation."
 
-      # 错误率 > 5%（5 分钟窗口）
+      # 5xx 错误率 > 5%（5 分钟窗口，最小样本 5）
       - alert: HighInferenceErrorRate
         expr: |
-          sum(rate(llm_inference_requests_total{status=~"5.."}[5m])) by (model)
-          /
-          sum(rate(llm_inference_requests_total[5m])) by (model)
-          > 0.05
+          (
+            sum by (model) (rate(llm_requests_total{status=~"5.."}[5m]))
+            /
+            sum by (model) (rate(llm_requests_total[5m]))
+          ) > 0.05
+          and on(model)
+          (
+            sum by (model) (increase(llm_requests_total[5m])) >= 5
+          )
         for: 5m
         labels:
           severity: critical
+          service: inference
         annotations:
           summary: "Inference error rate > 5% for model {{ $labels.model }}"
-          description: "Model {{ $labels.model }} has {{ $value | humanizePercentage }} error rate over 5 minutes. Check upstream provider health or circuit breaker state."
+          description: "Model {{ $labels.model }} has {{ $value | humanizePercentage }} 5xx error rate over 5 minutes. Check upstream provider health or circuit breaker state."
 
-      # 熔断器打开
+      # 熔断器打开（llm_circuit_state: 0=closed, 1=half_open, 2=open）
       - alert: CircuitBreakerOpen
-        expr: llm_circuit_state == 1
-        for: 2m
+        expr: llm_circuit_state == 2
+        for: 1m
         labels:
           severity: critical
+          service: inference
         annotations:
           summary: "Circuit breaker open for {{ $labels.model }} / {{ $labels.provider }}"
-          description: "Provider {{ $labels.provider }} for model {{ $labels.model }} is in half-open/open state. Fallback routing may be active."
+          description: "Provider {{ $labels.provider }} for model {{ $labels.model }} is OPEN. Requests are failing fast; check upstream health and fallback routing."
 
       # 并发槽满（排队超时 429）
       - alert: ConcurrencySlotFull
-        expr: llm_inflight_requests > 0 and rate(llm_inference_requests_total{status="429"}[5m]) > 0
+        expr: sum by (model) (increase(llm_requests_total{status="429"}[5m])) > 3
         for: 5m
         labels:
           severity: warning
+          service: inference
         annotations:
           summary: "Concurrency slots full — 429 rate rising for {{ $labels.model }}"
           description: "Model {{ $labels.model }} is rejecting requests due to concurrency limits. Consider scaling replicas or increasing defaultMaxConcurrency."
+
+  # ================= SLO 多窗口 Burn-Rate 告警 =================
+      # 推理可用性 SLO：99.9% 成功（错误预算 0.1%）；按 Google SRE Workbook 多窗口 burn-rate：
+      #   fast burn: 14.4x（消耗 2% 预算/小时）5m + 1h 双窗口同时命中
+      #   slow burn: 6x（消耗 5% 预算/6小时）30m + 6h 双窗口同时命中
+      - alert: InferenceAvailabilityFastBurn
+        expr: |
+          (
+            sum by (model) (rate(llm_requests_total{status=~"5.."}[5m]))
+            /
+            sum by (model) (rate(llm_requests_total[5m]))
+            > (14.4 * 0.001)
+          )
+          and on(model)
+          (
+            sum by (model) (rate(llm_requests_total{status=~"5.."}[1h]))
+            /
+            sum by (model) (rate(llm_requests_total[1h]))
+            > (14.4 * 0.001)
+          )
+          and on(model)
+          (
+            sum by (model) (rate(llm_requests_total[5m])) > 0
+          )
+        for: 2m
+        labels:
+          severity: critical
+          service: inference
+          slo: availability_99_9
+          burn_rate: fast
+        annotations:
+          summary: "Inference availability SLO fast burn: model {{ $labels.model }}"
+          description: "Model {{ $labels.model }} is burning the 99.9% availability error budget at >14.4x over both 5m and 1h windows (current bad ratio {{ $value | humanizePercentage }}). Follow runbook: check upstream 5xx, circuit breaker, fallback route and roll back recent release."
+
+      - alert: InferenceAvailabilitySlowBurn
+        expr: |
+          (
+            sum by (model) (rate(llm_requests_total{status=~"5.."}[30m]))
+            /
+            sum by (model) (rate(llm_requests_total[30m]))
+            > (6 * 0.001)
+          )
+          and on(model)
+          (
+            sum by (model) (rate(llm_requests_total{status=~"5.."}[6h]))
+            /
+            sum by (model) (rate(llm_requests_total[6h]))
+            > (6 * 0.001)
+          )
+          and on(model)
+          (
+            sum by (model) (increase(llm_requests_total[6h])) >= 100
+          )
+        for: 15m
+        labels:
+          severity: warning
+          service: inference
+          slo: availability_99_9
+          burn_rate: slow
+        annotations:
+          summary: "Inference availability SLO slow burn: model {{ $labels.model }}"
+          description: "Model {{ $labels.model }} is burning the 99.9% availability error budget at >6x over both 30m and 6h windows (current bad ratio {{ $value | humanizePercentage }}). Investigate sustained upstream errors or capacity saturation."
+
+      # 推理延迟 SLO：95% 请求端到端 <= 2s（错误预算 5%）；同样使用多窗口 burn-rate。
+      - alert: InferenceLatencyFastBurn
+        expr: |
+          (
+            1 - (
+              sum by (model) (rate(llm_request_duration_seconds_bucket{le="2"}[5m]))
+              /
+              sum by (model) (rate(llm_request_duration_seconds_count[5m]))
+            )
+            > (14.4 * 0.05)
+          )
+          and on(model)
+          (
+            1 - (
+              sum by (model) (rate(llm_request_duration_seconds_bucket{le="2"}[1h]))
+              /
+              sum by (model) (rate(llm_request_duration_seconds_count[1h]))
+            )
+            > (14.4 * 0.05)
+          )
+          and on(model)
+          (
+            sum by (model) (rate(llm_request_duration_seconds_count[5m])) > 0
+          )
+        for: 2m
+        labels:
+          severity: critical
+          service: inference
+          slo: latency_2s_95
+          burn_rate: fast
+        annotations:
+          summary: "Inference latency SLO fast burn: model {{ $labels.model }}"
+          description: "More than 72% of model {{ $labels.model }} requests exceed the 2s latency SLO over both 5m and 1h windows (burn >14.4x). Check provider latency, concurrency slots, queue depth and autoscaling."
+
+      - alert: InferenceLatencySlowBurn
+        expr: |
+          (
+            1 - (
+              sum by (model) (rate(llm_request_duration_seconds_bucket{le="2"}[30m]))
+              /
+              sum by (model) (rate(llm_request_duration_seconds_count[30m]))
+            )
+            > (6 * 0.05)
+          )
+          and on(model)
+          (
+            1 - (
+              sum by (model) (rate(llm_request_duration_seconds_bucket{le="2"}[6h]))
+              /
+              sum by (model) (rate(llm_request_duration_seconds_count[6h]))
+            )
+            > (6 * 0.05)
+          )
+          and on(model)
+          (
+            sum by (model) (increase(llm_request_duration_seconds_count[6h])) >= 100
+          )
+        for: 15m
+        labels:
+          severity: warning
+          service: inference
+          slo: latency_2s_95
+          burn_rate: slow
+        annotations:
+          summary: "Inference latency SLO slow burn: model {{ $labels.model }}"
+          description: "Over 30% of model {{ $labels.model }} requests exceed the 2s latency SLO over both 30m and 6h windows (burn >6x). Review capacity plan or downstream provider performance."
+
+  - name: ai-assist-alerts
+    rules:
+      # 免费本地 AI 辅助依赖 vLLM（qwen-7b）：抓取失败/进程不可达时直接告警
+      - alert: AIAssistVLLMDown
+        expr: up{job="vllm"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: ai-assist
+        annotations:
+          summary: "vLLM upstream for free AI assist is unavailable"
+          description: "Prometheus cannot scrape vllm:8000 (job=vllm). Free AI assist (default qwen-7b) will return 503; verify the vllm container was started with `--profile llm` and shares the compose network with the server."
+
+      # AI 辅助不可用/错误率 > 20%（5 分钟窗口，最小样本 5）
+      - alert: AIAssistServiceUnavailable
+        expr: |
+          (
+            sum(rate(ai_assist_requests_total{status=~"unavailable|error"}[5m]))
+            /
+            sum(rate(ai_assist_requests_total[5m]))
+          ) > 0.2
+          and
+          (
+            sum(increase(ai_assist_requests_total[5m])) >= 5
+          )
+        for: 5m
+        labels:
+          severity: critical
+          service: ai-assist
+        annotations:
+          summary: "Free AI assist error/unavailable rate > 20%"
+          description: "More than 20% of AI assist requests ended in unavailable/error over 5 minutes. Check `ai_assist_requests_total`, server logs, vLLM health, and provider circuit breaker."
+
+      # AI 辅助 P95 端到端延迟 > 45s（最小样本 3）
+      - alert: AIAssistHighLatencyP95
+        expr: |
+          histogram_quantile(0.95, sum by (le, model) (rate(ai_assist_request_duration_seconds_bucket[5m]))) > 45
+          and on(model)
+          (
+            sum by (model) (increase(ai_assist_request_duration_seconds_count[5m])) >= 3
+          )
+        for: 5m
+        labels:
+          severity: warning
+          service: ai-assist
+        annotations:
+          summary: "Free AI assist P95 latency > 45s for {{ $labels.model }}"
+          description: "P95 end-to-end latency for {{ $labels.model }} is {{ $value }}s. Check GPU contention/queueing, max_tokens settings, or web search timeout."
+
+      # 免费配额触发频繁：说明用户被限流，或存在脚本滥用
+      - alert: AIAssistQuotaRejectionSpike
+        expr: sum(increase(ai_assist_rejected_total{reason=~"rate_limit|concurrency_limit|daily_token_budget"}[10m])) > 5
+        for: 5m
+        labels:
+          severity: warning
+          service: ai-assist
+        annotations:
+          summary: "Free AI assist quota rejections rising"
+          description: "More than 5 AI assist requests were rejected by per-user rate/concurrency/daily-token limits in 10 minutes. Check whether limits need tuning or a user is abusing the free service."
+
+      # 联网检索降级频繁：模型回答仍可用，但无来源且质量下降
+      - alert: AIAssistWebSearchDegrading
+        expr: sum(increase(ai_assist_degradations_total{reason=~"websearch_failed|websearch_empty"}[15m])) > 3
+        for: 5m
+        labels:
+          severity: warning
+          service: ai-assist
+        annotations:
+          summary: "Free AI assist web search is degrading"
+          description: "More than 3 web search failures/empty results in 15 minutes; AI assist falls back to model-only answers. Check DuckDuckGo endpoint reachability and ai.webSearchTimeoutSeconds."

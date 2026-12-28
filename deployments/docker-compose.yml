@@ -54,6 +54,9 @@ services:
       DB_SSLMODE: disable
       REDIS_ADDR: redis:6379
       ADDR: ":8080"
+      # 开发编排：显式提供非默认 JWT secret，并开启模拟调度器完成无集群链路演示
+      AUTH_SECRET: ${AUTH_SECRET:-local-dev-only-change-me-9f3c2b7a8d1e4f60}
+      SCHEDULER_SIMULATE: "true"
       # 阶段 B：compose 内访问 MLflow/MinIO 用服务名；训练 Pod 访问用 compose 静态 IP
       MLFLOW_TRACKING_URI: http://mlflow:5000
       MLFLOW_POD_TRACKING_URI: http://172.19.0.101:5000
@@ -61,7 +64,9 @@ services:
       MINIO_POD_ENDPOINT: http://172.19.0.100:9000
       TRAIN_IMAGE: mini-ml-trainer:latest
       # 阶段 C：OpenAI 兼容推理网关（/v1/chat/completions、/v1/models）
-      GATEWAY_API_KEYS: sk-mini-inference-dev
+      # 本地开发默认显式开启匿名 dev 身份（仅限本机 compose）；如需验证 API Key 鉴权请注入 GATEWAY_API_KEYS=<随机值> 并设 GATEWAY_ALLOW_ANONYMOUS=false
+      GATEWAY_API_KEYS: ${GATEWAY_API_KEYS:-}
+      GATEWAY_ALLOW_ANONYMOUS: ${GATEWAY_ALLOW_ANONYMOUS:-true}
       GATEWAY_QUEUE_TIMEOUT_MS: "2000"
     ports:
       - "8080:8080"
@@ -194,18 +199,32 @@ services:
       start_period: 60s
     restart: unless-stopped
 
-  # ---- 监控层：Prometheus 抓取 + Grafana 可视化 ----
+  # ---- 监控层：Prometheus 抓取 + Alertmanager 告警 + Grafana 可视化 ----
   prometheus:
     image: prom/prometheus:v2.53.0
     container_name: compute-prometheus
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro # 抓取配置
+      - ./alerting-rules.yml:/etc/prometheus/alerting-rules.yml:ro # 告警规则
       - promdata:/prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.retention.time=15d # 学习项目保留 15 天
     ports:
       - "9090:9090"
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: compute-alertmanager
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    ports:
+      - "9093:9093"
     restart: unless-stopped
 
   grafana:
@@ -242,6 +261,7 @@ volumes:
   # Prometheus/ Grafana 数据卷（监控层：指标历史 + 面板配置）
   promdata:
   grafana-data:
+  alertmanager-data:
   # 阶段 C：vLLM Hugging Face 模型缓存
   hf-cache:
   # MinIO 对象存储数据卷（阶段 B：数据集/Checkpoint/模型/MLflow artifacts）

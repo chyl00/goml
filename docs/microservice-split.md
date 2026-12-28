@@ -1,124 +1,371 @@
-# 微服务拆分方案（业务边界 / 数据归属 / 依赖关系）
+# 微服务拆分与数据归属方案
 
-> 目标：基于现有单体（`cmd/server` + `internal/*`）的业务边界进行合理拆分，明确各服务职责、数据归属与依赖，配合 gRPC 作为跨服务通信机制，保持原有业务逻辑 100% 兼容。
-
----
-
-## 一、拆分原则
-
-1. **按业务域（DDD Bounded Context）拆分**，而非按技术层拆分；每个服务拥有独立的数据表与生命周期。
-2. **高内聚低耦合**：服务内部沿用现有 `handler → logic → store → model` 分层；跨服务只通过 gRPC 契约交互，禁止跨服务直连数据库。
-3. **数据归属单一**：每张表只归属一个服务（见 §三），其他服务通过 RPC 读取。
-4. **兼容优先**：对外 REST 契约（`/api/v1/*`）与 `/web` 静态资源保持不变，由 BFF 聚合，前端零改动。
-5. **渐进迁移**：先模块化分包（单体内部边界清晰）→ 抽取 gRPC 服务端 → 按域独立部署（Strangler Fig 绞杀者模式）。
+- 项目：ML Platform（Go 后端 + Vue 3 WebUI，仓库 `/home/cyl/goproject/src/base`）
+- 文档版本：v2.0（取代仓库旧版 `docs/microservice-split.md`）
+- 日期：2026-12-28
+- 适用阶段：架构目标态设计 + 分阶段落地路线；**当前代码仍以模块化单体运行，尚未物理拆分为独立服务进程**
 
 ---
 
-## 二、服务清单与职责边界
+## 1. 结论与现状边界
 
-| 服务 | 职责 | 主要 RPC（proto） | 运行组件 |
-|------|------|-------------------|----------|
-| **bff-gateway**（对外入口） | 对外 REST `/api/v1/*`、静态资源 `/web`、JWT 认证/RBAC、限流、聚合调用各领域服务、OpenAI 兼容 `/v1/*` 转发 | 无（消费各服务） | go-zero `rest.Server`、`WithFileServer`、`ratelimit`、`auth` |
-| **task-service** | 算力任务：任务提交/取消/查询/日志/进度、定时任务、任务模板、队列、集群、调度器、任务 CRD 控制器 | `TaskService` | `scheduler`、`k8s` Task/Training 控制器中任务部分 |
-| **training-service** | 训练与实验：训练作业、流水线编排、MLflow 集成、模型版本（M1）、实验数据（M2）、导出（M3） | `TrainingService` | `k8s` Training 控制器、`mlflow`、pipeline 循环 |
-| **inference-service** | 推理与网关：推理服务生命周期、网关路由/Canary/熔断/语义缓存、用量计费、API Key、评测、Playground | `InferenceService`、`GatewayService` | `gateway`、`provider`、`k8s` Inference 控制器 |
-| **ide-service** | 在线 IDE：工作空间、仓库、文件、版本控制、实验运行、AI 辅助 | `IdeService` | 无（纯 CRUD + 触发 training-service） |
-| **governance-service** | 治理：多租户项目（K8s namespace 配额）、审计日志、仪表盘、收藏、Webhook 模板 | `GovernanceService` | 无（消费事件写审计） |
+### 1.1 目标态一句话
 
-> 共享基础设施（不单独成服务）：PostgreSQL（按服务分 schema/库）、Redis（队列/限流/缓存/事件总线）、事件总线 `eventbus`（当前 Redis Pub/Sub，可平滑替换为 Kafka/NATS）。
+保留一个 **BFF / API Gateway** 承接浏览器、OpenAI 兼容请求与流式 SSE，内部按业务边界拆成 **7 个领域服务**：
+
+`identity`、`task`、`training`、`modelasset`、`inference`、`ide`、`governance`
+
+- 北向（客户端→平台）：继续使用现有 REST `/api/v1/**` 与 OpenAI 兼容 `/v1/**`，**URL、请求体、响应体、错误码保持兼容**。
+- 东向（服务间）：统一使用 gRPC（`proto/**` 已定义 8 个 service、136 个 RPC，`gen/**` 已生成 Go 桩代码）。
+- 数据：每个服务独占自己的表（**共 35 张表，单一写入方**），禁止跨服务直接 JOIN 或跨库事务，跨服务一致性通过幂等 + 事件最终一致实现。
+- 通信基线：`internal/grpcx` 提供服务发现（DNS / 静态 Endpoints）、round_robin 负载均衡、超时、幂等重试、TLS/mTLS、keepalive、健康检查与 panic 恢复。
+
+### 1.2 已落地 vs 目标态
+
+| 项目 | 当前状态（2026-12-28） | 目标态 / 后续动作 |
+|---|---|---|
+| 进程形态 | 单个 Go 进程 `cmd/server`（模块化单体） | BFF + 7 个可独立部署的服务 |
+| 领域边界 | `internal/{handler,logic}` 已按领域细分，路由 129 条由 `business_routes.go` 统一注册 | 每个领域独立服务进程、独立 handler/server |
+| 数据存储 | 单个 PostgreSQL 库、35 张表（迁移 001~040） | 每服务独立 schema 或独立实例，表归属见第 4 节 |
+| 服务间调用 | 进程内 Go 方法调用（logic → store） | gRPC 调用（`gen/<svc>/v1`），BFF 聚合 |
+| Proto 契约 | 8 个 proto 文件、7 个服务包、8 个 service、136 个 RPC，已通过 `protoc` 校验 | 服务实现后逐个绑定 server，新增 RPC 遵循 gRPC 规范 |
+| gRPC 通信基础能力 | `internal/grpcx` 已实现并有单测 | 各服务 `main.go` 引入 `grpcx.NewServer` + `RegisterHealth`；BFF 用 `grpcx.NewClient` |
+| 事件总线 | 仓库已有 `internal/queue` 抽象与 `queue` 表；事件订阅尚未按服务拆分 | 训练/任务/模型/推理事件驱动审计、仪表盘、漂移监控；建议 Outbox + 队列 |
+| 部署 | 现有 `deployments/`、`helm/` 仍按单体部署 | 新增 7 个 Deployment + Service（Headless）+ HPA + 网络策略 |
+
+> 重要：本轮交付的“微服务拆分”是**边界、契约、数据归属、通信基础设施与路线图**，不是已完成 7 个服务的物理拆分。现有业务行为、接口与数据未发生破坏性变更。
 
 ---
 
-## 三、数据归属（每表仅属一个服务）
+## 2. 拆分原则
 
-| 服务 | 拥有数据表 |
-|------|-----------|
-| task-service | `task`、`cron_job`、`task_template`、`queue`、`cluster`、`task_sensor` |
-| training-service | `training_job`、`training_pipeline`、`training_pipeline_step`、`model_version`、`experiment_data`、`export_job` |
-| inference-service | `inference_service`、`inference_api_key`、`inference_usage`、`inference_request_log`、`inference_evaluation` |
-| ide-service | `workspace`、`repository`、`repo_file`、`repo_commit`、`experiment_run` |
-| governance-service | `project`、`audit_log`、`dashboard`、`favorite`、`webhook_template` |
-
-**跨服务数据访问规则**：
-- 需要其他域的数据时，通过 gRPC 读取，不直连对方表。
-- 高读低写数据（如 project 配额、模型版本元数据）可在调用方做短 TTL 缓存（Redis），失效由事件驱动。
+1. **按业务能力而非技术层拆**：不以“一个 handler 一个服务”拆分，按限界上下文（任务、训练、模型资产、推理、IDE、治理、身份）拆分。
+2. **高内聚低耦合**：把同时变化的数据与规则放在同一服务；跨服务只通过稳定 gRPC 契约交互。
+3. **数据所有权唯一**：一张表只属于一个服务，只有该服务可写；其他服务持逻辑 ID 引用，不建跨服务外键。
+4. **先保兼容再演进**：BFF 维持对外 REST/OpenAI 契约稳定（137 个操作、102 个 OpenAPI path），内部替换为 gRPC，前端无感知。
+5. **无循环依赖**：依赖方向固定为 `BFF → 领域服务` 与 `ide → training → modelasset`、`inference → modelasset`、`governance → inference/modelasset`。
+6. **可观测、可回滚**：每个阶段支持按服务/按路由灰度开关；出现 5xx、延迟或数据不一致可一键切回进程内实现。
+7. **不引入不必要重型依赖**：复用现有 Go 技术栈、PostgreSQL、Redis/队列与 Protobuf，不为了微服务而额外引入服务网格（mTLS/NetworkPolicy 可按部署需要再启用）。
 
 ---
 
-## 四、依赖关系与数据流
+## 3. 目标架构与依赖关系
+
+### 3.1 架构图
 
 ```
-                       ┌──────────────────────────────┐
-                       │        Web UI (Vue 3)        │
-                       └──────────────┬───────────────┘
-                                      │ HTTP /api/v1, /web
-                                      ▼
-                       ┌──────────────────────────────┐
-                       │      bff-gateway (REST)      │
-                       │  auth/JWT · RBAC · ratelimit │
-                       └──┬─────┬─────┬─────┬─────┬───┘
-             gRPC ┌────────┘     │     │     │     └────────┐ gRPC
-                  ▼              ▼     ▼     ▼              ▼
-        ┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌──────────────────┐
-        │ task-service │ │training-svc  │ │inference-svc │ │  ide-service │ │ governance-svc   │
-        └──────┬───────┘ └──┬─────┬─────┘ └──┬───────────┘ └──────┬───────┘ └────────┬─────────┘
-               │            │     │          │                    │                  │
-               │            │     └──────────┼─── gRPC(触发任务) ─┘                  │
-               │            │                │                    │                  │
-               ▼            ▼                ▼                    ▼                  ▼
-           ┌─────────────────────────────────────────────────────────────────────────────┐
-           │  PostgreSQL（按服务 schema 隔离） · Redis（队列/限流/缓存/事件） · K8s · MLflow  │
-           └─────────────────────────────────────────────────────────────────────────────┘
+                       ┌──────────────────────────────────────────────┐
+  浏览器 / 第三方 SDK   │            BFF / API Gateway                  │
+  (REST / SSE / OpenAI)│  JWT 鉴权 · RBAC · 路由 · 聚合 · 限流 · API Key  │
+                       └───────┬───────────┬───────────┬─────────────┘
+                               │ gRPC      │ gRPC      │ gRPC
+        ┌──────────────────────┼───────────┼───────────┼──────────────────────┐
+        ▼                      ▼           ▼           ▼                      ▼
+ ┌─────────────┐      ┌──────────────┐ ┌───────────┐ ┌──────────────┐  ┌─────────────┐
+ │ identity    │      │ task-service │ │ training  │ │ modelasset   │  │ inference   │
+ │ users/roles │      │ 任务/模板/   │ │ 训练/流水 │ │ 模型版本/实验│  │ 控制面+数据 │
+ │ 密码重置    │      │ Cron/集群/队列│ │ 线/预估   │ │ 数据/血缘/导出│  │ 面 Gateway  │
+ └─────────────┘      └──────────────┘ └─────┬─────┘ └──────▲───────┘  └──────┬──────┘
+                                              │ 注册版本/数据 │               │ 查版本/血缘
+                                              └──────────────┘               │
+        ┌─────────────────────────────────────────────────────────────────────┘
+        │ 调用 TrainingService.SubmitTraining / CancelTraining
+ ┌─────────────┐          gRPC（调用 Training / Inference）              ┌─────────────┐
+ │ ide-service │ ───────────────────────────────────────────────────────►│ governance  │
+ │ 工作空间/仓 │                 ┌──────────────────────────────────────►│ 项目/审计/  │
+ │ 文件/提交/  │                 │                                       │ 仪表盘/评测 │
+ │ 实验运行/AI │                 │                                       └─────────────┘
+ └─────────────┘                 │
+        事件总线（Outbox + queue）：task/training/modelasset/inference ──► audit / dashboard / sensor
 ```
 
-**依赖方向（保持无环）**：
-- `bff-gateway → 所有领域服务`（只读/写入编排）。
-- `ide-service → training-service`（实验运行触发训练作业，gRPC 调用 `TrainingService.SubmitTraining`）。
-- `training-service → task-service`（流水线中的数据准备/评估步骤复用任务执行，gRPC 调用 `TaskService.SubmitTask`）。
-- `inference-service` 独立（网关运行时不反向依赖其他服务）。
-- `governance-service` 作为审计消费者：订阅各服务事件（`eventbus`），异步写 `audit_log`；其他服务不反向依赖它。
-- 所有服务 → `governance-service` 的配额查询为只读、可缓存。
+> BFF 承接全部 7 个服务的北向入口；图中只展开了服务之间的同步依赖。`identity` 只被 BFF 用于登录/注册/令牌校验，其他服务不直接依赖 identity（用户身份通过 BFF 透传的签名 claims/RequestMeta 获取）。
 
-**数据流类型**：
-1. **同步请求流**：Web → BFF →（gRPC）领域服务 → DB/K8s/MLflow。
-2. **流式响应**：日志（`StreamTaskLogs`/`StreamTrainingLogs`）、任务进度（`StreamTaskProgress`）、对话（`ChatCompletions`）采用 gRPC server streaming。
-3. **异步事件流**：状态迁移（任务/训练终态、推理发布）发布到 `eventbus`，由 `governance-service`（审计）与 `webhook` 投递消费。
-4. **后台循环**：`scheduler`（task-service）、pipeline 循环（training-service）、inference 对账（inference-service）各自独立进程/协程，不跨服务。
+### 3.2 同步依赖矩阵
 
----
+| 调用方 | 被调方 | 协议 | 典型 RPC / 用途 | 幂等/重试 |
+|---|---|---|---|---|
+| BFF / API Gateway | identity | gRPC | `Login`、`Register`、`ValidateToken`、`GetCurrentUser`、`ListUsers`、`UpdateUserRoles` | 查询可重试；写操作仅在幂等键保护下重试 |
+| BFF / API Gateway | task | gRPC | `SubmitTask`、`ListTasks`、`CancelTask`、`StreamTaskLogs/Progress`、Cron/模板/集群 | 写操作带 `idempotency_key`，流式不自动重试 |
+| BFF / API Gateway | training | gRPC | `SubmitTraining`、`CancelTraining`、`RetryTraining`、`CloneTraining`、`SubmitPipeline`、`EstimateTrainingCost` | 同上 |
+| BFF / API Gateway | modelasset | gRPC | 模型版本/消融组、实验数据/血缘、导出（含 `DownloadExport` 流） | 导出下载流按调用方 ctx 控制 |
+| BFF / API Gateway | inference | gRPC | `InferenceService` 控制面（提交/扩缩容/发布/回滚）+ `GatewayService` 数据面（Chat、Usage、API Key） | 推理请求默认不重试；`ChatCompletions` 为流 |
+| BFF / API Gateway | ide | gRPC | 工作空间/仓库/文件/提交/回滚/实验运行/AI 辅助 | 写操作幂等键；AI 辅助可重试只读 |
+| BFF / API Gateway | governance | gRPC | 项目、审计、仪表盘、收藏、Webhook 模板、评测、QuickStart | 查询可重试 |
+| ide | training | gRPC | `CreateExperimentRun` 提交时调用 `TrainingService.SubmitTraining`；取消时调用 `CancelTraining` | 使用实验运行 ID 作幂等键；无训练侧状态时失败回滚运行状态 |
+| training | modelasset | gRPC | 训练完成/流水线评估通过后注册模型版本与实验数据 | 以 `training_job_id` 为幂等键去重；失败重试使用 Outbox |
+| inference | modelasset | gRPC | 查询模型版本、实验数据/血缘用于部署与评测溯源 | 只读查询，可重试 |
+| governance | inference | gRPC | `Evaluate` 触发评测、查询用量/网关统计 | 评测以 `evaluation_id` 幂等 |
+| governance | modelasset | gRPC | 评测关联模型版本与血缘 | 只读/幂等写入 |
 
-## 五、迁移策略（分阶段，兼容优先）
+依赖方向检查：**无环**（identity 无下游；modelasset 无下游；training→modelasset；ide→training；inference→modelasset；governance→inference/modelasset）。任何新增反向依赖都必须改为事件或由 BFF 聚合，禁止 `modelasset → training` 之类的回指。
 
-| 阶段 | 内容 | 兼容性保障 |
-|------|------|-----------|
-| P0 模块化分包 | 在现有单体内部按上述服务边界整理包结构（如 `internal/task`, `internal/training`…），明确 store 按聚合拆分 | 不改对外 REST，构建与冒烟通过 |
-| P1 契约先行 | 落地 `proto/*/v1/*.proto`（已完成），生成 Go 桩代码，定义 gRPC 服务端骨架 | proto 字段与现有 json tag 一一映射 |
-| P2 内部 gRPC 化 | BFF 仍为单体进程，但 handler 改为通过本机 gRPC 调用各服务实现（进程内监听或 Unix socket） | 行为等价，可灰度切流 |
-| P3 独立部署 | 各服务拆分独立二进制与 Helm chart，接入服务注册发现与负载均衡；数据库按 schema 隔离 | BFF 契约不变，前端零改动 |
-| P4 清理 | 移除 BFF 内的领域 logic/store 直连，仅保留聚合与鉴权；统一可观测性 | 全量回归 + 冒烟 + 契约测试 |
+### 3.3 异步事件流
 
-**数据一致性**：
-- 强一致：服务内部单库事务（沿用现有 `store`）。
-- 最终一致：跨服务状态通过事件补偿（如推理发布 → 通知审计/计费）；写操作均带客户端 `id` 幂等键，重试安全。
-- 分布式事务：优先避免；确需时采用 Saga（编排式，由 BFF 或领域服务编排）。
+| 事件来源 | 事件（示例） | 消费方 | 用途 |
+|---|---|---|---|
+| task | 任务提交/状态变更/取消 | governance（audit、dashboard） | 审计日志、统计聚合 |
+| training | 训练开始/完成/失败/重试、流水线步骤完成 | governance（audit、dashboard）、modelasset（训练完成自动登记草稿元数据，可选） | 审计、仪表盘、训练-模型对账 |
+| modelasset | 模型版本创建/归档、导出完成 | governance（audit、dashboard） | 审计、资产统计 |
+| inference | 发布/回滚/扩缩容、用量汇总、漂移 sensor | governance（audit、dashboard）、governance 漂移评测 | 运营看板、漂移监控、告警 |
 
----
+事件一致性要求：
 
-## 六、可观测性与运维
-
-- **链路追踪**：沿用 `internal/tracing`（OpenTelemetry），gRPC 拦截器自动注入/提取 `traceparent`，BFF→服务→DB 全链路贯通。
-- **指标**：沿用 `internal/metrics`（Prometheus），各服务暴露 `/metrics`，按 `service` 标签聚合；告警规则复用 `deployments/alerting-rules.yml`。
-- **日志**：结构化日志统一携带 `trace_id`/`service`/`rpc_method`。
-- **健康检查**：每服务实现 `grpc.health.v1.Health`，K8s liveness/readiness 探针接入。
+- 业务写库与 Outbox 记录在**同一本地事务**提交；投递器异步发布到队列（`queue` 表或 Redis Stream，复用现有 `internal/queue` 抽象）。
+- 消费端以 `event_id` 幂等；允许至少一次投递，不要求 exactly-once。
+- 审计/仪表盘数据允许最终一致（秒级延迟）；资金/配额类（若未来引入）必须走同步校验 + 预留额度，不依赖异步事件。
 
 ---
 
-## 七、风险与对策
+## 4. 七服务职责与数据归属
 
-| 风险 | 对策 |
-|------|------|
-| 拆分引入网络延迟 | 同集群内 gRPC + 连接复用；热点读加 Redis 缓存；BFF 侧并发聚合 |
-| 跨服务调用失败放大 | 超时 + 重试 + 熔断（见 `docs/grpc-communication-spec.md`）；幂等键保证重试安全 |
-| 数据迁移不一致 | 按 schema 隔离 + 双写校验期 + 事件补偿；迁移前全量备份 |
-| 契约漂移 | proto 单一事实源 + buf breaking 检测 + 契约测试纳入 CI |
-| 运维复杂度上升 | Helm 统一部署、共享基础设施、统一可观测性栈 |
+### 4.1 服务总览
+
+| 服务 | 定位 | 自有表（数量） | gRPC service（RPC 数） | 北向主要路由前缀 |
+|---|---|---|---:|---|
+| identity-service | 身份认证与用户/角色管理 | `users`、`roles`、`password_reset_tokens`（3） | `IdentityService`（10） | `/api/v1/auth/**`、`/api/v1/users/**`、`/api/v1/roles` |
+| task-service | 通用任务、Cron、模板、集群与队列视图 | `task`、`task_event`、`concurrency_counter`、`cron_job`、`task_template`、`cluster`、`queue`（7） | `TaskService`（20） | `/api/v1/tasks/**`、`/api/v1/cron/**`、`/api/v1/templates/**`、`/api/v1/clusters/**`、`/api/v1/stats`、`/api/v1/quickstart` |
+| training-service | 训练任务、训练流水线与成本预估 | `training_job`、`training_job_event`、`training_pipeline`、`pipeline_step`（4） | `TrainingService`（12） | `/api/v1/training-jobs/**`、`/api/v1/pipelines/**`、`/api/v1/training/**` |
+| modelasset-service | 模型版本、消融、实验数据/血缘、导出与 MLflow 适配 | `model_version`、`experiment_data`、`experiment_lineage`、`export_job`（4） | `ModelAssetService`（24） | `/api/v1/model-versions/**`、`/api/v1/models/**`、`/api/v1/experiment-data/**`、`/api/v1/exports/**`、`/api/v1/experiments/**`、`/api/v1/runs/**` |
+| inference-service | 推理控制面 + OpenAI 兼容数据面 | `inference_service`、`inference_api_key`、`inference_request_log`、`inference_usage`、`batch_inference`（5） | `InferenceService`（11）+ `GatewayService`（15）= 26 | `/api/v1/inference-services/**`、`/api/v1/inference/**`、`/api/v1/llm/**`、`/v1/**`（OpenAI 兼容） |
+| ide-service | 在线 IDE：工作空间、仓库、文件/提交、实验运行、AI 辅助 | `workspace`、`repository`、`repo_file`、`repo_commit`、`experiment_run`（5） | `IdeService`（27） | `/api/v1/workspaces/**`、`/api/v1/repos/**`、`/api/v1/ai/**` |
+| governance-service | 项目配额、审计、仪表盘、收藏、Webhook 模板、推理评测编排 | `project`、`audit_log`、`dashboard`、`favorite`、`webhook_template`、`sensor`、`inference_evaluation`（7） | `GovernanceService`（17） | `/api/v1/projects/**`、`/api/v1/audit`、`/api/v1/dashboards/**`、`/api/v1/favorites/**`、`/api/v1/webhook-templates/**` |
+
+> 路由前缀按 `swagger.Catalog` 的 137 条操作分组归纳，跨服务共享少量聚合接口（如 `/api/v1/stats`、`/api/v1/quickstart`）在物理拆分时由 BFF 聚合或明确归属单一服务，避免“双写”。
+
+### 4.2 逐服务职责与边界
+
+#### 4.2.1 identity-service
+
+- **职责边界**：用户注册/登录/当前用户、密码重置令牌、用户与角色 CRUD、JWT 签发与校验；不保存任何业务资源。
+- **核心能力**：`Login`、`Register`、`ForgotPassword`、`ResetPassword`、`GetCurrentUser`、`ListUsers`、`CreateUser`、`UpdateUserRoles`、`ListRoles`、`ValidateToken`。
+- **依赖关系**：无下游同步依赖；BFF 调用 `ValidateToken` 或本地验签（推荐本地校验 + 吊销版本号校验）。
+- **数据表**：`users`（含 token_version 等扩展）、`roles`、`password_reset_tokens`。
+
+#### 4.2.2 task-service
+
+- **职责边界**：通用任务生命周期（提交/取消/日志/进度/DAG/统计）、Cron 定时任务、任务模板与画廊、集群注册、并发/队列读取视图。
+- **核心能力**：`SubmitTask`、`CancelTask`、`StreamTaskLogs`、`StreamTaskProgress`、`GetTaskDAG`、Cron 4 个 RPC、模板 5 个 RPC、集群 3 个 RPC、`GetTaskStats`。
+- **依赖关系**：不直接依赖其他领域服务；任务状态事件写入 Outbox 供 governance 消费。
+- **数据表**：`task`、`task_event`、`concurrency_counter`、`cron_job`、`task_template`、`cluster`、`queue`。
+
+#### 4.2.3 training-service
+
+- **职责边界**：训练任务全生命周期（提交/查询/取消/重试/克隆/日志流/成本预估）、训练流水线（数据准备→训练→评估→注册）及其步骤状态机。
+- **核心能力**：`SubmitTraining`、`CancelTraining`、`RetryTraining`、`CloneTraining`、`StreamTrainingLogs`、`EstimateTrainingCost`、`SubmitPipeline`/`GetPipeline`/`ListPipelines`/`RetryPipeline`。
+- **依赖关系**：训练或流水线完成后调用 `ModelAssetService` 注册模型版本/实验数据；供 ide-service 与 BFF 调用；事件驱动 governance。
+- **数据表**：`training_job`、`training_job_event`、`training_pipeline`、`pipeline_step`。
+- **事务边界**：训练状态变更与对应 Outbox 事件同事务；注册模型资产失败时进入重试队列，不回滚已完成的训练。
+
+#### 4.2.4 modelasset-service
+
+- **职责边界**：模型版本与权重归档、消融组与变量差异、实验数据版本与血缘、导出任务（含流式下载）、MLflow 注册模型/实验运行适配只读视图。
+- **核心能力**：模型版本 6 个 RPC、实验数据 7 个 RPC、导出 4 个 RPC（`DownloadExport` 为 server stream）、MLflow 适配 7 个 RPC。
+- **依赖关系**：无下游领域服务依赖；被 training、inference、governance、BFF 调用。
+- **数据表**：`model_version`、`experiment_data`、`experiment_lineage`、`export_job`。
+- **文件/权重边界**：权重文件与导出包存共享对象存储或挂载卷，表内只存路径、SHA256、大小与元数据；导出必须附带对应版本完整元数据说明（现行为保持）。
+
+#### 4.2.5 inference-service
+
+- **职责边界**：推理服务控制面（提交/更新/扩缩容/发布/回滚/部署模型版本/血缘/评测）与 OpenAI 兼容数据面（Chat 流式、模型目录、批量推理、网关统计、请求日志、用量、灰度、供应商/模型列表、Playground、API Key）。
+- **核心能力**：`InferenceService` 11 个 RPC + `GatewayService` 15 个 RPC。
+- **依赖关系**：控制面调用 `ModelAssetService` 校验模型版本与追溯血缘；数据面独立扩展，避免推理流量拖垮控制面；供 governance 调用 `Evaluate` 及查询统计。
+- **数据表**：`inference_service`、`inference_api_key`、`inference_request_log`、`inference_usage`、`batch_inference`。
+- **部署边界**：`InferenceService` 与 `GatewayService` 可同进程部署、独立扩缩；数据面高并发无状态，日志/用量异步落库。
+
+#### 4.2.6 ide-service
+
+- **职责边界**：多工作空间/多仓库隔离、文件读写/目录/移动、提交/回滚/diff、实验运行与训练任务关联、AI 编程辅助与配置。
+- **核心能力**：工作空间 5、仓库 5、文件 6、提交 5、实验运行 4、AI 2，共 27 个 RPC。
+- **依赖关系**：`CreateExperimentRun` → `TrainingService.SubmitTraining`；`CancelExperimentRun` → `TrainingService.CancelTraining`。不直接写 `training_job` 表，只保存 `training_job_id` 引用。
+- **数据表**：`workspace`、`repository`、`repo_file`、`repo_commit`、`experiment_run`。
+- **隔离规则**：每个仓库独立文件快照/提交历史/依赖配置；实验运行保存 `commit_hash` 快照；跨仓库/跨用户访问在 ide-service 内部完成归属校验，不依赖 BFF 代做。
+
+#### 4.2.7 governance-service
+
+- **职责边界**：项目与配额、审计日志查询、仪表盘配置、用户收藏、Webhook 模板、推理评测编排与质量门禁、QuickStart 步骤、漂移 sensor 配置/读数。
+- **核心能力**：项目 5、审计 1、仪表盘 2、收藏 3、Webhook 模板 2、评测 3、QuickStart 1，共 17 个 RPC。
+- **依赖关系**：调用 `InferenceService.Evaluate` 执行评测，调用 `ModelAssetService` 关联模型/血缘；审计与仪表盘数据通过事件异步投影写入，不阻塞业务主链路。
+- **数据表**：`project`、`audit_log`、`dashboard`、`favorite`、`webhook_template`、`sensor`、`inference_evaluation`。
+
+### 4.3 35 张表逐一归属
+
+| # | 表名 | 归属服务 | 用途说明 |
+|---:|---|---|---|
+| 1 | `users` | identity | 用户账号、密码哈希、角色扩展、token 版本 |
+| 2 | `roles` | identity | 角色定义与权限描述 |
+| 3 | `password_reset_tokens` | identity | 密码重置一次性令牌 |
+| 4 | `task` | task | 通用任务主表 |
+| 5 | `task_event` | task | 任务事件流水 |
+| 6 | `concurrency_counter` | task | 并发配额计数 |
+| 7 | `cron_job` | task | 定时任务定义 |
+| 8 | `task_template` | task | 任务模板 |
+| 9 | `cluster` | task | 注册集群信息 |
+| 10 | `queue` | task | 任务队列/调度队列记录 |
+| 11 | `training_job` | training | 训练任务主表 |
+| 12 | `training_job_event` | training | 训练任务事件 |
+| 13 | `training_pipeline` | training | 训练流水线 |
+| 14 | `pipeline_step` | training | 流水线步骤 |
+| 15 | `model_version` | modelasset | 模型版本、权重归档与指标 |
+| 16 | `experiment_data` | modelasset | 实验数据版本与全链路元数据 |
+| 17 | `experiment_lineage` | modelasset | 数据/模型/任务/代码血缘边 |
+| 18 | `export_job` | modelasset | 模型/数据导出任务 |
+| 19 | `inference_service` | inference | 推理服务实例与版本状态 |
+| 20 | `inference_api_key` | inference | 推理 API Key 与作用域 |
+| 21 | `inference_request_log` | inference | 推理请求日志 |
+| 22 | `inference_usage` | inference | 用量统计记录 |
+| 23 | `batch_inference` | inference | 批量推理任务 |
+| 24 | `workspace` | ide | IDE 工作空间 |
+| 25 | `repository` | ide | 仓库及隔离配置 |
+| 26 | `repo_file` | ide | 仓库文件内容 |
+| 27 | `repo_commit` | ide | 提交记录与快照 |
+| 28 | `experiment_run` | ide | IDE 实验运行记录 |
+| 29 | `project` | governance | 项目与配额 |
+| 30 | `audit_log` | governance | 审计日志 |
+| 31 | `dashboard` | governance | 仪表盘配置 |
+| 32 | `favorite` | governance | 用户收藏 |
+| 33 | `webhook_template` | governance | Webhook 模板 |
+| 34 | `sensor` | governance | 漂移监控配置/读数 |
+| 35 | `inference_evaluation` | governance | 推理评测结果与门禁 |
+
+**数据归属规则**：
+
+1. 每张表只有一个写入服务；其他服务只持有逻辑 ID（`model_version_id`、`training_job_id`、`evaluation_id` 等），不建跨服务外键。
+2. 禁止跨服务 SQL JOIN；列表/详情聚合由 BFF 并发调用多个 gRPC 后拼装，或在读多写少场景由服务维护只读投影（经事件更新，且投影表随消费方归属）。
+3. 跨服务写操作采用“本地事务 + Outbox + 幂等消费”；下游失败可重试，不以分布式事务阻塞主链路。
+4. 单服务内仍可使用本地事务与外键（如 `repo_file → repository`、`pipeline_step → training_pipeline`）。
+
+---
+
+## 5. 通信与数据流设计
+
+### 5.1 北向 REST/SSE/OpenAI 兼容
+
+- BFF 保留现有 `/api/v1/**` 137 个操作中的全部对外语义（详细 schema 见 `docs/openapi.yaml`），以及 `/v1/**` OpenAI 兼容网关。
+- `StreamTaskLogs`、`StreamTaskProgress`、`StreamTrainingLogs`、`ChatCompletions`、`DownloadExport` 在 gRPC 层为 server stream，BFF 转为 SSE 或 HTTP chunked 响应，保持前端现有流式消费方式。
+- 鉴权：BFF 校验 JWT / API Key 后，将用户身份、角色、请求 ID 写入 gRPC metadata（`mcp-request-id`、`mcp-user-id`、`mcp-roles`）与 `common.v1.RequestMeta`；领域服务仍做资源归属与角色二次校验（防绕过 BFF 直连）。
+
+### 5.2 东向 gRPC
+
+- 每个服务实现 `gen/<svc>/v1` 中对应 `*Server` 接口，启动时使用 `grpcx.NewServer()` + `grpcx.RegisterHealth(srv, "<svc>")`，监听内部端口（建议 9090）。
+- BFF 与依赖方通过 `grpcx.NewClient(grpcx.ClientConfig{...})` 建连；服务发现用 `dns:///`（K8s Headless Service）或静态 `Endpoints`（本地/测试）。
+- 详细超时、重试、状态码、元数据、版本兼容与流式约定见《gRPC 通信规范与契约说明》。
+
+### 5.3 典型数据流示例
+
+**训练完成 → 模型版本登记**：
+`training-service` 完成训练 → 本地事务更新 `training_job` 状态并写 Outbox（事件 `training.completed`）→ 投递器调用 `ModelAssetService.CreateModelVersion`（幂等键 `training_job_id` + 模型名）→ 成功后记录关联；失败重试按指数退避，管理端可见待重试事件。
+
+**IDE 提交实验运行**：
+`ide-service.CreateExperimentRun` 校验仓库/快照 → 调 `TrainingService.SubmitTraining`（`idempotency_key = run_id`）→ 回填 `training_job_id`；若训练服务超时，ide 以 `run_id` 查询/重试幂等提交，避免重复建任务。
+
+**推理部署模型版本**：
+`inference-service.DeployModelVersion` → 调 `ModelAssetService.GetModelVersion` 校验版本/权重路径 → 创建/更新 `inference_service` → 失败或超时由控制面按幂等键重试；发布/回滚状态事件写 Outbox 供审计与仪表盘消费。
+
+**AI 评测**：
+`governance-service.CreateEvaluation` → 写 `inference_evaluation`（pending）→ 调 `InferenceService.Evaluate` 执行样本集 → 将 `pass_rate`、`avg_latency_ms`、`total_cost` 与门禁阈值比较后写回，并调用 `ModelAssetService` 关联血缘；全过程以 `evaluation_id` 幂等。
+
+---
+
+## 6. 部署架构
+
+### 6.1 目标部署拓扑（Kubernetes）
+
+| 组件 | 部署形态 | 端口/暴露 | 服务发现 | 扩缩容要点 |
+|---|---|---|---|---|
+| BFF / API Gateway | Deployment | 对外 8088/HTTPS（Ingress），metrics/health 保留 | 集群外入口 | 无状态按 QPS/连接数 HPA |
+| identity-service | Deployment | gRPC 9090（ClusterIP） | `dns:///identity-service.<ns>.svc.cluster.local:9090` | 低流量，2 副本 |
+| task-service | Deployment | gRPC 9090 | `dns:///task-service.<ns>.svc.cluster.local:9090` | 随任务数水平扩 |
+| training-service | Deployment | gRPC 9090 | `dns:///training-service.<ns>.svc.cluster.local:9090` | 控制面副本，训练执行器/worker 另行扩缩 |
+| modelasset-service | Deployment | gRPC 9090（`DownloadExport` 流） | `dns:///modelasset-service.<ns>.svc.cluster.local:9090` | 按导出/查询量扩；权重存储用共享对象存储/PVC |
+| inference-service | Deployment（控制面 + Gateway 可同镜像分角色） | gRPC 9090；数据面经 BFF 暴露 `/v1/**` | `dns:///inference-service...`、`dns:///inference-gateway...` | 数据面独立 HPA；控制面低副本 |
+| ide-service | Deployment | gRPC 9090（AI 辅助可能长耗时，单独超时策略） | `dns:///ide-service...` | 按在线用户/IDE 会话扩 |
+| governance-service | Deployment | gRPC 9090 | `dns:///governance-service...` | 按仪表盘/审计查询量扩 |
+| PostgreSQL | 每服务独立库或独立 schema（同实例起步） | 5432 | 连接串由 Secret 注入 | 主从/备份按服务拆分后独立治理 |
+| Redis / 队列 | 共享基础设施，按 key 前缀/队列名隔离 | 6379 | 环境变量 | 训练/任务事件与缓存隔离命名空间 |
+| Prometheus / Grafana | 保留现有监控体系 | — | — | 服务化后每服务暴露 metrics 与 gRPC 指标 |
+
+### 6.2 关键部署约定
+
+1. **服务发现**：K8s 使用 Headless Service（`clusterIP: None`）+ `dns:///`，客户端 `grpcx` 默认 `round_robin` 直接对 Pod IP 负载均衡；本地开发/测试使用静态 `Endpoints` 列表（`mcp-static:///` 内置 resolver）。
+2. **安全**：生产环境必须 TLS/mTLS（`grpcx.ClientConfig.TLS` 非空，`Insecure=false`）；K8s 内用 NetworkPolicy 只允许 BFF 与依赖方访问对应服务端口；Secret 通过环境变量/挂载注入，不入日志。
+3. **健康检查**：每个服务注册 `grpc.health.v1.Health`（`grpcx.RegisterHealth`），readiness/liveness 调 `Check`；优雅下线前 `SetServingStatus(service, NOT_SERVING)` / `Shutdown()`，等待在途 RPC 完成再 `GracefulStop`。
+4. **配置隔离**：每个服务独立 ConfigMap/环境变量；下游地址统一格式 `dns:///<service>.<namespace>.svc.cluster.local:9090`，本地用 `Endpoints`。
+5. **滚动升级与兼容**：gRPC 契约只做向后兼容新增（见 gRPC 规范）；先升级提供方（新增字段/RPC），再升级消费方；回滚只回滚消费方或开关，不删除旧字段。
+6. **数据迁移**：同一 PostgreSQL 起步时按 schema 分：`identity`、`task`、`training`、`modelasset`、`inference`、`ide`、`governance`；迁移脚本按服务归属拆分目录，禁止跨 schema 外键。拆成独立实例时仅替换连接串与迁移任务，不改业务代码。
+
+---
+
+## 7. 分阶段迁移路线图
+
+### Phase 0：契约对齐与通信地基（本轮已完成）
+
+- 路由/RoleTable/Catalog 三向一致，OpenAPI 生成器与 `docs/openapi.yaml` 同步（102 paths / 137 ops）。
+- 8 个 proto 文件、7 服务包、136 RPC 通过 `protoc` 校验并生成 `gen/**` 桩代码。
+- `internal/grpcx` 客户端/服务端基线能力与单测通过。
+- 构建门禁：`make openapi-check`、`make proto-check`、全量 Go/前端测试通过。
+
+**退出标准**：`go test ./...` 通过，`openapi-gen -check` 通过，`protoc` 与 `go build ./gen/...` 通过。
+
+### Phase 1：抽离 identity-service 与 modelasset-service（建议先做）
+
+**理由**：identity 依赖最少；modelasset 是训练/推理/治理/IDE 的共同下游且无下游依赖，适合作为第一个被多方 gRPC 调用的服务，验证契约与通信基线。
+
+1. 在现有代码库为两个服务新增 gRPC server 适配层（复用现有 logic/store，先在同一进程监听内部端口，或以 feature flag 控制进程内/gRPC 调用切换）。
+2. BFF 针对这两域的路由逐步切到 gRPC 客户端；保持 REST 响应完全一致（契约测试 + OpenAPI 不变）。
+3. 拆分数据 schema：为 `users`/`roles`/`password_reset_tokens` 与 `model_version`/`experiment_data`/`experiment_lineage`/`export_job` 建独立 schema/账号；迁移迁移脚本按服务归档。
+4. 加入 gRPC 集成测试：`identity.ValidateToken`、`modelasset.CreateModelVersion`、`DownloadExport` 流、非幂等调用不重试。
+
+**退出标准**：两域路由 100% 经 gRPC；错误码与 REST 契约回归通过；可一键切回进程内实现；无跨 schema 查询。
+
+### Phase 2：抽离 task-service 与 training-service
+
+1. training-service 独立 gRPC server；训练完成通过 Outbox 调 modelasset 注册版本/数据。
+2. task-service 承接任务/Cron/模板/集群；原 `worker`/`scheduler` 通过任务事件与控制面解耦。
+3. ide-service 的 `CreateExperimentRun` 切换到 `TrainingService.SubmitTraining/CancelTraining`（幂等键 `run_id`）。
+4. 审计/仪表盘改为事件投影，移除业务写路径中的同步审计双写。
+
+**退出标准**：训练提交/取消/重试/克隆、流水线、任务日志/进度流经 gRPC 或事件正常；训练→模型登记端到端用例通过；无循环依赖。
+
+### Phase 3：抽离 inference-service（控制面 + 数据面）
+
+1. `InferenceService` 控制面独立；`GatewayService` 数据面独立扩容，OpenAI 兼容 `/v1/**` 由 BFF 转发至数据面。
+2. `ChatCompletions` 流式与 `BatchInference` 在 BFF 转 SSE/HTTP 的链路压测通过。
+3. API Key、用量、请求日志异步落库；限流/配额在 BFF 与数据面双层校验。
+4. governance 的 `Evaluate` 与用量统计切到 gRPC。
+
+**退出标准**：OpenAI 兼容接口回归（请求/SSE/错误格式）通过；数据面独立 HPA 生效；长流不因默认超时被截断。
+
+### Phase 4：抽离 ide-service、governance-service，收敛为 BFF
+
+1. ide-service 独立（文件/提交快照与训练任务解耦）；governance-service 独立（审计/仪表盘/评测/项目）。
+2. 原单体仅保留 BFF（鉴权、路由、聚合、SSE/OpenAI 协议转换、限流）；删除进程内跨域直接调用。
+3. 清理冗余代码与临时开关；按服务拆分 CI 构建矩阵，独立镜像与部署。
+
+**退出标准**：7 个服务均可独立构建/部署/扩缩；BFF 无业务 SQL；全链路可观测（request_id 贯穿）；回滚演练通过。
+
+### 迁移风险与回滚策略
+
+| 风险 | 缓解措施 |
+|---|---|
+| 契约漂移导致前端 4xx/5xx | 三向一致性测试 + `openapi-gen -check` + BFF 契约回归；灰度切流按路由维度 |
+| 跨服务数据不一致 | 本地事务 + Outbox + 幂等键；对账任务（training↔model_version、inference↔model_version） |
+| 延迟放大 | 默认 3s RPC 超时、BFF 聚合并发执行、读多写少缓存；gRPC 连接复用与 `round_robin` |
+| 服务化后故障扩散 | 超时/重试白名单、限流、熔断降级（读多可回退缓存或部分响应）；避免无界重试 |
+| 数据拆分事故 | schema 按服务隔离、先读双写校验再切换、每阶段可回滚连接串；迁移前全量备份 |
+| 回滚困难 | 每阶段 feature flag 支持按领域切回进程内；“先加新路径、后删旧路径”，不原地改契约 |
+
+---
+
+## 8. 验收清单（与拆分目标对应）
+
+- [x] 7 个领域服务边界、职责、数据归属明确，35 张表全部有唯一归属。
+- [x] 8 个 gRPC service 定义、136 个 RPC 的 proto 契约已定稿并通过 `protoc`。
+- [x] `internal/grpcx` 提供服务发现、负载均衡、超时、重试、健康检查、panic 恢复并通过测试。
+- [x] REST 契约（102 paths / 137 ops）由 `docs/openapi.yaml` 固化且可校验漂移。
+- [x] 对外业务行为、路由、错误码在本轮无变更（仅修复缺失路由的 403 与 2 条错误角色）。
+- [ ] 7 个服务物理进程化（Phase 1~4，待后续实施）。
+- [ ] 每服务独立 schema/实例迁移脚本与部署清单（待 Phase 1 起逐步落地）。
+- [ ] BFF 至各服务的 gRPC 集成测试、灰度开关与回滚演练（待各阶段实施）。
+
+> 说明：未勾选项属于**后续物理拆分工作**，本轮不做虚假声明；现有模块化单体可继续独立运行与发布。

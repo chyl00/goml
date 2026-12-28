@@ -1,0 +1,448 @@
+// modelasset-service：模型版本管理、实验数据血缘、导出任务与 MLflow 模型注册/实验追踪适配。
+// 数据归属：model_version、experiment_data、experiment_lineage、export_job；
+//          MLflow 外部存储中的 experiments/runs/registered models 由本服务作为唯一适配入口。
+// 边界：不执行训练/推理；训练完成事件由 training-service 调用 RegisterModelVersion 写入资产。
+syntax = "proto3";
+
+package modelasset.v1;
+
+option go_package = "base/gen/modelasset/v1;modelassetv1";
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "common/v1/common.proto";
+
+service ModelAssetService {
+  // ---- 本地模型版本管理（M1，消融实验/变量控制）----
+  rpc CreateModelVersion(CreateModelVersionRequest) returns (ModelVersion);
+  rpc GetModelVersion(GetModelVersionRequest) returns (ModelVersion);
+  rpc ListModelVersions(ListModelVersionsRequest) returns (ListModelVersionsResponse);
+  rpc CompareAblationGroup(CompareAblationGroupRequest) returns (AblationCompareResponse);
+  rpc ListAblationGroups(ListAblationGroupsRequest) returns (ListAblationGroupsResponse);
+  rpc ArchiveModelVersion(ArchiveModelVersionRequest) returns (ModelVersion);
+
+  // ---- 实验数据全链路关联（M2）----
+  rpc CreateExperimentData(CreateExperimentDataRequest) returns (ExperimentData);
+  rpc GetExperimentData(GetExperimentDataRequest) returns (ExperimentData);
+  rpc ListExperimentData(ListExperimentDataRequest) returns (ListExperimentDataResponse);
+  rpc FindExperimentDataByModel(FindExperimentDataByModelRequest) returns (ListExperimentDataResponse);
+  rpc GetExperimentDataLineage(GetExperimentDataRequest) returns (ExperimentLineageResponse);
+
+  // ---- 导出工具集（M3）----
+  rpc CreateExport(CreateExportRequest) returns (ExportJob);
+  rpc GetExport(GetExportRequest) returns (ExportJob);
+  rpc ListExports(ListExportsRequest) returns (ListExportsResponse);
+  rpc DownloadExport(DownloadExportRequest) returns (stream ExportChunk);
+
+  // ---- MLflow 模型注册表适配 ----
+  rpc RegisterModelFromRun(RegisterModelFromRunRequest) returns (RegisteredModelVersion);
+  rpc ListRegisteredModels(ListRegisteredModelsRequest) returns (ListRegisteredModelsResponse);
+  rpc ListRegisteredModelVersions(ListRegisteredModelVersionsRequest) returns (ListRegisteredModelVersionsResponse);
+  rpc CompareRegisteredModelVersions(CompareRegisteredModelVersionsRequest) returns (CompareRegisteredModelVersionsResponse);
+  rpc TransitionModelStage(TransitionModelStageRequest) returns (RegisteredModelVersion);
+
+  // ---- MLflow 实验/运行追踪适配 ----
+  rpc ListExperiments(ListExperimentsRequest) returns (ListExperimentsResponse);
+  rpc ListExperimentRuns(ListExperimentRunsRequest) returns (ListExperimentRunsResponse);
+  rpc CompareExperimentRuns(CompareExperimentRunsRequest) returns (CompareExperimentRunsResponse);
+  rpc GetRun(GetRunRequest) returns (RunDetail);
+}
+
+// ---------------- 模型版本 ----------------
+
+message ModelVersion {
+  string id = 1;
+  string model_name = 2;
+  string version = 3;
+  string training_job_id = 4;
+  string weight_path = 5;
+  string weight_archive_path = 6;
+  string weight_sha256 = 7;
+  int64 weight_size = 8;
+  string archive_status = 9;               // pending/archived/failed/external
+  google.protobuf.Struct metrics = 10;
+  google.protobuf.Struct hyperparams = 11;
+  string ablation_group = 12;
+  google.protobuf.Struct ablation_vars = 13;
+  string baseline_version_id = 14;
+  string experiment_batch = 15;
+  int32 iteration = 16;
+  string experimenter = 17;
+  string description = 18;
+  google.protobuf.Timestamp created_at = 19;
+}
+
+message AblationGroup {
+  string group = 1;
+  string model_name = 2;
+  int32 version_count = 3;
+  string baseline_version_id = 4;
+  google.protobuf.Timestamp latest_created_at = 5;
+}
+
+message ModelVersionDiff {
+  string field = 1;
+  google.protobuf.Value value1 = 2;
+  google.protobuf.Value value2 = 3;
+  string diff = 4;
+}
+
+message AblationVersionComparison {
+  string version_id = 1;
+  string version = 2;
+  bool is_baseline = 3;
+  repeated ModelVersionDiff diffs = 4;
+  map<string, double> metric_deltas = 5;
+  repeated string changed_metrics = 6;
+}
+
+message AblationCompareResponse {
+  string group = 1;
+  string baseline_id = 2;
+  string baseline_version = 3;
+  repeated ModelVersion versions = 4;
+  repeated ModelVersionDiff diffs = 5;
+  repeated AblationVersionComparison comparisons = 6;
+}
+
+message CreateModelVersionRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;                           // 可选：缺省服务端生成
+  string model_name = 3;
+  string version = 4;                      // 可选：缺省自动生成 vN
+  string training_job_id = 5;
+  string weight_path = 6;
+  google.protobuf.Struct metrics = 7;
+  google.protobuf.Struct hyperparams = 8;
+  string ablation_group = 9;
+  google.protobuf.Struct ablation_vars = 10;
+  string baseline_version_id = 11;
+  string experiment_batch = 12;
+  int32 iteration = 13;
+  string experimenter = 14;
+  string description = 15;
+}
+
+message GetModelVersionRequest {
+  string id = 1;
+}
+
+message ListModelVersionsRequest {
+  string model_name = 1;
+  string ablation_group = 2;
+  string experiment_batch = 3;
+  string experimenter = 4;
+  string training_job_id = 5;
+  string archive_status = 6;
+  int32 iteration_min = 7;
+  int32 iteration_max = 8;
+  string metric_name = 9;
+  double metric_min = 10;
+  double metric_max = 11;
+  common.v1.PageRequest page = 12;
+}
+
+message ListModelVersionsResponse {
+  repeated ModelVersion items = 1;
+  common.v1.PageResponse page = 2;
+}
+
+message CompareAblationGroupRequest {
+  string group = 1;
+  int32 limit = 2;
+}
+
+message ListAblationGroupsRequest {
+  string model_name = 1;
+  int32 limit = 2;
+}
+
+message ListAblationGroupsResponse {
+  repeated AblationGroup items = 1;
+}
+
+message ArchiveModelVersionRequest {
+  string id = 1;
+}
+
+// ---------------- 实验数据 ----------------
+
+message ExperimentData {
+  string id = 1;
+  string data_version = 2;
+  string source_dataset = 3;
+  string source_dataset_version = 4;
+  string model_version_id = 5;
+  string weight_path = 6;
+  google.protobuf.Struct hyperparams = 7;
+  google.protobuf.Struct training_env = 8;
+  string experimenter = 9;
+  google.protobuf.Struct metrics = 10;
+  string experiment_batch = 11;
+  string training_job_id = 12;
+  string code_version = 13;
+  string description = 14;
+  google.protobuf.Timestamp created_at = 15;
+  ModelVersion model_version = 16;        // 服务端补全的关联模型版本
+}
+
+message CreateExperimentDataRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;                           // 可选
+  string data_version = 3;                 // 可选：缺省自动生成 dv-N
+  string source_dataset = 4;
+  string source_dataset_version = 5;
+  string model_version_id = 6;
+  string weight_path = 7;
+  google.protobuf.Struct hyperparams = 8;
+  google.protobuf.Struct training_env = 9;
+  string experimenter = 10;
+  google.protobuf.Struct metrics = 11;
+  string experiment_batch = 12;
+  string training_job_id = 13;
+  string code_version = 14;
+  string description = 15;
+}
+
+message GetExperimentDataRequest {
+  string id = 1;
+}
+
+message ListExperimentDataRequest {
+  string data_version = 1;
+  string source_dataset = 2;
+  string source_dataset_version = 3;
+  string model_version_id = 4;
+  string model_name = 5;
+  string experimenter = 6;
+  string experiment_batch = 7;
+  string training_job_id = 8;
+  string keyword = 9;
+  string hyperparam_name = 10;
+  double hyperparam_min = 11;
+  double hyperparam_max = 12;
+  string metric_name = 13;
+  double metric_min = 14;
+  double metric_max = 15;
+  common.v1.PageRequest page = 16;
+}
+
+message ListExperimentDataResponse {
+  repeated ExperimentData items = 1;
+  common.v1.PageResponse page = 2;
+}
+
+message FindExperimentDataByModelRequest {
+  string model_version_id = 1;
+  int32 limit = 2;
+}
+
+message ExperimentLineageEdge {
+  int64 id = 1;
+  string source_type = 2;
+  string source_id = 3;
+  string target_type = 4;
+  string target_id = 5;
+  string relation = 6;
+  google.protobuf.Struct metadata = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+message ExperimentLineageResponse {
+  ExperimentData experiment_data = 1;
+  ModelVersion model_version = 2;
+  repeated ExperimentLineageEdge relations = 3;
+  repeated ExperimentData related_data = 4;
+}
+
+// ---------------- 导出 ----------------
+
+message ExportJob {
+  string id = 1;
+  string type = 2;                         // model_version/experiment_data/batch
+  repeated string target_ids = 3;
+  string format = 4;                       // zip/tar/tar.gz
+  string dest_path = 5;
+  string status = 6;
+  string result_path = 7;
+  string error = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+
+message CreateExportRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+  string type = 3;
+  repeated string target_ids = 4;
+  string format = 5;
+  string dest_path = 6;
+}
+
+message GetExportRequest {
+  string id = 1;
+}
+
+message ListExportsRequest {
+  common.v1.PageRequest page = 1;
+}
+
+message ListExportsResponse {
+  repeated ExportJob items = 1;
+  common.v1.PageResponse page = 2;
+}
+
+message DownloadExportRequest {
+  string id = 1;
+}
+
+message ExportChunk {
+  string file_name = 1;
+  string content_type = 2;
+  int64 content_length = 3;                // 仅首个 chunk 填充；-1 表示未知
+  bytes data = 4;
+}
+
+// ---------------- MLflow 注册模型 ----------------
+
+message RegisteredModel {
+  string name = 1;
+  string description = 2;
+  google.protobuf.Timestamp created_at = 3;
+  google.protobuf.Timestamp updated_at = 4;
+  repeated RegisteredModelVersion latest_versions = 5;
+}
+
+message RegisteredModelVersion {
+  string name = 1;
+  string version = 2;
+  string run_id = 3;
+  string stage = 4;                        // None/Staging/Production/Archived
+  string source = 5;
+  string description = 6;
+  string status = 7;
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+message RegisterModelFromRunRequest {
+  common.v1.RequestMeta meta = 1;
+  string name = 2;
+  string run_id = 3;
+  string source = 4;
+  string description = 5;
+}
+
+message ListRegisteredModelsRequest {}
+
+message ListRegisteredModelsResponse {
+  repeated RegisteredModel items = 1;
+}
+
+message ListRegisteredModelVersionsRequest {
+  string name = 1;
+}
+
+message ListRegisteredModelVersionsResponse {
+  repeated RegisteredModelVersion items = 1;
+}
+
+message CompareRegisteredModelVersionsRequest {
+  string name = 1;
+  string v1 = 2;
+  string v2 = 3;
+}
+
+message CompareRegisteredModelVersionsResponse {
+  string name = 1;
+  RegisteredModelVersion version1 = 2;
+  RegisteredModelVersion version2 = 3;
+  repeated ModelVersionComparisonItem items = 4;
+}
+
+message ModelVersionComparisonItem {
+  string version = 1;
+  string run_id = 2;
+  double avg_score = 3;
+  double avg_latency_ms = 4;
+  int64 prompt_tokens = 5;
+  int64 completion_tokens = 6;
+  int64 request_count = 7;
+  double total_cost = 8;
+}
+
+message TransitionModelStageRequest {
+  common.v1.RequestMeta meta = 1;
+  string name = 2;
+  string version = 3;
+  string stage = 4;
+  bool archive_existing = 5;
+}
+
+// ---------------- MLflow 实验/运行 ----------------
+
+message Experiment {
+  string id = 1;
+  string name = 2;
+  string artifact_location = 3;
+  string lifecycle_stage = 4;
+}
+
+message RunMetric {
+  string key = 1;
+  double value = 2;
+  int64 timestamp_ms = 3;
+  int32 step = 4;
+}
+
+message RunParam {
+  string key = 1;
+  string value = 2;
+}
+
+message ExperimentRun {
+  string id = 1;
+  string experiment_id = 2;
+  string name = 3;
+  string status = 4;
+  string user_id = 5;
+  repeated RunMetric metrics = 6;
+  repeated RunParam params = 7;
+  map<string, string> tags = 8;
+  google.protobuf.Timestamp start_time = 9;
+  google.protobuf.Timestamp end_time = 10;
+}
+
+message ListExperimentsRequest {}
+
+message ListExperimentsResponse {
+  repeated Experiment items = 1;
+}
+
+message ListExperimentRunsRequest {
+  string experiment_id = 1;                // MLflow 实验 ID 或名称
+  int32 limit = 2;
+}
+
+message ListExperimentRunsResponse {
+  repeated ExperimentRun items = 1;
+}
+
+message CompareExperimentRunsRequest {
+  string experiment_id = 1;
+  repeated string run_ids = 2;
+}
+
+message CompareExperimentRunsResponse {
+  repeated ExperimentRun items = 1;
+}
+
+message GetRunRequest {
+  string run_id = 1;
+}
+
+message RunDetail {
+  ExperimentRun run = 1;
+  repeated ModelVersion registered_models = 2;
+  repeated RegisteredModelVersion mlflow_versions = 3;
+}

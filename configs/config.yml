@@ -1,5 +1,8 @@
 # Mini Compute Platform 配置文件
 # 优先级：环境变量 > config.yml > 默认值
+# 运行环境：development / staging / production（APP_ENV 覆盖；production 启用启动安全校验）
+environment: "development"
+
 # 复制为 config.yml 后按需修改，或通过 CONFIG_PATH 指定其他路径
 
 database:
@@ -11,6 +14,8 @@ database:
   sslmode: "disable"
 
 addr: ":8080"
+# HTTP 请求超时（毫秒，默认 300000）：SSE 路由通过 rest.WithSSE() 与 Accept: text/event-stream 跳过该超时
+# timeout: 300000
 
 k8s:
   namespace: "default" # Job 下发目标命名空间
@@ -66,11 +71,18 @@ training:
   namespace: "" # 空 = 复用 k8s.namespace
   timeoutSeconds: 3600
   defaultBackoffLimit: 2
-  checkpointInterval: 0 # Spot 续训：每隔 N 步写 checkpoint（0=不自动写，Spot 任务建议设 100~500）
+  checkpointInterval: 1 # 每 N 个 epoch 保存 checkpoint（并上传 MinIO）
+  modelDir: "/opt/ml/model" # SageMaker SM_MODEL_DIR / Vertex AIP_MODEL_DIR
+  datasetDir: "/opt/ml/input/data/train" # SM_CHANNEL_TRAIN / AIP_DATASET_TRAIN
+  validationDir: "/opt/ml/input/data/validation" # SM_CHANNEL_VALIDATION / AIP_DATASET_VALIDATION
+  outputDir: "/opt/ml/output/data" # SM_OUTPUT_DATA_DIR / AIP_OUTPUT_DIR
+  checkpointDir: "/opt/ml/checkpoints" # AIP_CHECKPOINT_DIR
+  storageUri: "" # AIP_STORAGE_URI（Vertex 可选）
+  modelBucket: "models" # 模型制品对象存储 bucket
 
 # 阶段 C：推理网关（OpenAI 兼容入口 /v1/*）
 gateway:
-  apiKeys: "sk-mini-inference-dev" # 逗号分隔多个 API Key；空 = dev 模式不鉴权
+  apiKeys: "" # 逗号分隔多个 API Key，必须通过 GATEWAY_API_KEYS 注入随机值；留空时默认拒绝启动（fail-closed），本地开发需显式设置 gateway.allowAnonymous: true
   timeoutSeconds: 120 # 单次推理超时（含流式总时长）
   queueTimeoutMs: 2000 # 并发满时排队等待毫秒数，超时返回 429
   defaultMaxConcurrency: 8 # 单模型默认并发上限（InferenceService.maxConcurrency 可覆盖）
@@ -113,8 +125,13 @@ gateway:
   # 模型别名目录：bindings 顺序即 fallback 顺序；Weight 用于灰度/Canary 加权
   models:
     - alias: qwen-7b
+      description: "本地 vLLM 部署的 Qwen2 7B 对话模型，适合私有化推理与成本敏感场景"
+      modelType: chat
       capabilities: [chat, completion]
       contextWindow: 4096
+      maxOutput: 2048
+      rateLimitRpm: 60
+      version: "qwen2-7b-instruct"
       bindings:
         - provider: vllm
           upstreamModel: qwen-7b
@@ -122,16 +139,26 @@ gateway:
           inputPricePerMillion: 0
           outputPricePerMillion: 0
     - alias: mock-model
+      description: "本地 Mock 上游，用于联调、压测与网关路由验证（不产生外部调用成本）"
+      modelType: chat
       capabilities: [chat, completion]
       contextWindow: 32768
+      maxOutput: 4096
+      rateLimitRpm: 600
+      version: "mock-v1"
       bindings:
         - provider: mock-local
           weight: 100
           inputPricePerMillion: 0
           outputPricePerMillion: 0
     - alias: qwen2.5-0.5b-instruct
+      description: "轻量级 Qwen2.5 0.5B 指令模型，本地优先并支持向百炼小流量灰度"
+      modelType: chat
       capabilities: [chat, completion]
       contextWindow: 32768
+      maxOutput: 4096
+      rateLimitRpm: 60
+      version: "qwen2.5-0.5b-instruct"
       bindings:
         - provider: local # PG 中 Running 的 InferenceService（本地 vLLM）
           weight: 90
@@ -145,8 +172,13 @@ gateway:
           outputPricePerMillion: 0.6
           cachedPricePerMillion: 0.06
     - alias: qwen-plus
+      description: "阿里云百炼 Qwen-Plus，长上下文通用推理，适合复杂问答与工具调用"
+      modelType: chat
       capabilities: [chat, completion, reasoning]
       contextWindow: 131072
+      maxOutput: 8192
+      rateLimitRpm: 600
+      version: "qwen-plus"
       bindings:
         - provider: bailian
           upstreamModel: qwen-plus
@@ -156,11 +188,28 @@ gateway:
           cachedPricePerMillion: 0.2
 
 # AI 辅助配置
+# 免费 AI 辅助默认走 60 服务器本地 vLLM（OpenAI 兼容，模型别名 qwen-7b，价格 0）；
+# 如需使用百炼等云端模型，可在白名单中追加并在 gateway.providers 注入对应 API Key。
 ai:
-  assistModel: "qwen-plus" # AI 代码补全/修复/生成/解释使用的模型名（需在 gateway.models 中注册）
+  assistModel: "qwen-7b" # AI 代码补全/修复/生成/解释/审查/对话使用的默认模型（需在 gateway.models 中注册）
+  allowedModels: ["qwen-7b"] # AI 辅助可选模型白名单（空=允许 gateway.models 全部；限定免费本地模型防误用付费云端）
+  assistMaxTokens: 2048 # 单次生成默认最大 tokens（请求可覆盖，范围 128-8192）
+  perUserRpm: 20 # 每用户每分钟请求上限（免费共享 GPU 防滥用；0=不限）
+  perUserConcurrency: 2 # 每用户并发上限（避免单用户占满网关并发槽；0=不限）
+  perUserDailyTokens: 200000 # 每用户每日 token 预算（prompt+completion；0=不限）
+  requestTimeoutSeconds: 90 # 单次 LLM 调用超时（秒，0=继承网关 provider 超时）
+  webSearchEnabled: true # 是否允许 AI 助手联网检索（检索 DuckDuckGo HTML 入口，失败自动降级）
+  webSearchEndpoint: "https://html.duckduckgo.com/html/" # 搜索入口地址
+  webSearchTimeoutSeconds: 8 # 单次检索超时（秒）
 
 # 分布式追踪（OpenTelemetry）
 tracing:
   enabled: false # 开启后需配置 OTEL_EXPORTER_OTLP_ENDPOINT（OTLP gRPC）或 exporter=stdout（本地调试）
   exporter: "" # stdout | 空（OTLP）
   sampleRatio: 1.0 # 采样率（生产建议 0.1~1.0）
+
+# 运维端点访问控制（/metrics 与 Swagger/OpenAPI 文档）
+# production 时 /metrics 未配置 metricsToken 会 fail-closed（403），Swagger/OpenAPI 默认关闭。
+# observability:
+#   metricsToken: ""          # 建议通过 OBSERVABILITY_METRICS_TOKEN 注入；Prometheus 侧配置 Authorization: Bearer <token>
+#   docsEnabled: false        # 不配置时：development=true / production=false；可显式覆盖（谨慎在生产开启）

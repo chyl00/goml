@@ -1,14 +1,17 @@
-// inference-service：推理与网关域（推理服务管理 / OpenAI 兼容网关 / 用量 / API Key / 评测 / Playground）。
-// 数据归属：inference_service, inference_api_key, inference_usage, inference_request_log, inference_evaluation
+// inference-service：推理服务控制面 + OpenAI 兼容网关数据面。
+// 数据归属：inference_service、inference_api_key、inference_request_log、inference_usage、batch_inference。
+// 依赖：modelasset-service（模型版本/血缘查询）、K8s（推理工作负载）、上游 LLM Provider。
+// 说明：管理端 REST 由 BFF 鉴权后调用 InferenceService；/v1/* 数据面由推理 API Key 鉴权后调用 GatewayService。
 syntax = "proto3";
 
 package inference.v1;
 
 option go_package = "base/gen/inference/v1;inferencev1";
 
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
 import "common/v1/common.proto";
 
-// 推理服务生命周期管理
 service InferenceService {
   rpc SubmitInferenceService(SubmitInferenceServiceRequest) returns (InferenceServiceInfo);
   rpc GetInferenceService(GetInferenceServiceRequest) returns (InferenceServiceInfo);
@@ -18,19 +21,44 @@ service InferenceService {
   rpc ScaleInferenceService(ScaleInferenceServiceRequest) returns (InferenceServiceInfo);
   rpc ReleaseInferenceService(ReleaseInferenceServiceRequest) returns (InferenceServiceInfo);
   rpc RollbackInferenceService(RollbackInferenceServiceRequest) returns (InferenceServiceInfo);
+  rpc DeployModelVersion(DeployModelVersionRequest) returns (InferenceServiceInfo);
+  rpc GetInferenceLineage(GetInferenceServiceRequest) returns (InferenceLineageResponse);
+  // 内部评测执行引擎：由 governance-service 的评测任务编排调用，结果回写 governance 的 inference_evaluation。
+  rpc Evaluate(EvaluateRequest) returns (EvaluateResponse);
 }
 
-// 网关运行时（OpenAI 兼容入口 / 统计 / 用量 / API Key / 评测 / Playground）
 service GatewayService {
-  rpc ChatCompletions(ChatCompletionsRequest) returns (stream ChatCompletionChunk);
-  rpc GetGatewayStats(GetGatewayStatsRequest) returns (GatewayStats);
+  // OpenAI 兼容数据面
+  rpc ChatCompletions(ChatCompletionRequest) returns (stream ChatCompletionChunk);
+  rpc Models(ModelsRequest) returns (ModelsResponse);
+  rpc BatchInference(BatchInferenceRequest) returns (BatchInferenceResponse);
+  rpc GetBatchInference(GetBatchInferenceRequest) returns (BatchInferenceStatus);
+
+  // 网关治理与用量
+  rpc GetGatewayStats(GetGatewayStatsRequest) returns (GatewayStatsResponse);
+  rpc ListRequestLogs(ListRequestLogsRequest) returns (ListRequestLogsResponse);
   rpc ListUsage(ListUsageRequest) returns (ListUsageResponse);
+  rpc GetUsageSummary(GetUsageSummaryRequest) returns (UsageSummary);
+  rpc GetCanaryStats(GetCanaryStatsRequest) returns (CanaryStatsResponse);
+  rpc ListProviders(ListProvidersRequest) returns (ListProvidersResponse);
+  rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+  rpc Playground(PlaygroundRequest) returns (PlaygroundResponse);
+
+  // 推理 API Key 管理
   rpc CreateAPIKey(CreateAPIKeyRequest) returns (APIKey);
   rpc ListAPIKeys(ListAPIKeysRequest) returns (ListAPIKeysResponse);
   rpc RevokeAPIKey(RevokeAPIKeyRequest) returns (common.v1.Empty);
-  rpc Playground(PlaygroundRequest) returns (PlaygroundResponse);
-  rpc CreateEvaluation(CreateEvaluationRequest) returns (Evaluation);
-  rpc GetEvaluation(GetEvaluationRequest) returns (Evaluation);
+}
+
+// ---------------- 推理服务 ----------------
+
+message AutoscalingConfig {
+  bool enabled = 1;
+  int32 target_latency_ms = 2;
+  int32 target_concurrency = 3;
+  double target_gpu_cache_usage = 4;
+  int32 scale_up_cooldown_seconds = 5;
+  int32 scale_down_after_seconds = 6;
 }
 
 message InferenceServiceInfo {
@@ -38,36 +66,8 @@ message InferenceServiceInfo {
   string name = 2;
   string model_name = 3;
   string model_version = 4;
-  string engine = 5;
-  string backend = 6;
-  string image = 7;
-  int32 port = 8;
-  int32 replicas = 9;
-  int32 min_replicas = 10;
-  int32 max_replicas = 11;
-  int32 gpu_per_replica = 12;
-  map<string, string> env = 13;
-  string endpoint = 14;
-  string service_type = 15;
-  int32 node_port = 16;
-  string health_path = 17;
-  int32 max_concurrency = 18;
-  string crd_name = 19;
-  string phase = 20;
-  int32 ready_replicas = 21;
-  int32 current_replicas = 22;
-  string message = 23;
-  string submitter = 24;
-  string created_at = 25;
-  string updated_at = 26;
-}
-message SubmitInferenceServiceRequest {
-  string id = 1;                  // 必填：幂等键
-  string name = 2;
-  string model_name = 3;          // 必填：网关路由键（唯一）
-  string model_version = 4;
-  string engine = 5;              // vllm | openai-compatible | mock
-  string backend = 6;             // k8s | external
+  string engine = 5;                       // vllm/openai-compatible/mock
+  string backend = 6;                      // k8s/external
   string image = 7;
   repeated string command = 8;
   repeated string args = 9;
@@ -83,89 +83,159 @@ message SubmitInferenceServiceRequest {
   int32 node_port = 19;
   string health_path = 20;
   int32 max_concurrency = 21;
-  string submitter = 22;
-}
-message GetInferenceServiceRequest { string id = 1; }
-message ListInferenceServicesRequest { common.v1.PageRequest page = 1; }
-message ListInferenceServicesResponse { repeated InferenceServiceInfo items = 1; }
-message UpdateInferenceServiceRequest {
-  string id = 1;
-  string name = 2;
-  string model_name = 3;
-  string model_version = 4;
-  string image = 5;
-  int32 replicas = 6;
-  map<string, string> env = 7;
-}
-message DeleteInferenceServiceRequest { string id = 1; }
-message ScaleInferenceServiceRequest { string id = 1; int32 replicas = 2; }
-message ReleaseInferenceServiceRequest { string id = 1; }
-message RollbackInferenceServiceRequest { string id = 1; }
-
-message ChatMessage { string role = 1; string content = 2; }
-message ChatCompletionsRequest {
-  string model = 1;
-  repeated ChatMessage messages = 2;
-  double temperature = 3;
-  int32 max_tokens = 4;
-  bool stream = 5;
-  string api_key = 6;             // 经 metadata 亦可传递，body 兼容 OpenAI 协议
-}
-message ChatCompletionChunk {
-  string id = 1;
-  string model = 2;
-  string delta = 3;
-  bool done = 4;
-  int32 prompt_tokens = 5;
-  int32 completion_tokens = 6;
-  double latency_ms = 7;
+  AutoscalingConfig autoscaling = 22;
+  string crd_name = 23;
+  string phase = 24;
+  int32 ready_replicas = 25;
+  int32 current_replicas = 26;
+  string message = 27;
+  string submitter = 28;
+  string model_version_ref = 29;
+  string source_run_id = 30;
+  string previous_model_version = 31;
+  string previous_model_version_ref = 32;
+  string previous_source_run_id = 33;
+  string previous_image = 34;
+  string training_image = 35;
+  string checkpoint_sha256 = 36;
+  google.protobuf.Timestamp created_at = 37;
+  google.protobuf.Timestamp updated_at = 38;
 }
 
-message GetGatewayStatsRequest {}
-message GatewayStats { map<string, ModelTrafficSnapshot> models = 1; }
-message ModelTrafficSnapshot {
-  string model = 1;
-  int32 inflight = 2;
-  int32 queue_depth = 3;
-  double p95_latency_ms = 4;
-  double avg_ttft_ms = 5;
-  double avg_tpot_ms = 6;
-  int64 requests = 7;
-  int64 errors = 8;
-  int64 tokens = 9;
-  string last_request_at = 10;
-}
-
-message ListUsageRequest { common.v1.PageRequest page = 1; }
-message ListUsageResponse { repeated UsageRecord items = 1; }
-message UsageRecord {
-  int64 id = 1;
-  string request_id = 2;
-  string provider = 3;
-  string model = 4;
+message SubmitInferenceServiceRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;                           // 幂等键
+  string name = 3;
+  string model_name = 4;
   string model_version = 5;
-  string service_id = 6;
-  string api_key_id = 7;
-  string project = 8;
-  int32 prompt_tokens = 9;
-  int32 completion_tokens = 10;
-  int32 cached_tokens = 11;
-  double input_cost = 12;
-  double output_cost = 13;
-  double total_cost = 14;
-  double latency_ms = 15;
-  double ttft_ms = 16;
-  double tpot_ms = 17;
-  int32 status = 18;
-  bool stream = 19;
-  string error = 20;
-  string created_at = 21;
+  string engine = 6;
+  string backend = 7;
+  string image = 8;
+  repeated string command = 9;
+  repeated string args = 10;
+  int32 port = 11;
+  int32 replicas = 12;
+  int32 min_replicas = 13;
+  int32 max_replicas = 14;
+  int32 gpu_per_replica = 15;
+  map<string, string> resources = 16;
+  map<string, string> env = 17;
+  string endpoint = 18;
+  string service_type = 19;
+  int32 node_port = 20;
+  string health_path = 21;
+  int32 max_concurrency = 22;
+  AutoscalingConfig autoscaling = 23;
+  string model_version_ref = 24;
+  string source_run_id = 25;
 }
+
+message UpdateInferenceServiceRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+  string name = 3;
+  string model_name = 4;
+  string model_version = 5;
+  string engine = 6;
+  string backend = 7;
+  string image = 8;
+  repeated string command = 9;
+  repeated string args = 10;
+  int32 port = 11;
+  int32 replicas = 12;
+  int32 min_replicas = 13;
+  int32 max_replicas = 14;
+  int32 gpu_per_replica = 15;
+  map<string, string> resources = 16;
+  map<string, string> env = 17;
+  string endpoint = 18;
+  string service_type = 19;
+  int32 node_port = 20;
+  string health_path = 21;
+  int32 max_concurrency = 22;
+  AutoscalingConfig autoscaling = 23;
+  string model_version_ref = 24;
+  string source_run_id = 25;
+}
+
+message GetInferenceServiceRequest {
+  string id = 1;
+}
+
+message ListInferenceServicesRequest {
+  common.v1.PageRequest page = 1;
+}
+
+message ListInferenceServicesResponse {
+  repeated InferenceServiceInfo items = 1;
+  common.v1.PageResponse page = 2;
+}
+
+message DeleteInferenceServiceRequest {
+  string id = 1;
+}
+
+message ScaleInferenceServiceRequest {
+  string id = 1;
+  int32 replicas = 2;
+}
+
+message ReleaseInferenceServiceRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+  string model_version = 3;
+  string model_version_ref = 4;
+  string source_run_id = 5;
+  string image = 6;
+  repeated string args = 7;
+  map<string, string> env = 8;
+  int32 replicas = 9;
+  int32 max_concurrency = 10;
+  AutoscalingConfig autoscaling = 11;
+}
+
+message RollbackInferenceServiceRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+}
+
+message DeployModelVersionRequest {
+  common.v1.RequestMeta meta = 1;
+  string model_name = 2;
+  string version = 3;
+  string id = 4;                           // 可选：指定服务 ID（幂等/更新已有服务）
+  string name = 5;
+  string engine = 6;
+  string backend = 7;
+  string image = 8;
+  repeated string args = 9;
+  map<string, string> env = 10;
+  string endpoint = 11;
+  int32 replicas = 12;
+  int32 min_replicas = 13;
+  int32 max_replicas = 14;
+  int32 gpu_per_replica = 15;
+  int32 max_concurrency = 16;
+  AutoscalingConfig autoscaling = 17;
+}
+
+message InferenceLineageResponse {
+  string service_id = 1;
+  string model_name = 2;
+  string model_version = 3;
+  string model_version_ref = 4;
+  string source_run_id = 5;
+  google.protobuf.Struct mlflow_run = 6;
+  google.protobuf.Struct mlflow_model_versions = 7;
+  string warning = 8;
+}
+
+// ---------------- 推理 API Key / 用量 ----------------
 
 message APIKey {
   string id = 1;
   string name = 2;
-  string key_prefix = 3;
+  string key = 3;                          // 仅创建时返回明文
   string project = 4;
   repeated string scopes = 5;
   repeated string allowed_models = 6;
@@ -173,26 +243,159 @@ message APIKey {
   int32 rpm_limit = 8;
   int32 tpm_limit = 9;
   int64 token_budget = 10;
-  bool enabled = 11;
-  string expires_at = 12;
-  string created_by = 13;
-  string created_at = 14;
-  string api_key = 15;            // 明文仅创建时返回一次
+  int64 used_tokens = 11;
+  bool enabled = 12;
+  google.protobuf.Timestamp expires_at = 13;
+  string created_by = 14;
+  google.protobuf.Timestamp created_at = 15;
 }
+
 message CreateAPIKeyRequest {
-  string name = 1;
-  string project = 2;
-  repeated string scopes = 3;
-  repeated string allowed_models = 4;
-  repeated string allowed_projects = 5;
-  int32 rpm_limit = 6;
-  int32 tpm_limit = 7;
-  int64 token_budget = 8;
-  string created_by = 9;
+  common.v1.RequestMeta meta = 1;
+  string name = 2;
+  string project = 3;
+  repeated string scopes = 4;
+  repeated string allowed_models = 5;
+  repeated string allowed_projects = 6;
+  int32 rpm_limit = 7;
+  int32 tpm_limit = 8;
+  int64 token_budget = 9;
+  google.protobuf.Timestamp expires_at = 10;
 }
-message ListAPIKeysRequest { string project = 1; common.v1.PageRequest page = 2; }
-message ListAPIKeysResponse { repeated APIKey items = 1; }
-message RevokeAPIKeyRequest { string id = 1; }
+
+message ListAPIKeysRequest {
+  string project = 1;
+  common.v1.PageRequest page = 2;
+}
+
+message ListAPIKeysResponse {
+  repeated APIKey items = 1;
+}
+
+message RevokeAPIKeyRequest {
+  string id = 1;
+}
+
+message UsageRecord {
+  string id = 1;
+  string api_key_id = 2;
+  string project = 3;
+  string model = 4;
+  string provider = 5;
+  int64 prompt_tokens = 6;
+  int64 completion_tokens = 7;
+  double total_cost = 8;                   // USD
+  google.protobuf.Timestamp created_at = 9;
+}
+
+message ListUsageRequest {
+  int32 limit = 1;
+}
+
+message ListUsageResponse {
+  repeated UsageRecord items = 1;
+}
+
+message GetUsageSummaryRequest {
+  string project = 1;
+}
+
+message UsageSummary {
+  int64 total_requests = 1;
+  int64 prompt_tokens = 2;
+  int64 completion_tokens = 3;
+  double total_cost = 4;
+  map<string, double> cost_by_model = 5;
+}
+
+message InferenceRequestLog {
+  int64 id = 1;
+  string api_key_id = 2;
+  string project = 3;
+  string model = 4;
+  string provider = 5;
+  int32 status = 6;
+  double latency_ms = 7;
+  int32 prompt_tokens = 8;
+  int32 completion_tokens = 9;
+  double total_cost = 10;
+  google.protobuf.Timestamp created_at = 11;
+}
+
+message ListRequestLogsRequest {
+  int32 limit = 1;
+  string model = 2;
+}
+
+message ListRequestLogsResponse {
+  repeated InferenceRequestLog items = 1;
+}
+
+message ModelSnapshot {
+  string model = 1;
+  string provider = 2;
+  int64 requests = 3;
+  int64 errors = 4;
+  double error_rate = 5;
+  double avg_latency_ms = 6;
+}
+
+message GatewayStatsResponse {
+  map<string, ModelSnapshot> models = 1;
+}
+
+message GetGatewayStatsRequest {}
+
+message GetCanaryStatsRequest {
+  string model = 1;
+  string provider = 2;
+}
+
+message CanaryStatsResponse {
+  string model = 1;
+  string provider = 2;
+  int32 requests = 3;
+  int32 errors = 4;
+  double error_rate = 5;
+  double avg_latency_ms = 6;
+}
+
+// ---------------- Chat / Playground / 批量推理 ----------------
+
+message ChatMessage {
+  string role = 1;                         // system/user/assistant
+  string content = 2;
+}
+
+message ChatCompletionRequest {
+  string model = 1;
+  repeated ChatMessage messages = 2;
+  double temperature = 3;
+  int32 max_tokens = 4;
+  bool stream = 5;
+}
+
+message ChatCompletionChunk {
+  string id = 1;
+  string model = 2;
+  string delta = 3;
+  bool done = 4;
+  int32 prompt_tokens = 5;
+  int32 completion_tokens = 6;
+}
+
+message ModelsRequest {}
+
+message OpenAIModel {
+  string id = 1;
+  string object = 2;
+  string owned_by = 3;
+}
+
+message ModelsResponse {
+  string object = 1;
+  repeated OpenAIModel data = 2;
+}
 
 message PlaygroundRequest {
   string model = 1;
@@ -200,6 +403,7 @@ message PlaygroundRequest {
   double temperature = 3;
   int32 max_tokens = 4;
 }
+
 message PlaygroundResponse {
   string content = 1;
   string model = 2;
@@ -210,21 +414,111 @@ message PlaygroundResponse {
   double total_cost = 7;
 }
 
-message Evaluation {
-  string id = 1;
-  string model = 2;
-  string status = 3;
-  int32 total_samples = 4;
-  double pass_rate = 5;
-  double avg_latency_ms = 6;
-  string created_at = 7;
+message BatchInferenceRequest {
+  common.v1.RequestMeta meta = 1;
+  string api_key_id = 2;
+  string client_ip = 3;
+  repeated PlaygroundRequest items = 4;
 }
-message CreateEvaluationRequest {
+
+message BatchInferenceResponse {
+  string batch_id = 1;
+  int32 count = 2;
+}
+
+message GetBatchInferenceRequest {
+  string batch_id = 1;
+  string api_key_id = 2;
+}
+
+message BatchResult {
+  int32 index = 1;
+  string model = 2;
+  string provider = 3;
+  string content = 4;
+  int32 status = 5;
+  double latency_ms = 6;
+  int32 prompt_tokens = 7;
+  int32 completion_tokens = 8;
+  string error = 9;
+}
+
+message BatchInferenceStatus {
+  string batch_id = 1;
+  string status = 2;                       // pending/running/completed/failed
+  int32 total = 3;
+  int32 completed = 4;
+  int32 succeeded = 5;
+  int32 failed = 6;
+  repeated BatchResult results = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+message ProviderInfo {
+  string name = 1;
+  string type = 2;
+  string base_url = 3;
+  bool healthy = 4;
+  bool disabled = 5;
+  repeated string models = 6;
+}
+
+message ModelInfo {
+  string id = 1;
+  string provider = 2;
+  int32 context_window = 3;
+  double input_price_per_million = 4;
+  double output_price_per_million = 5;
+  repeated string capabilities = 6;
+}
+
+message ListProvidersRequest {}
+
+message ListProvidersResponse {
+  repeated ProviderInfo items = 1;
+}
+
+message ListModelsRequest {}
+
+message ListModelsResponse {
+  repeated ModelInfo items = 1;
+}
+
+// ---------------- 评测执行（治理服务编排） ----------------
+
+message EvalSampleRequest {
+  string prompt = 1;
+  string expected = 2;
+  string input = 3;
+  string reference = 4;
+}
+
+message EvaluateRequest {
   string model = 1;
-  repeated string samples = 2;
+  repeated EvalSampleRequest samples = 2;
   int32 max_tokens = 3;
   double temperature = 4;
-  double pass_rate_min = 5;
-  double avg_latency_max_ms = 6;
 }
-message GetEvaluationRequest { string id = 1; }
+
+message EvalSampleResult {
+  int32 index = 1;
+  string prompt = 2;
+  string expected = 3;
+  string output = 4;
+  double score = 5;
+  bool passed = 6;
+  double latency_ms = 7;
+  double cost = 8;
+  string error = 9;
+}
+
+message EvaluateResponse {
+  string model = 1;
+  int32 total_samples = 2;
+  int32 passed_samples = 3;
+  double pass_rate = 4;
+  double avg_score = 5;
+  double avg_latency_ms = 6;
+  double total_cost = 7;
+  repeated EvalSampleResult samples = 8;
+}

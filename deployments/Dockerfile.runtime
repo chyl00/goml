@@ -1,13 +1,24 @@
-# Mini Compute Platform — 运行时镜像（预构建二进制，无需 Go 编译）
-# 本地构建：go build -o bin/server ./cmd/server（前端 dist 已 go:embed 内嵌）
-# 60 服务器：docker compose up -d 直接使用此镜像
+# Mini Compute Platform — 自包含生产镜像（前端构建 → Go 编译内嵌 → distroless 运行）
+# 修复：原实现仅 COPY bin/server，干净检出/CI 无预构建二进制时镜像构建必败。
+FROM node:24-alpine AS web-builder
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+FROM golang:1.26 AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+COPY --from=web-builder /src/web/dist ./web/dist
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /server ./cmd/server
 
 FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=builder /server /server
+COPY --from=builder /src/configs/config.yml /configs/config.yml
 
-COPY bin/server /server
-COPY configs/config.yml /configs/config.yml
-
-EXPOSE 8080
+EXPOSE 8088
 USER nonroot:nonroot
-
 ENTRYPOINT ["/server"]

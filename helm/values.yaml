@@ -34,7 +34,8 @@ server:
 
   # 额外环境变量（如 JWT secret / OTel 端点）
   extraEnv:
-    AUTH_SECRET: ""
+    AUTH_SECRET: ""   # 必填：JWT 签名密钥（Helm 渲染时 required 校验）
+    GATEWAY_API_KEYS: ""  # 必填：推理网关 API Key（逗号分隔）
     OTEL_EXPORTER_OTLP_ENDPOINT: "" # 追踪导出端点（tracing.enabled=true 时注入，如 http://otel-collector:4317）
     OTEL_EXPORTER_OTLP_INSECURE: "true"
 
@@ -95,7 +96,7 @@ migrate:
 # ---- ConfigMap（server 配置）----
 configmap:
   # scheduler 配置
-  simulate: true
+  simulate: false
   tickInterval: 500
   terminalTTLHours: 24
   cronEnabled: true

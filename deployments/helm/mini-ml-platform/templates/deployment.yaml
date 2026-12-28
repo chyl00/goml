@@ -45,6 +45,13 @@ spec:
               value: {{ if .Values.postgresql.enabled }}"postgres"{{ else }}"{{ .Values.externalDatabase.user }}"{{ end }}
             - name: DB_NAME
               value: {{ if .Values.postgresql.enabled }}"compute"{{ else }}"{{ .Values.externalDatabase.dbname }}"{{ end }}
+            {{- if .Values.postgresql.enabled }}
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "mini-ml-platform.fullname" . }}-secret
+                  key: postgres-password
+            {{- end }}
             - name: REDIS_ADDR
               value: {{ if .Values.redis.enabled }}{{ include "mini-ml-platform.redis.fullname" . }}:6379{{ else }}"{{ .Values.externalRedis.host }}:6379"{{ end }}
             - name: ADDR
@@ -59,7 +66,9 @@ spec:
             - name: SCHEDULER_CRON_ENABLED
               value: {{ .Values.server.env.schedulerCronEnabled | quote }}
             - name: GATEWAY_API_KEYS
-              value: {{ .Values.server.env.gatewayApiKeys | quote }}
+              value: {{ required "server.env.gatewayApiKeys is required" .Values.server.env.gatewayApiKeys | quote }}
+            - name: GATEWAY_ALLOW_ANONYMOUS
+              value: {{ .Values.server.env.gatewayAllowAnonymous | default "false" | quote }}
             - name: GATEWAY_QUEUE_TIMEOUT_MS
               value: {{ .Values.server.env.gatewayQueueTimeoutMs | quote }}
             - name: MLFLOW_TRACKING_URI
@@ -88,6 +97,11 @@ spec:
               value: "postgres"
             - name: DB_NAME
               value: "compute"
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "mini-ml-platform.fullname" . }}-secret
+                  key: postgres-password
           restartPolicy: Never
       {{- end }}
 ---
@@ -119,4 +133,11 @@ spec:
               value: {{ if .Values.postgresql.enabled }}"postgres"{{ else }}"{{ .Values.externalDatabase.user }}"{{ end }}
             - name: DB_NAME
               value: {{ if .Values.postgresql.enabled }}"compute"{{ else }}"{{ .Values.externalDatabase.dbname }}"{{ end }}
+            {{- if .Values.postgresql.enabled }}
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "mini-ml-platform.fullname" . }}-secret
+                  key: postgres-password
+            {{- end }}
 {{- end }}

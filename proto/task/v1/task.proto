@@ -1,42 +1,70 @@
-// task-service：算力任务域（任务 / 定时任务 / 模板 / 队列 / 集群 / 调度统计）。
-// 数据归属：task, cron_job, task_template, queue, cluster, task_sensor
+// task-service：通用计算任务、Cron、任务模板、集群注册与任务统计。
+// 数据归属：task、task_event、concurrency_counter、cron_job、task_template、cluster、queue。
+// 边界：不负责训练作业（training-service）与推理服务（inference-service）；
+//       queue 仅作为本服务内部调度数据，不直接对外暴露 RPC。
 syntax = "proto3";
 
 package task.v1;
 
 option go_package = "base/gen/task/v1;taskv1";
 
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
 import "common/v1/common.proto";
 
 service TaskService {
-  // ---- 任务 ----
   rpc SubmitTask(SubmitTaskRequest) returns (Task);
   rpc GetTask(GetTaskRequest) returns (Task);
   rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
   rpc CancelTask(CancelTaskRequest) returns (Task);
   rpc StreamTaskLogs(StreamTaskLogsRequest) returns (stream LogChunk);
   rpc StreamTaskProgress(StreamTaskProgressRequest) returns (stream ProgressEvent);
+  rpc GetTaskDAG(GetTaskRequest) returns (TaskDAG);
   rpc GetTaskStats(GetTaskStatsRequest) returns (TaskStats);
 
-  // ---- 定时任务 ----
+  // Cron
   rpc CreateCronJob(CreateCronJobRequest) returns (CronJob);
   rpc GetCronJob(GetCronJobRequest) returns (CronJob);
   rpc ListCronJobs(ListCronJobsRequest) returns (ListCronJobsResponse);
   rpc DeleteCronJob(DeleteCronJobRequest) returns (common.v1.Empty);
 
-  // ---- 任务模板 ----
+  // 任务模板
   rpc CreateTemplate(CreateTemplateRequest) returns (TaskTemplate);
   rpc GetTemplate(GetTemplateRequest) returns (TaskTemplate);
   rpc ListTemplates(ListTemplatesRequest) returns (ListTemplatesResponse);
   rpc DeleteTemplate(DeleteTemplateRequest) returns (common.v1.Empty);
+  rpc GetTemplateGallery(GetTemplateGalleryRequest) returns (TemplateGalleryResponse);
+
+  // 多集群注册（K8s Federation 入口）
+  rpc CreateCluster(CreateClusterRequest) returns (Cluster);
+  rpc ListClusters(ListClustersRequest) returns (ListClustersResponse);
+  rpc DeleteCluster(DeleteClusterRequest) returns (common.v1.Empty);
+}
+
+message TaskSpec {
+  string image = 1;                        // 必填：容器镜像
+  repeated string command = 2;             // 可选：启动命令
+  int32 timeout_seconds = 3;               // 可选：0 时服务端补默认 600
+  int32 backoff_limit = 4;                 // 可选：0 时服务端补默认 2
+  string concurrency_group = 5;            // 可选：并发分组
+  string queue_id = 6;                     // 可选：绑定队列
+  int32 priority = 7;                      // 可选：优先级
+  repeated string depends_on = 8;          // 可选：依赖的上游任务 ID
+  string submitter = 9;                    // 可选：提交人
+  int32 array_size = 10;                   // 可选：数组作业规模
+  bool spot = 11;                          // 可选：Spot 抢占式实例
+  string callback_url = 12;                // 可选：终态 Webhook 回调
+  map<string, string> labels = 13;         // 可选：任务标签
+  int32 gang_size = 14;                    // 可选：Gang Scheduling 大小
+  map<string, string> resources = 15;      // 可选：GPU/CPU/内存资源声明
 }
 
 message Task {
-  string id = 1;                  // 幂等键
+  string id = 1;
   string uid = 2;
   string job_name = 3;
   string queue_id = 4;
-  string phase = 5;               // Pending/Queued/Blocked/Running/Succeeded/Failed/Cancelled/TimedOut
+  string phase = 5;                        // Pending/Queued/Running/Succeeded/Failed/Cancelled
   int32 attempt = 6;
   string message = 7;
   int32 priority = 8;
@@ -53,52 +81,73 @@ message Task {
   map<string, string> resources = 19;
   bool cancel_requested = 20;
   string submitter = 21;
-  string created_at = 22;         // RFC3339
-  string updated_at = 23;
+  google.protobuf.Timestamp created_at = 22;
+  google.protobuf.Timestamp updated_at = 23;
 }
 
 message SubmitTaskRequest {
-  string id = 1;                  // 必填：幂等键（客户端生成）
-  string image = 2;               // 必填
-  repeated string command = 3;
-  int32 timeout_seconds = 4;      // 0 → 默认 600
-  int32 backoff_limit = 5;        // 0 → 默认 2
-  string concurrency_group = 6;
-  string queue_id = 7;
-  int32 priority = 8;
-  repeated string depends_on = 9;
-  string submitter = 10;
-  int32 array_size = 11;
-  bool spot = 12;
-  string callback_url = 13;
-  map<string, string> labels = 14;
-  int32 gang_size = 15;
-  map<string, string> resources = 16;
+  common.v1.RequestMeta meta = 1;
+  string id = 2;                           // 客户端生成幂等键
+  TaskSpec spec = 3;
 }
 
-message GetTaskRequest { string id = 1; }
+message GetTaskRequest {
+  string id = 1;
+}
+
 message ListTasksRequest {
-  string phase = 1;
-  common.v1.PageRequest page = 2;
-  string labels = 3;              // "team=ml,env=prod"
+  string phase = 1;                        // 可选：按状态过滤
+  string queue_id = 2;
+  map<string, string> labels = 3;
+  common.v1.PageRequest page = 4;
 }
-message ListTasksResponse { repeated Task items = 1; }
-message CancelTaskRequest { string id = 1; }
 
-message StreamTaskLogsRequest { string id = 1; bool follow = 2; }
+message ListTasksResponse {
+  repeated Task items = 1;
+  common.v1.PageResponse page = 2;
+}
+
+message CancelTaskRequest {
+  string id = 1;
+}
+
+message StreamTaskLogsRequest {
+  string id = 1;
+  bool follow = 2;
+}
+
+message StreamTaskProgressRequest {
+  string id = 1;
+}
+
 message LogChunk {
-  string task_id = 1;
-  bytes data = 2;
-  bool eof = 3;
+  string data = 1;
+  bool eof = 2;
 }
 
-message StreamTaskProgressRequest { string id = 1; }
 message ProgressEvent {
-  string type = 1;                // progress/loss/epoch/eta/status/complete
-  map<string, string> data = 2;
+  string type = 1;                         // progress/loss/epoch/eta/status/complete
+  google.protobuf.Struct data = 2;
+}
+
+message TaskDAGNode {
+  string id = 1;
+  string phase = 2;
+  string image = 3;
+}
+
+message TaskDAGEdge {
+  string from_id = 1;
+  string to_id = 2;
+}
+
+message TaskDAG {
+  repeated TaskDAGNode nodes = 1;
+  repeated TaskDAGEdge edges = 2;
 }
 
 message GetTaskStatsRequest {}
+
 message TaskStats {
   map<string, int32> by_phase = 1;
   map<string, int32> running_by_group = 2;
@@ -107,59 +156,110 @@ message TaskStats {
 message CronJob {
   string id = 1;
   string name = 2;
-  string expression = 3;
+  string expression = 3;                   // 5 段 cron 表达式
   TaskSpec task_spec = 4;
   bool enabled = 5;
-  string last_run_at = 6;
-  string created_at = 7;
-  string updated_at = 8;
+  google.protobuf.Timestamp last_run_at = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp updated_at = 8;
 }
-message TaskSpec {
-  string image = 1;
-  repeated string command = 2;
-  int32 timeout_seconds = 3;
-  int32 backoff_limit = 4;
-  string concurrency_group = 5;
-  string queue_id = 6;
-  int32 priority = 7;
-  bool spot = 8;
-  string callback_url = 9;
-  map<string, string> labels = 10;
-}
+
 message CreateCronJobRequest {
-  string id = 1;
-  string name = 2;
-  string expression = 3;
-  TaskSpec task_spec = 4;
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+  string name = 3;
+  string expression = 4;
+  TaskSpec task_spec = 5;
+  bool enabled = 6;
 }
-message GetCronJobRequest { string id = 1; }
+
+message GetCronJobRequest {
+  string id = 1;
+}
+
 message ListCronJobsRequest {}
-message ListCronJobsResponse { repeated CronJob items = 1; }
-message DeleteCronJobRequest { string id = 1; }
+
+message ListCronJobsResponse {
+  repeated CronJob items = 1;
+}
+
+message DeleteCronJobRequest {
+  string id = 1;
+}
 
 message TaskTemplate {
   string id = 1;
   string name = 2;
-  string image = 3;
-  repeated string command = 4;
-  int32 timeout_seconds = 5;
-  int32 backoff_limit = 6;
-  string concurrency_group = 7;
-  string submitter = 8;
-  string created_at = 9;
-  string updated_at = 10;
+  string description = 3;
+  string category = 4;
+  TaskSpec task_spec = 5;
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Timestamp updated_at = 7;
 }
+
 message CreateTemplateRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+  string name = 3;
+  string description = 4;
+  string category = 5;
+  TaskSpec task_spec = 6;
+}
+
+message GetTemplateRequest {
+  string id = 1;
+}
+
+message ListTemplatesRequest {}
+
+message ListTemplatesResponse {
+  repeated TaskTemplate items = 1;
+}
+
+message DeleteTemplateRequest {
+  string id = 1;
+}
+
+message GetTemplateGalleryRequest {
+  string category = 1;                     // 空 = 全部
+}
+
+message TemplateGalleryItem {
+  string name = 1;
+  string category = 2;
+  string description = 3;
+  TaskSpec task_spec = 4;
+}
+
+message TemplateGalleryResponse {
+  repeated TemplateGalleryItem items = 1;
+}
+
+message Cluster {
   string id = 1;
   string name = 2;
-  string image = 3;
-  repeated string command = 4;
-  int32 timeout_seconds = 5;
-  int32 backoff_limit = 6;
-  string concurrency_group = 7;
-  string submitter = 8;
+  string namespace = 3;
+  string endpoint = 4;
+  bool enabled = 5;
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Timestamp updated_at = 7;
 }
-message GetTemplateRequest { string id = 1; }
-message ListTemplatesRequest { common.v1.PageRequest page = 1; }
-message ListTemplatesResponse { repeated TaskTemplate items = 1; }
-message DeleteTemplateRequest { string id = 1; }
+
+message CreateClusterRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+  string name = 3;
+  string namespace = 4;
+  string endpoint = 5;
+  bool enabled = 6;
+}
+
+message ListClustersRequest {}
+
+message ListClustersResponse {
+  repeated Cluster items = 1;
+}
+
+message DeleteClusterRequest {
+  string id = 1;
+}

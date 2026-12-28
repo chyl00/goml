@@ -1,0 +1,15 @@
+# Alertmanager 配置：默认仅在本机 Alertmanager UI（:9093）展示告警，不外发。
+# 如需飞书/钉钉/邮件通知，在 receivers 中追加对应 webhook_configs/email_configs，
+# 并把 route.receiver 指向该 receiver；不要把真实 webhook 提交到仓库。
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: default
+  group_by: ["alertname", "service", "model"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: default

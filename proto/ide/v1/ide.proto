@@ -1,63 +1,104 @@
-// ide-service：在线 IDE 域（工作空间 / 仓库 / 文件 / 版本控制 / 实验运行 / AI 辅助）。
-// 数据归属：workspace, repository, repo_file, repo_commit, experiment_run
+// ide-service：在线 IDE 工作空间、仓库、文件、版本控制（commit/diff/rollback）、
+// 实验运行与 AI 编程辅助。
+// 数据归属：workspace、repository、repo_file、repo_commit、experiment_run。
+// 依赖：training-service（CreateExperimentRun/CancelExperimentRun 通过 gRPC 触发训练作业，
+//       禁止进程内直接 new TrainingLogic）；外部 LLM Provider（AI 辅助）。
 syntax = "proto3";
 
 package ide.v1;
 
 option go_package = "base/gen/ide/v1;idev1";
 
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
 import "common/v1/common.proto";
 
 service IdeService {
-  // ---- 工作空间 ----
+  // 工作空间
   rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace);
   rpc GetWorkspace(GetWorkspaceRequest) returns (Workspace);
   rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
+  rpc UpdateWorkspace(UpdateWorkspaceRequest) returns (Workspace);
   rpc DeleteWorkspace(DeleteWorkspaceRequest) returns (common.v1.Empty);
 
-  // ---- 仓库 ----
+  // 仓库
   rpc CreateRepo(CreateRepoRequest) returns (Repo);
   rpc GetRepo(GetRepoRequest) returns (Repo);
   rpc ListRepos(ListReposRequest) returns (ListReposResponse);
+  rpc UpdateRepo(UpdateRepoRequest) returns (Repo);
   rpc DeleteRepo(DeleteRepoRequest) returns (common.v1.Empty);
 
-  // ---- 文件 ----
-  rpc SaveFile(SaveFileRequest) returns (common.v1.Empty);
+  // 文件（推荐统一使用带 path 的 RPC；REST 查询参数版由 BFF 适配）
+  rpc SaveFile(SaveFileRequest) returns (SaveFileResponse);
   rpc GetFile(GetFileRequest) returns (RepoFile);
   rpc ListFiles(ListFilesRequest) returns (ListFilesResponse);
-  rpc DeleteFile(DeleteFileRequest) returns (common.v1.Empty);
+  rpc DeleteFile(DeleteFileRequest) returns (DeleteFileResponse);
+  rpc Mkdir(MkdirRequest) returns (PathResponse);
+  rpc MovePath(MovePathRequest) returns (MovePathResponse);
 
-  // ---- 版本控制 ----
+  // 版本控制
   rpc CreateCommit(CreateCommitRequest) returns (Commit);
   rpc ListCommits(ListCommitsRequest) returns (ListCommitsResponse);
+  rpc GetCommit(GetCommitRequest) returns (Commit);
+  rpc DiffCommit(DiffCommitRequest) returns (DiffResponse);
+  rpc RollbackCommit(RollbackCommitRequest) returns (Commit);
 
-  // ---- 实验运行 ----
+  // 实验运行
   rpc CreateExperimentRun(CreateExperimentRunRequest) returns (ExperimentRun);
+  rpc GetExperimentRun(GetExperimentRunRequest) returns (ExperimentRun);
   rpc ListExperimentRuns(ListExperimentRunsRequest) returns (ListExperimentRunsResponse);
+  rpc CancelExperimentRun(CancelExperimentRunRequest) returns (ExperimentRun);
 
-  // ---- AI 辅助 ----
+  // AI 辅助
   rpc Assist(AssistRequest) returns (AssistResponse);
+  rpc GetAssistConfig(GetAssistConfigRequest) returns (AssistConfigResponse);
 }
+
+// ---------------- 工作空间 / 仓库 ----------------
 
 message Workspace {
   string id = 1;
   string user_id = 2;
   string name = 3;
   string description = 4;
-  string config_json = 5;
-  string created_at = 6;
-  string updated_at = 7;
+  google.protobuf.Struct config = 5;       // 环境配置（依赖/镜像/环境变量）
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Timestamp updated_at = 7;
 }
+
 message CreateWorkspaceRequest {
-  string id = 1;                  // 必填：幂等键
-  string name = 2;                // 必填
-  string description = 3;
-  string config_json = 4;
+  common.v1.RequestMeta meta = 1;
+  string id = 2;                           // 幂等键
+  string name = 3;
+  string description = 4;
+  google.protobuf.Struct config = 5;
 }
-message GetWorkspaceRequest { string id = 1; }
-message ListWorkspacesRequest { common.v1.PageRequest page = 1; }
-message ListWorkspacesResponse { repeated Workspace items = 1; }
-message DeleteWorkspaceRequest { string id = 1; }
+
+message GetWorkspaceRequest {
+  string id = 1;
+}
+
+message ListWorkspacesRequest {
+  common.v1.PageRequest page = 1;
+}
+
+message ListWorkspacesResponse {
+  repeated Workspace items = 1;
+  common.v1.PageResponse page = 2;
+}
+
+message UpdateWorkspaceRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+  string name = 3;
+  string description = 4;
+  google.protobuf.Struct config = 5;
+}
+
+message DeleteWorkspaceRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+}
 
 message Repo {
   string id = 1;
@@ -65,22 +106,50 @@ message Repo {
   string name = 3;
   string description = 4;
   string language = 5;
-  string config_json = 6;
-  string created_at = 7;
-  string updated_at = 8;
+  google.protobuf.Struct config = 6;       // 独立依赖环境/配置参数
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp updated_at = 8;
 }
+
 message CreateRepoRequest {
+  common.v1.RequestMeta meta = 1;
+  string workspace_id = 2;
+  string id = 3;                           // 幂等键
+  string name = 4;
+  string description = 5;
+  string language = 6;
+  google.protobuf.Struct config = 7;
+}
+
+message GetRepoRequest {
+  string id = 1;
+}
+
+message ListReposRequest {
   string workspace_id = 1;
-  string id = 2;                  // 必填：幂等键
-  string name = 3;                // 必填
+  common.v1.PageRequest page = 2;
+}
+
+message ListReposResponse {
+  repeated Repo items = 1;
+  common.v1.PageResponse page = 2;
+}
+
+message UpdateRepoRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+  string name = 3;
   string description = 4;
   string language = 5;
-  string config_json = 6;
+  google.protobuf.Struct config = 6;
 }
-message GetRepoRequest { string id = 1; }
-message ListReposRequest { string workspace_id = 1; common.v1.PageRequest page = 2; }
-message ListReposResponse { repeated Repo items = 1; }
-message DeleteRepoRequest { string id = 1; }
+
+message DeleteRepoRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+}
+
+// ---------------- 文件 ----------------
 
 message RepoFile {
   int64 id = 1;
@@ -88,14 +157,74 @@ message RepoFile {
   string path = 3;
   string content = 4;
   bool is_dir = 5;
-  string created_at = 6;
-  string updated_at = 7;
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Timestamp updated_at = 7;
 }
-message SaveFileRequest { string repo_id = 1; string path = 2; string content = 3; }
-message GetFileRequest { string repo_id = 1; string path = 2; }
-message ListFilesRequest { string repo_id = 1; }
-message ListFilesResponse { repeated RepoFile items = 1; }
-message DeleteFileRequest { string repo_id = 1; string path = 2; }
+
+message SaveFileRequest {
+  common.v1.RequestMeta meta = 1;
+  string repo_id = 2;
+  string path = 3;
+  string content = 4;
+  bool is_dir = 5;
+}
+
+message SaveFileResponse {
+  bool saved = 1;
+  string path = 2;
+}
+
+message GetFileRequest {
+  string repo_id = 1;
+  string path = 2;
+}
+
+message ListFilesRequest {
+  string repo_id = 1;
+}
+
+message ListFilesResponse {
+  repeated RepoFile items = 1;
+}
+
+message DeleteFileRequest {
+  common.v1.RequestMeta meta = 1;
+  string repo_id = 2;
+  string path = 3;
+}
+
+message DeleteFileResponse {
+  bool deleted = 1;
+}
+
+message MkdirRequest {
+  common.v1.RequestMeta meta = 1;
+  string repo_id = 2;
+  string path = 3;
+}
+
+message PathResponse {
+  string path = 1;
+}
+
+message MovePathRequest {
+  common.v1.RequestMeta meta = 1;
+  string repo_id = 2;
+  string from = 3;
+  string to = 4;
+}
+
+message MovePathResponse {
+  string from = 1;
+  string to = 2;
+}
+
+// ---------------- 版本控制 ----------------
+
+message CommitFile {
+  string path = 1;
+  string action = 2;                       // added/modified/deleted
+}
 
 message Commit {
   int64 id = 1;
@@ -104,52 +233,196 @@ message Commit {
   string parent_hash = 4;
   string message = 5;
   string author = 6;
-  string files_json = 7;
-  string created_at = 8;
+  repeated CommitFile files = 7;
+  map<string, string> snapshot = 8;        // 仅详情接口返回；列表接口省略
+  google.protobuf.Timestamp created_at = 9;
 }
-message CommitFile { string path = 1; string action = 2; }
+
 message CreateCommitRequest {
-  string repo_id = 1;
-  string message = 2;             // 必填
-  repeated CommitFile files = 3;  // 必填
+  common.v1.RequestMeta meta = 1;
+  string repo_id = 2;
+  string message = 3;
+  repeated CommitFile files = 4;           // 可选：留空时由服务端快照自动计算 diff
 }
-message ListCommitsRequest { string repo_id = 1; common.v1.PageRequest page = 2; }
-message ListCommitsResponse { repeated Commit items = 1; }
+
+message ListCommitsRequest {
+  string repo_id = 1;
+  common.v1.PageRequest page = 2;
+}
+
+message ListCommitsResponse {
+  repeated Commit items = 1;
+  common.v1.PageResponse page = 2;
+}
+
+message GetCommitRequest {
+  string repo_id = 1;
+  string hash = 2;
+}
+
+message DiffCommitRequest {
+  string repo_id = 1;
+  string hash = 2;
+}
+
+message DiffLine {
+  string type = 1;                         // equal/add/del
+  int32 old_line = 2;
+  int32 new_line = 3;
+  string content = 4;
+}
+
+message DiffFile {
+  string path = 1;
+  string action = 2;
+  string old_content = 3;
+  string new_content = 4;
+  int32 old_line_count = 5;
+  int32 new_line_count = 6;
+  int32 additions = 7;
+  int32 deletions = 8;
+  repeated DiffLine lines = 9;
+}
+
+message DiffStats {
+  int32 files_changed = 1;
+  int32 additions = 2;
+  int32 deletions = 3;
+}
+
+message DiffResponse {
+  string hash = 1;
+  string parent_hash = 2;
+  string message = 3;
+  string author = 4;
+  google.protobuf.Timestamp created_at = 5;
+  DiffStats stats = 6;
+  repeated DiffFile files = 7;
+}
+
+message RollbackCommitRequest {
+  common.v1.RequestMeta meta = 1;
+  string repo_id = 2;
+  string hash = 3;
+}
+
+// ---------------- 实验运行 ----------------
 
 message ExperimentRun {
   string id = 1;
   string repo_id = 2;
   string commit_hash = 3;
-  string type = 4;                // training | inference
+  string type = 4;                         // training/inference
   string model_weight = 5;
-  string params_json = 6;
-  string env_config_json = 7;
-  string training_job_id = 8;
-  string status = 9;
-  string result_json = 10;
-  string created_at = 11;
-  string updated_at = 12;
+  google.protobuf.Struct params = 6;
+  google.protobuf.Struct env_config = 7;
+  string training_job_id = 8;              // training-service 返回的作业 ID
+  string status = 9;                       // pending/running/completed/failed/cancelled
+  google.protobuf.Struct result = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp updated_at = 12;
 }
+
 message CreateExperimentRunRequest {
-  string repo_id = 1;
-  string id = 2;                  // 必填：幂等键
-  string type = 3;                // 必填：training | inference
-  string commit_hash = 4;
-  string model_weight = 5;
-  string params_json = 6;
-  string env_config_json = 7;
+  common.v1.RequestMeta meta = 1;
+  string repo_id = 2;
+  string id = 3;                           // 幂等键
+  string name = 4;
+  string type = 5;
+  string commit_hash = 6;
+  string model_weight = 7;
+  google.protobuf.Struct params = 8;
+  google.protobuf.Struct env_config = 9;
 }
-message ListExperimentRunsRequest { string repo_id = 1; common.v1.PageRequest page = 2; }
-message ListExperimentRunsResponse { repeated ExperimentRun items = 1; }
+
+message GetExperimentRunRequest {
+  string repo_id = 1;
+  string run_id = 2;
+}
+
+message ListExperimentRunsRequest {
+  string repo_id = 1;
+  common.v1.PageRequest page = 2;
+}
+
+message ListExperimentRunsResponse {
+  repeated ExperimentRun items = 1;
+  common.v1.PageResponse page = 2;
+}
+
+message CancelExperimentRunRequest {
+  common.v1.RequestMeta meta = 1;
+  string repo_id = 2;
+  string run_id = 3;
+}
+
+// ---------------- AI 辅助 ----------------
 
 message AssistRequest {
-  string action = 1;              // complete | fix | generate | explain
-  string code = 2;
-  string language = 3;
-  string context = 4;
-  string prompt = 5;
+  common.v1.RequestMeta meta = 1;
+  string action = 2;                       // complete/fix/generate/explain/chat/review/search
+  string code = 3;
+  string language = 4;
+  string context = 5;
+  string prompt = 6;
+  string file_name = 7;
+  string model = 8;
+  double temperature = 9;
+  int32 max_tokens = 10;
+  bool web_search = 11;
+  repeated ChatMessage history = 12;
 }
+
+message ChatMessage {
+  string role = 1;
+  string content = 2;
+}
+
+message AssistSource {
+  string title = 1;
+  string url = 2;
+  string snippet = 3;
+}
+
 message AssistResponse {
-  string suggestion = 1;
-  string explanation = 2;
+  string action = 1;
+  string suggestion = 2;
+  string explanation = 3;
+  string model = 4;
+  string provider = 5;
+  double latency_ms = 6;
+  int32 prompt_tokens = 7;
+  int32 completion_tokens = 8;
+  double total_cost = 9;
+  repeated AssistSource sources = 10;
+  repeated string warnings = 11;
+}
+
+message GetAssistConfigRequest {}
+
+message AssistModelOption {
+  string id = 1;
+  repeated string capabilities = 2;
+  int32 context_window = 3;
+  repeated string providers = 4;
+  bool has_local = 5;
+}
+
+message AssistProviderOption {
+  string name = 1;
+  string type = 2;
+  string base_url = 3;
+  bool has_key = 4;
+  bool disabled = 5;
+  bool configured = 6;
+}
+
+message AssistConfigResponse {
+  string default_model = 1;
+  repeated AssistModelOption models = 2;
+  repeated AssistProviderOption providers = 3;
+  bool web_search_enabled = 4;
+  string web_search_endpoint = 5;
+  int32 max_code_bytes = 6;
+  int32 max_context_bytes = 7;
 }

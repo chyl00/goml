@@ -775,7 +775,7 @@
             "uid": "Prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (model) (rate(inference_requests_total[1m]))",
+          "expr": "sum by (model) (rate(llm_requests_total[1m]))",
           "legendFormat": "{{model}}",
           "range": true,
           "refId": "A"
@@ -786,7 +786,7 @@
             "uid": "Prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(inference_requests_total{status=~\"4..|5..\"}[1m]))",
+          "expr": "sum(rate(llm_requests_total{status=~\"4..|5..\"}[1m]))",
           "legendFormat": "errors",
           "range": true,
           "refId": "B"
@@ -863,7 +863,7 @@
             "uid": "Prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (type) (rate(inference_tokens_total[1m]))",
+          "expr": "sum by (type) (rate(llm_tokens_total[1m]))",
           "legendFormat": "{{type}}",
           "range": true,
           "refId": "A"
@@ -940,7 +940,7 @@
             "uid": "Prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le, model) (rate(inference_ttft_seconds_bucket[1m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, model) (rate(llm_ttft_seconds_bucket[1m])))",
           "legendFormat": "TTFT p95 {{model}}",
           "range": true,
           "refId": "A"
@@ -951,7 +951,7 @@
             "uid": "Prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le, model) (rate(inference_tpot_seconds_bucket[1m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, model) (rate(llm_tpot_seconds_bucket[1m])))",
           "legendFormat": "TPOT p95 {{model}}",
           "range": true,
           "refId": "B"
@@ -1028,7 +1028,7 @@
             "uid": "Prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le, model) (rate(inference_request_duration_seconds_bucket[1m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, model) (rate(llm_request_duration_seconds_bucket[1m])))",
           "legendFormat": "p95 {{model}}",
           "range": true,
           "refId": "A"
@@ -1039,7 +1039,7 @@
             "uid": "Prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le, model) (rate(inference_request_duration_seconds_bucket[1m])))",
+          "expr": "histogram_quantile(0.99, sum by (le, model) (rate(llm_request_duration_seconds_bucket[1m])))",
           "legendFormat": "p99 {{model}}",
           "range": true,
           "refId": "B"
@@ -1116,7 +1116,7 @@
             "uid": "Prometheus"
           },
           "editorMode": "code",
-          "expr": "inference_inflight_requests",
+          "expr": "llm_inflight_requests",
           "legendFormat": "inflight {{model}}",
           "range": true,
           "refId": "A"
@@ -1127,7 +1127,7 @@
             "uid": "Prometheus"
           },
           "editorMode": "code",
-          "expr": "inference_queue_depth",
+          "expr": "llm_queue_depth",
           "legendFormat": "queue {{model}}",
           "range": true,
           "refId": "B"
@@ -1204,7 +1204,7 @@
             "uid": "Prometheus"
           },
           "editorMode": "code",
-          "expr": "inference_service_replicas",
+          "expr": "llm_service_replicas",
           "legendFormat": "{{service}} {{type}}",
           "range": true,
           "refId": "A"
@@ -1305,6 +1305,105 @@
           "editorMode": "code",
           "expr": "vllm:num_requests_waiting",
           "legendFormat": "waiting {{model_name}}",
+          "range": true,
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "Prometheus"
+      },
+      "id": 19,
+      "title": "阶段C：模型维度 TTFT / TPOT P99 与 P50 基线",
+      "type": "timeseries",
+      "description": "按模型展示 TTFT/TPOT 的 P99 与 TTFT 历史 P50 基线，用于定位长尾首 token 与解码退化",
+      "gridPos": {
+        "x": 0,
+        "y": 73,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "s",
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "Prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by (le, model) (rate(llm_ttft_seconds_bucket[5m])))",
+          "legendFormat": "TTFT p99 {{model}}",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "Prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.5, sum by (le, model) (rate(llm_ttft_seconds_bucket[1h])))",
+          "legendFormat": "TTFT p50 1h {{model}}",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "Prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by (le, model) (rate(llm_tpot_seconds_bucket[5m])))",
+          "legendFormat": "TPOT p99 {{model}}",
           "range": true,
           "refId": "C"
         }

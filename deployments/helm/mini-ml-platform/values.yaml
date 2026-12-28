@@ -24,11 +24,14 @@ server:
       memory: 512Mi
 
   env:
-    # 生产必须覆盖：jwt secret
+    # 生产必须覆盖：JWT secret（为空时 Helm 渲染直接失败，不再回退弱默认值）
     authSecret: ""
     schedulerSimulate: "false"
     schedulerCronEnabled: "true"
-    gatewayApiKeys: "sk-mini-inference-dev"
+    # 推理网关 API Key（必填，逗号分隔）；为空时 Helm 渲染直接失败
+    gatewayApiKeys: ""
+    # 仅本地开发可设为 "true" 允许匿名访问推理网关
+    gatewayAllowAnonymous: "false"
     gatewayQueueTimeoutMs: "2000"
 
   # 健康探针
@@ -56,7 +59,8 @@ server:
 postgresql:
   enabled: true
   auth:
-    postgresPassword: postgres
+    # 必填：请通过 --set 或私有 values 覆盖，禁止使用公开默认密码
+    postgresPassword: ""
     username: postgres
     database: compute
   primary:

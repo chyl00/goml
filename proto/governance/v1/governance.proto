@@ -1,36 +1,48 @@
-// governance-service：治理域（多租户项目 / 审计日志 / 仪表盘 / 收藏 / Webhook 模板）。
-// 数据归属：project, audit_log, dashboard, favorite, webhook_template
+// governance-service：项目/配额、审计、仪表盘、收藏、Webhook 模板、推理评测编排、
+// Quick Start 向导与漂移监控数据（sensor）。
+// 数据归属：project、audit_log、dashboard、favorite、webhook_template、sensor、inference_evaluation。
+// 依赖：inference-service（Evaluate 评测执行/用量查询）、modelasset-service（评测关联版本与血缘）；
+//      审计日志通过事件总线异步投影写入，不阻塞业务主链路。
 syntax = "proto3";
 
 package governance.v1;
 
 option go_package = "base/gen/governance/v1;governancev1";
 
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
 import "common/v1/common.proto";
 
 service GovernanceService {
-  // ---- 多租户项目 ----
+  // 项目与租户配额
   rpc CreateProject(CreateProjectRequest) returns (Project);
   rpc GetProject(GetProjectRequest) returns (Project);
   rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
   rpc UpdateProject(UpdateProjectRequest) returns (Project);
   rpc DeleteProject(DeleteProjectRequest) returns (common.v1.Empty);
 
-  // ---- 审计日志 ----
+  // 审计日志（admin）
   rpc ListAuditLogs(ListAuditLogsRequest) returns (ListAuditLogsResponse);
 
-  // ---- 仪表盘 ----
+  // 仪表盘 / 收藏 / Webhook 模板
   rpc CreateDashboard(CreateDashboardRequest) returns (Dashboard);
   rpc ListDashboards(ListDashboardsRequest) returns (ListDashboardsResponse);
-
-  // ---- 收藏 ----
   rpc CreateFavorite(CreateFavoriteRequest) returns (Favorite);
   rpc ListFavorites(ListFavoritesRequest) returns (ListFavoritesResponse);
-
-  // ---- Webhook 模板 ----
+  rpc DeleteFavorite(DeleteFavoriteRequest) returns (common.v1.Empty);
   rpc CreateWebhookTemplate(CreateWebhookTemplateRequest) returns (WebhookTemplate);
   rpc ListWebhookTemplates(ListWebhookTemplatesRequest) returns (ListWebhookTemplatesResponse);
+
+  // 推理评测编排（质量门禁 + 成本/延迟统计）
+  rpc CreateEvaluation(CreateEvaluationRequest) returns (Evaluation);
+  rpc ListEvaluations(ListEvaluationsRequest) returns (ListEvaluationsResponse);
+  rpc GetEvaluation(GetEvaluationRequest) returns (Evaluation);
+
+  // 新用户 3 步上手向导
+  rpc GetQuickStart(GetQuickStartRequest) returns (QuickStartResponse);
 }
+
+// ---------------- 项目 ----------------
 
 message Project {
   string id = 1;
@@ -42,83 +54,215 @@ message Project {
   int64 cpu_request = 7;
   int64 gpu_request = 8;
   bool enabled = 9;
-  string created_at = 10;
-  string updated_at = 11;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp updated_at = 11;
 }
+
 message CreateProjectRequest {
-  string id = 1;                  // 必填：幂等键
-  string name = 2;                // 必填（K8s namespace 名）
-  string namespace = 3;
-  string owner = 4;
-  int64 token_budget_daily = 5;
-  int32 tpm_limit = 6;
-  int64 cpu_request = 7;
-  int64 gpu_request = 8;
-  bool enabled = 9;
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+  string name = 3;
+  string namespace = 4;
+  string owner = 5;
+  int64 token_budget_daily = 6;
+  int32 tpm_limit = 7;
+  int64 cpu_request = 8;
+  int64 gpu_request = 9;
+  bool enabled = 10;
 }
-message GetProjectRequest { string id = 1; }
-message ListProjectsRequest { common.v1.PageRequest page = 1; }
-message ListProjectsResponse { repeated Project items = 1; }
-message UpdateProjectRequest {
+
+message GetProjectRequest {
   string id = 1;
-  string name = 2;
-  string namespace = 3;
-  string owner = 4;
-  int64 token_budget_daily = 5;
-  int32 tpm_limit = 6;
-  int64 cpu_request = 7;
-  int64 gpu_request = 8;
-  bool enabled = 9;
 }
-message DeleteProjectRequest { string id = 1; }
+
+message ListProjectsRequest {
+  common.v1.PageRequest page = 1;
+}
+
+message ListProjectsResponse {
+  repeated Project items = 1;
+  common.v1.PageResponse page = 2;
+}
+
+message UpdateProjectRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+  string name = 3;
+  string namespace = 4;
+  string owner = 5;
+  int64 token_budget_daily = 6;
+  int32 tpm_limit = 7;
+  int64 cpu_request = 8;
+  int64 gpu_request = 9;
+  bool enabled = 10;
+}
+
+message DeleteProjectRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+}
+
+// ---------------- 审计 ----------------
 
 message AuditLog {
   int64 id = 1;
   string actor = 2;
   string action = 3;
-  string resource_type = 4;
+  string resource = 4;
   string resource_id = 5;
-  string detail_json = 6;
+  google.protobuf.Struct detail = 6;
   string ip_address = 7;
-  string created_at = 8;
+  google.protobuf.Timestamp created_at = 8;
 }
-message ListAuditLogsRequest { common.v1.PageRequest page = 1; }
-message ListAuditLogsResponse { repeated AuditLog items = 1; }
+
+message ListAuditLogsRequest {
+  string resource = 1;
+  string resource_id = 2;
+  string actor = 3;
+  int32 limit = 4;
+}
+
+message ListAuditLogsResponse {
+  repeated AuditLog items = 1;
+}
+
+// ---------------- 仪表盘 / 收藏 / Webhook 模板 ----------------
 
 message Dashboard {
   string id = 1;
   string name = 2;
-  string config_json = 3;
+  google.protobuf.Struct config = 3;
   string user_id = 4;
-  string created_at = 5;
+  google.protobuf.Timestamp created_at = 5;
 }
-message CreateDashboardRequest { string id = 1; string name = 2; string config_json = 3; }
-message ListDashboardsRequest { common.v1.PageRequest page = 1; }
-message ListDashboardsResponse { repeated Dashboard items = 1; }
+
+message CreateDashboardRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+  string name = 3;
+  google.protobuf.Struct config = 4;
+}
+
+message ListDashboardsRequest {}
+
+message ListDashboardsResponse {
+  repeated Dashboard items = 1;
+}
 
 message Favorite {
   string id = 1;
   string user_id = 2;
   string type = 3;
-  string spec_json = 4;
-  string created_at = 5;
+  google.protobuf.Struct spec = 4;
+  google.protobuf.Timestamp created_at = 5;
 }
-message CreateFavoriteRequest { string id = 1; string type = 2; string spec_json = 3; }
-message ListFavoritesRequest { common.v1.PageRequest page = 1; }
-message ListFavoritesResponse { repeated Favorite items = 1; }
+
+message CreateFavoriteRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+  string type = 3;
+  google.protobuf.Struct spec = 4;
+}
+
+message ListFavoritesRequest {
+  common.v1.RequestMeta meta = 1;
+}
+
+message ListFavoritesResponse {
+  repeated Favorite items = 1;
+}
+
+message DeleteFavoriteRequest {
+  common.v1.RequestMeta meta = 1;
+  string id = 2;
+}
 
 message WebhookTemplate {
   string id = 1;
   string name = 2;
   string event_type = 3;
   string url_template = 4;
-  string created_at = 5;
+  google.protobuf.Struct payload_template = 5;
+  google.protobuf.Timestamp created_at = 6;
 }
+
 message CreateWebhookTemplateRequest {
-  string id = 1;
+  common.v1.RequestMeta meta = 1;
   string name = 2;
   string event_type = 3;
   string url_template = 4;
+  google.protobuf.Struct payload_template = 5;
 }
-message ListWebhookTemplatesRequest { common.v1.PageRequest page = 1; }
-message ListWebhookTemplatesResponse { repeated WebhookTemplate items = 1; }
+
+message ListWebhookTemplatesRequest {}
+
+message ListWebhookTemplatesResponse {
+  repeated WebhookTemplate items = 1;
+}
+
+// ---------------- 推理评测 ----------------
+
+message EvalSample {
+  string prompt = 1;
+  string expected = 2;
+  string input = 3;
+  string reference = 4;
+}
+
+message CreateEvaluationRequest {
+  common.v1.RequestMeta meta = 1;
+  string model = 2;
+  repeated EvalSample samples = 3;
+  int32 max_tokens = 4;
+  double temperature = 5;
+  double pass_rate_min = 6;                // 质量门禁：通过率下限
+  double avg_latency_max_ms = 7;           // 质量门禁：平均延迟上限
+}
+
+message Evaluation {
+  string id = 1;
+  string model = 2;
+  string status = 3;                       // pending/running/completed/failed
+  int32 total_samples = 4;
+  int32 passed_samples = 5;
+  double pass_rate = 6;
+  double avg_score = 7;
+  double avg_latency_ms = 8;
+  double total_cost = 9;
+  bool has_gate_passed = 10;
+  bool gate_passed = 11;
+  google.protobuf.Struct result = 12;
+  string error = 13;
+  google.protobuf.Timestamp created_at = 14;
+  google.protobuf.Timestamp updated_at = 15;
+}
+
+message ListEvaluationsRequest {
+  common.v1.PageRequest page = 1;
+}
+
+message ListEvaluationsResponse {
+  repeated Evaluation items = 1;
+  common.v1.PageResponse page = 2;
+}
+
+message GetEvaluationRequest {
+  string id = 1;
+}
+
+// ---------------- Quick Start ----------------
+
+message GetQuickStartRequest {
+  string action = 1;                       // 空 = 全部；create-task/training/inference
+}
+
+message QuickStartStep {
+  string action = 1;
+  string title = 2;
+  string message = 3;
+  google.protobuf.Struct example_spec = 4;
+}
+
+message QuickStartResponse {
+  repeated QuickStartStep steps = 1;
+}

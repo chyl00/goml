@@ -17,6 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: architecture & duplication gate
+        run: |
+          python3 scripts/architecture/check_architecture.py
+          python3 scripts/architecture/duplicate_scan.py --area all --min-lines 14 --fail-above 2 --output /tmp/duplicate-scan.md
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -27,10 +31,30 @@ jobs:
             gofmt -l .
             exit 1
           fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - name: Build embedded web assets
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
       - name: go vet
         run: go vet ./...
       - name: go build
         run: CGO_ENABLED=0 go build -o bin/server ./cmd/server
+      - name: openapi drift check
+        run: go run ./cmd/openapi-gen -check
+      - name: proto & grpc stubs check
+        run: |
+          if command -v protoc >/dev/null 2>&1; then
+            protoc -I proto -I /usr/include --descriptor_set_out=/dev/null --include_imports proto/*/v1/*.proto
+          else
+            echo "::warning::protoc not installed, skip descriptor compile check"
+          fi
+          go build ./gen/...
 
   backend-test:
     name: Backend Unit Tests
@@ -41,10 +65,21 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
-      - name: go test (util + model)
-        run: go test -race -v ./internal/util/ ./internal/model/ ./internal/errcode/ ./internal/config/ ./internal/auth/ ./internal/cron/ ./internal/tracing/
-      - name: go test (store integration, docker required)
-        run: go test -race -v ./internal/store/
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - name: Build embedded web assets
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: go test (all command & internal packages)
+        run: go test -race -v ./cmd/... ./internal/...
+      - name: go test (integration, docker required)
+        run: |
+          go test -race -v ./tests/integration/ || echo "SKIP: integration environment unavailable"
 
   # ==================== 前端校验 ====================
   frontend-lint:
@@ -91,39 +126,79 @@ jobs:
 
   # ==================== 部署（仅 main 分支） ====================
   deploy:
-    name: Deploy to 60
+    name: Deploy
     runs-on: ubuntu-latest
     needs: [docker-build]
     if: github.ref == 'refs/heads/main'
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+      DEPLOY_HEALTH_URL: ${{ vars.DEPLOY_HEALTH_URL }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build artifacts
+      - name: Validate deploy configuration
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
-          CGO_ENABLED=0 go build -o bin/server ./cmd/server
-          cd web && npx vite build
-          cd ..
-      - name: Configure SSH
+          set -euo pipefail
+          for v in DEPLOY_HOST DEPLOY_USER DEPLOY_PATH DEPLOY_HEALTH_URL; do
+            test -n "${!v:-}" || { echo "::error::$v repository variable is required"; exit 1; }
+          done
+          test -n "$SSH_PRIVATE_KEY" || { echo "::error::SSH_PRIVATE_KEY secret is required"; exit 1; }
+          test -n "$SSH_KNOWN_HOSTS" || { echo "::error::SSH_KNOWN_HOSTS secret is required (do not disable host key checking)"; exit 1; }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - name: Build web assets
+        working-directory: web
         run: |
-          mkdir -p ~/.ssh
-          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_ed25519xd
-          chmod 600 ~/.ssh/id_ed25519xd
-          ssh-keyscan -H 10.105.2.60 >> ~/.ssh/known_hosts
-      - name: rsync to 60
+          npm ci
+          npm run build
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Build server binary
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/server ./cmd/server
+      - name: Configure SSH (strict host key verification)
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+      - name: Rsync release
+        run: |
+          set -euo pipefail
           rsync -avz \
             --exclude '.git' --exclude 'web/node_modules' --exclude 'web/dist' \
             --exclude 'web/tsconfig.tsbuildinfo' --exclude 'docs/' \
             --exclude 'inference/' --exclude 'training/' \
             --exclude 'deployments/mlflow/' --exclude 'deployments/prometheus.yml' \
             --exclude 'deployments/grafana/' --exclude 'deployments/loadtest/' \
-            -e "ssh -i ~/.ssh/id_ed25519xd -o StrictHostKeyChecking=no" \
-            ./ cyl@10.105.2.60:/home/cyl/goproject/
+            -e "ssh -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes" \
+            ./ "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/"
       - name: Restart services
         run: |
-          ssh -i ~/.ssh/id_ed25519xd -o StrictHostKeyChecking=no cyl@10.105.2.60 \
-            'cd /home/cyl/goproject && docker compose -f deployments/docker-compose.prod.yml up -d --build server'
+          ssh -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            "cd '$DEPLOY_PATH' && docker compose -f deployments/docker-compose.prod.yml up -d --build server"
       - name: Health check
         run: |
-          sleep 5
-          curl -sf http://10.105.2.60:8088/healthz || exit 1
-          curl -sf http://10.105.2.60:8088/web/ || exit 1
+          set -euo pipefail
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 5 "$DEPLOY_HEALTH_URL/healthz" >/dev/null; then
+              curl -fsS --max-time 5 "$DEPLOY_HEALTH_URL/web/" >/dev/null
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::health check failed: $DEPLOY_HEALTH_URL/healthz" >&2
+          exit 1

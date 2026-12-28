@@ -1,0 +1,14 @@
+# 构建上下文排除项：减小镜像构建上下文并避免本地数据/密钥打进镜像
+.git
+.gitignore
+web/node_modules
+web/dist
+*.md
+*.log
+.env
+.env.*
+**/.env
+**/.env.*
+deployments/
+docs/
+chats/

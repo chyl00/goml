@@ -1,0 +1,116 @@
+// identity-service：账号、认证、角色管理。
+// 数据归属：users、roles、password_reset_tokens。
+// 说明：JWT 由本服务签发；其他服务通过共享公钥/密钥在 gateway/interceptor 校验，
+// 不逐请求回调 identity-service；只有 token 自省/刷新才调用 ValidateToken。
+syntax = "proto3";
+
+package identity.v1;
+
+option go_package = "base/gen/identity/v1;identityv1";
+
+import "google/protobuf/timestamp.proto";
+import "common/v1/common.proto";
+
+service IdentityService {
+  rpc Login(LoginRequest) returns (LoginResponse);
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+  rpc ForgotPassword(ForgotPasswordRequest) returns (ForgotPasswordResponse);
+  rpc ResetPassword(ResetPasswordRequest) returns (common.v1.Empty);
+  rpc GetCurrentUser(GetCurrentUserRequest) returns (User);
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);
+  rpc CreateUser(CreateUserRequest) returns (User);
+  rpc UpdateUserRoles(UpdateUserRolesRequest) returns (User);
+  rpc ListRoles(ListRolesRequest) returns (ListRolesResponse);
+  // 内部接口：token 自省（网关/排障用，常规鉴权走本地 JWT 校验）
+  rpc ValidateToken(ValidateTokenRequest) returns (ValidateTokenResponse);
+}
+
+message User {
+  int64 id = 1;
+  string username = 2;
+  string email = 3;
+  repeated string roles = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+
+message Role {
+  string name = 1;
+  string description = 2;
+}
+
+message LoginRequest {
+  string username = 1;
+  string password = 2;
+}
+
+message LoginResponse {
+  string token = 1;
+  User user = 2;
+}
+
+message RegisterRequest {
+  string username = 1;
+  string password = 2;
+  string email = 3;
+}
+
+message RegisterResponse {
+  int64 id = 1;
+}
+
+message ForgotPasswordRequest {
+  string username = 1;
+}
+
+message ForgotPasswordResponse {
+  // 开发/内网模式下回显重置 token；生产环境应仅通过邮件下发并留空。
+  string reset_token = 1;
+}
+
+message ResetPasswordRequest {
+  string token = 1;
+  string password = 2;
+}
+
+message GetCurrentUserRequest {
+  common.v1.RequestMeta meta = 1;
+}
+
+message ListUsersRequest {
+  common.v1.PageRequest page = 1;
+}
+
+message ListUsersResponse {
+  repeated User items = 1;
+  int32 total = 2;
+}
+
+message CreateUserRequest {
+  common.v1.RequestMeta meta = 1;
+  string username = 2;
+  string password = 3;
+  string email = 4;
+  repeated string roles = 5; // 空则默认 viewer
+}
+
+message UpdateUserRolesRequest {
+  common.v1.RequestMeta meta = 1;
+  int64 user_id = 2;
+  repeated string roles = 3; // 必须是 roles 表已注册角色且非空
+}
+
+message ListRolesRequest {}
+
+message ListRolesResponse {
+  repeated Role items = 1;
+}
+
+message ValidateTokenRequest {
+  string token = 1;
+}
+
+message ValidateTokenResponse {
+  bool valid = 1;
+  User user = 2;
+  string reason = 3;
+}
