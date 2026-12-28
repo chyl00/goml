@@ -8,6 +8,7 @@ import type {
   ModelVersionQuery, ExperimentDataQuery,
   CreatePipelineReq, CreateModelVersionReq, CreateExperimentDataReq,
   CreateExportReq, CreateDatasetReq, CommitRepoReq, CreateExperimentRunReq, AiAssistReq, AiAssistResp, AiAssistConfig,
+  AiCustomProvider, AiCustomProviderReq,
   InferenceEvaluationResp, CreateInferenceEvaluationReq, CanaryStats, InferenceAutoscaling, RunDetailResp,
   Dataset, DatasetVersion, DatasetPreview,
   FormOptionsResp,
@@ -84,6 +85,7 @@ export const apiGet = {
   repoExperimentRun: (repoId: string, runId: string) =>
     api.get<ExperimentRun>(`/repos/${encodeURIComponent(repoId)}/experiment-runs/${encodeURIComponent(runId)}`),
   aiAssistConfig: () => api.get<AiAssistConfig>('/ai/assist/config'),
+  aiProviders: () => api.get<{ items: AiCustomProvider[] }>('/ai/providers'),
   projects: (limit = 50) => api.get<Project[]>(`/projects?limit=${limit}`),
   apiKeys: (limit = 50, project = '') =>
     api.get<ApiKey[]>(`/inference/api-keys${buildQuery({ limit, project })}`),
@@ -154,6 +156,7 @@ export const apiPost = {
   cancelExperimentRun: (repoId: string, runId: string) =>
     api.post<ExperimentRun>(`/repos/${encodeURIComponent(repoId)}/experiment-runs/${encodeURIComponent(runId)}/cancel`, {}),
   aiAssist: (b: AiAssistReq) => api.post<AiAssistResp>('/ai/assist', b),
+  createAiProvider: (b: AiCustomProviderReq) => api.post<AiCustomProvider>('/ai/providers', b),
   createProject: (b: Partial<Project>) => api.post<Project>('/projects', b),
   createApiKey: (b: Partial<ApiKey>) => api.post<ApiKey>('/inference/api-keys', b),
   rotateApiKey: (id: string, b: { graceSeconds?: number; expiresAt?: string }) =>
@@ -174,6 +177,7 @@ export const apiDel = {
   repoFile: (repoId: string, path: string) =>
     api.del<{ deleted: boolean }>(`/repos/${encodeURIComponent(repoId)}/file?path=${encodeURIComponent(path)}`),
   deleteRole: (name: string) => api.del<{ ok: boolean }>(`/roles/${encodeURIComponent(name)}`),
+  deleteAiProvider: (id: number) => api.del<{ deleted: boolean }>(`/ai/providers/${id}`),
 }
 
 export const apiPut = {
@@ -189,4 +193,5 @@ export const apiPut = {
     api.put<{ ok: boolean }>(`/users/${userId}/roles`, { roles }),
   updateRole: (name: string, b: { description?: string; permissions?: string[] }) =>
     api.put<{ ok: boolean; name: string }>(`/roles/${encodeURIComponent(name)}`, b),
+  updateAiProvider: (id: number, b: AiCustomProviderReq) => api.put<AiCustomProvider>(`/ai/providers/${id}`, b),
 }

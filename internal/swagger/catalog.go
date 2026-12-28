@@ -193,6 +193,10 @@ var Catalog = []Route{
 	// ---- AI 辅助 ----
 	{Method: "POST", Path: "/api/v1/ai/assist", Summary: "AI 代码辅助", Req: tp((*types.AIAssistReq)(nil)), Resp: tp((*types.AIAssistResp)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/ai/assist/config", Summary: "AI 辅助配置状态", Resp: tp((*types.AIAssistConfigResp)(nil)), Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/ai/providers", Summary: "当前用户自定义 API 模型列表", Resp: tp((*types.AIProviderListResp)(nil)), Role: "viewer"},
+	{Method: "POST", Path: "/api/v1/ai/providers", Summary: "接入自定义 API 模型", Req: tp((*types.AIProviderReq)(nil)), Resp: tp((*types.AIProviderResp)(nil)), Role: "submit"},
+	{Method: "PUT", Path: "/api/v1/ai/providers/:id", Summary: "更新自定义 API 模型", Req: tp((*types.AIProviderReq)(nil)), Resp: tp((*types.AIProviderResp)(nil)), Role: "submit"},
+	{Method: "DELETE", Path: "/api/v1/ai/providers/:id", Summary: "删除自定义 API 模型", Role: "submit"},
 
 	// ---- 鉴权扩展 ----
 	{Method: "GET", Path: "/api/v1/auth/me", Summary: "当前用户信息", Resp: tp((*types.MeResp)(nil)), Role: "viewer"},

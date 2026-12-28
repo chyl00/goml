@@ -54,7 +54,6 @@ export const MENU: MenuPerm[] = [
       { key: 'workspaces', label: '工作空间', icon: 'FolderOutlined', permission: 'workspaces:view', group: 'ide' },
       { key: 'repos', label: '代码仓库', icon: 'GithubOutlined', permission: 'repos:view', group: 'ide' },
       { key: 'ide', label: '代码编辑', icon: 'EditOutlined', permission: 'ide:view', group: 'ide' },
-      { key: 'ai-assist', label: 'AI 辅助', icon: 'RobotOutlined', permission: 'ai:view', group: 'ide' },
     ],
   },
   {

@@ -1282,6 +1282,8 @@ type AIAssistResp struct {
 // AIModelOption AI 助手可选模型
 type AIModelOption struct {
 	ID            string   `json:"id"`
+	Label         string   `json:"label,omitempty"`  // 展示名称（平台内置模型 / 用户 API 模型名称）
+	Source        string   `json:"source,omitempty"` // platform | custom
 	Capabilities  []string `json:"capabilities,omitempty"`
 	ContextWindow int      `json:"contextWindow,omitempty"`
 	Providers     []string `json:"providers,omitempty"`
@@ -1311,6 +1313,32 @@ type AIAssistConfigResp struct {
 	PerUserConcurrency int                `json:"perUserConcurrency,omitempty"`
 	PerUserDailyTokens int                `json:"perUserDailyTokens,omitempty"`
 	RequestTimeoutSec  int                `json:"requestTimeoutSeconds,omitempty"`
+}
+
+// AIProviderReq 创建/更新用户接入的 OpenAI 兼容 API 模型（API Key 可选：更新时留空表示保持不变）
+type AIProviderReq struct {
+	Name    string `json:"name"`              // 展示名称
+	BaseURL string `json:"baseUrl"`           // OpenAI 兼容 API 根地址，例如 https://api.openai.com/v1
+	Model   string `json:"model"`             // 模型名，例如 gpt-4o-mini
+	APIKey  string `json:"apiKey,omitempty"`  // API Key（不落日志；更新时留空保持不变）
+	Enabled *bool  `json:"enabled,omitempty"` // 是否启用
+}
+
+// AIProviderResp 用户 API 模型配置（脱敏，绝不返回密钥）
+type AIProviderResp struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	BaseURL   string `json:"baseUrl"`
+	Model     string `json:"model"`
+	HasKey    bool   `json:"hasKey"`
+	Enabled   bool   `json:"enabled"`
+	CreatedAt string `json:"createdAt,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
+// AIProviderListResp GET /api/v1/ai/providers
+type AIProviderListResp struct {
+	Items []AIProviderResp `json:"items"`
 }
 
 // ---- 表单全局选项目录（前后端单一事实源，避免前端硬编码枚举/默认值与后端漂移）----

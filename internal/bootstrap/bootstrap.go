@@ -171,6 +171,7 @@ func Run(migrateTo, bootstrapAdmin string) error {
 	}
 
 	svcCtx := svc.NewServiceContext(*cfg, st, userStore, k8sClient, taskQueue, doneCache, evPublisher, mlflowClient)
+	svcCtx.AIProviders = store.NewAIProviderStore(db)
 
 	// ---- 数据集内容对象存储（MinIO datasets bucket；未配置时上传/预览降级 503，元数据操作不受影响）----
 	if objStore := objectstore.New(cfg.Minio); objStore != nil {

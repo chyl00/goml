@@ -4,8 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import message from '@/shared/utils/message'
 import {
   ArrowLeftOutlined, CloseOutlined, CodeOutlined, DiffOutlined, DownloadOutlined,
-  DownOutlined, ExperimentOutlined, FileAddOutlined, FormatPainterOutlined, GitlabOutlined,
-  HistoryOutlined, InfoCircleOutlined, LayoutOutlined, MenuOutlined, PlayCircleOutlined, RobotOutlined,
+  DownOutlined, ExperimentOutlined, FileAddOutlined, FolderOpenOutlined, FormatPainterOutlined, GitlabOutlined,
+  HistoryOutlined, InfoCircleOutlined, LayoutOutlined, MenuOutlined, PlayCircleOutlined, ReloadOutlined, RobotOutlined,
   SaveOutlined, SearchOutlined, SettingOutlined, UndoOutlined,
 } from '@ant-design/icons-vue'
 import { apiDel, apiGet, apiPost, apiPut } from '@/shared/api/endpoints'
@@ -69,6 +69,86 @@ const modelVersions = ref<ModelVersion[]>([])
 const filesLoading = ref(false)
 const aiOpen = ref(true)
 const mobileTreeOpen = ref(false)
+
+// 仓库选择器：未带 ?repo= 进入 IDE 时直接在工作区内选择工作空间与代码仓库。
+const workspaces = ref<Workspace[]>([])
+const allRepos = ref<Repo[]>([])
+const selectedWs = ref('')
+const selectedRepo = ref('')
+const catalogLoading = ref(false)
+const catalogError = ref('')
+const catalogRepos = computed(() =>
+  selectedWs.value ? allRepos.value.filter((r) => String(r.workspaceId) === selectedWs.value) : allRepos.value,
+)
+const workspaceOptions = computed(() =>
+  workspaces.value.map((w) => ({ value: String(w.id), label: w.name || String(w.id) })),
+)
+const repoOptions = computed(() =>
+  allRepos.value.map((r) => ({
+    value: String(r.id),
+    label: `${r.name || r.id}${r.language ? ` · ${languageText(r.language)}` : ''}`,
+  })),
+)
+const pickerRepoOptions = computed(() =>
+  catalogRepos.value.map((r) => ({
+    value: String(r.id),
+    label: `${r.name || r.id}${r.language ? ` · ${languageText(r.language)}` : ''}`,
+  })),
+)
+
+async function loadRepoCatalog() {
+  catalogLoading.value = true
+  catalogError.value = ''
+  try {
+    const wsList = (await apiGet.workspaces(100)) || []
+    workspaces.value = wsList
+    const repoGroups = await Promise.all(
+      wsList.map((w) => apiGet.repos(String(w.id)).catch(() => [] as Repo[])),
+    )
+    allRepos.value = repoGroups.flat()
+    if (repoId.value) {
+      const current = allRepos.value.find((r) => String(r.id) === repoId.value)
+      if (current) selectedWs.value = String(current.workspaceId || '')
+    } else {
+      const fromQuery = String(route.query.ws || '')
+      if (fromQuery && wsList.some((w) => String(w.id) === fromQuery)) selectedWs.value = fromQuery
+      else if (!wsList.some((w) => String(w.id) === selectedWs.value)) selectedWs.value = wsList[0] ? String(wsList[0].id) : ''
+      if (selectedRepo.value && !catalogRepos.value.some((r) => String(r.id) === selectedRepo.value)) selectedRepo.value = ''
+    }
+  } catch (e) {
+    catalogError.value = getErrorMessage(e, '加载工作空间与仓库列表失败')
+  } finally {
+    catalogLoading.value = false
+  }
+}
+
+function onPickerWorkspaceChange() {
+  if (selectedRepo.value && !catalogRepos.value.some((r) => String(r.id) === selectedRepo.value)) {
+    selectedRepo.value = ''
+  }
+}
+
+function enterRepo() {
+  if (!selectedRepo.value) {
+    message.warning('请先选择一个代码仓库')
+    return
+  }
+  const target = allRepos.value.find((r) => String(r.id) === selectedRepo.value)
+  router.push({
+    path: '/ide',
+    query: { repo: selectedRepo.value, name: target?.name || selectedRepo.value, ...(selectedWs.value ? { ws: selectedWs.value } : {}) },
+  })
+}
+
+function switchRepo(value: unknown) {
+  const next = String(value || '')
+  if (!next || next === repoId.value) return
+  const target = allRepos.value.find((r) => String(r.id) === next)
+  router.push({
+    path: '/ide',
+    query: { repo: next, name: target?.name || next, ...(target?.workspaceId ? { ws: String(target.workspaceId) } : {}) },
+  })
+}
 
 const filesOnly = computed(() => files.value.filter((f) => !f.isDir))
 
@@ -1131,6 +1211,7 @@ onMounted(() => {
   window.addEventListener('keydown', globalKeydown)
   window.addEventListener('beforeunload', beforeUnloadHandler)
   loadAll()
+  loadRepoCatalog()
   loadModelVersions()
   // 空闲时预取编辑器代码块，打开文件时无需等待下载
   const prefetch = () => { void import('@/shared/components/ide/CodeEditor.vue') }
@@ -1151,12 +1232,51 @@ function goRepos() {
 
 <template>
   <div class="ide-page">
-    <div v-if="!repoId" class="ide-terror">
-      <a-result status="warning" title="未指定仓库" sub-title="请从仓库管理页面选择一个仓库进入在线 IDE。">
-        <template #extra>
-          <a-button type="primary" @click="goRepos">前往仓库列表</a-button>
-        </template>
-      </a-result>
+    <div v-if="!repoId" class="ide-picker">
+      <div class="picker-card">
+        <div class="picker-icon"><CodeOutlined /></div>
+        <h2>选择代码仓库开始编辑</h2>
+        <p class="picker-desc">先选择工作空间与代码仓库，进入在线 IDE 后即可浏览目录、编辑文件、提交代码，并在右侧展开可折叠的 AI 编程助手。</p>
+        <div class="picker-fields">
+          <label class="picker-field">
+            <span>工作空间</span>
+            <a-select
+              v-model:value="selectedWs"
+              :options="workspaceOptions"
+              :loading="catalogLoading"
+              placeholder="选择工作空间"
+              aria-label="选择工作空间"
+              @change="onPickerWorkspaceChange"
+            />
+          </label>
+          <label class="picker-field">
+            <span>代码仓库 / 目录</span>
+            <a-select
+              v-model:value="selectedRepo"
+              :options="pickerRepoOptions"
+              :loading="catalogLoading"
+              show-search
+              option-filter-prop="label"
+              placeholder="选择代码仓库"
+              aria-label="选择代码仓库"
+            />
+          </label>
+        </div>
+        <a-alert v-if="catalogError" type="error" show-icon :message="catalogError" class="picker-alert" />
+        <div v-if="!catalogLoading && !catalogError && workspaces.length === 0" class="picker-empty">
+          还没有可用工作空间，请先到「代码仓库」页面创建工作空间与代码仓库。
+        </div>
+        <div v-else-if="!catalogLoading && !catalogError && selectedWs && catalogRepos.length === 0" class="picker-empty">
+          当前工作空间下还没有代码仓库，请先到「代码仓库」页面创建。
+        </div>
+        <div class="picker-actions">
+          <a-button type="primary" :disabled="!selectedRepo" @click="enterRepo">
+            <CodeOutlined aria-hidden="true" /> 进入编辑器
+          </a-button>
+          <a-button @click="goRepos"><FolderOpenOutlined aria-hidden="true" /> 管理仓库</a-button>
+          <a-button :loading="catalogLoading" @click="loadRepoCatalog"><ReloadOutlined aria-hidden="true" /> 刷新</a-button>
+        </div>
+      </div>
     </div>
 
     <div v-else-if="loadError" class="ide-terror">
@@ -1187,7 +1307,18 @@ function goRepos() {
             </a-button>
             <div class="repo-title">
               <CodeOutlined aria-hidden="true" />
-              <strong>{{ repo?.name || queryName || repoId }}</strong>
+              <a-select
+                v-if="allRepos.length > 1"
+                :value="repoId"
+                size="small"
+                class="repo-switch-select"
+                :options="repoOptions"
+                show-search
+                option-filter-prop="label"
+                aria-label="切换代码仓库"
+                @change="switchRepo"
+              />
+              <strong v-else>{{ repo?.name || queryName || repoId }}</strong>
               <a-tag color="blue" class="mini-tag">{{ languageText(repo?.language || 'python') }}</a-tag>
               <span v-if="workspace" class="ws-label">/ {{ workspace.name || workspace.id }}</span>
             </div>
@@ -1721,6 +1852,28 @@ function goRepos() {
 <style scoped>
 .ide-page { height: 100%; min-height: 520px; display: flex; flex-direction: column; background: var(--mcp-surface-muted); overflow: hidden; }
 .ide-terror { flex: 1; display: flex; align-items: center; justify-content: center; background: var(--mcp-white); }
+.ide-picker { flex: 1; overflow-y: auto; display: flex; align-items: center; justify-content: center; padding: var(--space-5); background: var(--mcp-surface-muted); }
+.picker-card {
+  width: min(620px, 100%); background: var(--mcp-white); border: 1px solid var(--mcp-border);
+  border-radius: 16px; padding: var(--space-6); box-shadow: 0 12px 36px rgba(15, 23, 42, .08);
+}
+.picker-icon {
+  width: 48px; height: 48px; border-radius: 12px; display: flex; align-items: center; justify-content: center;
+  background: var(--mcp-primary-soft); color: var(--mcp-primary-hover); font-size: 24px; margin-bottom: var(--space-3);
+}
+.picker-card h2 { margin: 0 0 var(--space-1-5); font-size: var(--font-size-xl); color: var(--mcp-code-bg); }
+.picker-desc { margin: 0 0 var(--space-4); color: var(--mcp-text-muted); line-height: 1.6; font-size: var(--font-size-sm); }
+.picker-fields { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+.picker-field { display: flex; flex-direction: column; gap: var(--space-1-5); font-size: var(--font-size-xs); font-weight: 600; color: var(--mcp-text-secondary); }
+.picker-field :deep(.ant-select) { width: 100%; }
+.picker-alert { margin-top: var(--space-3); }
+.picker-empty { margin-top: var(--space-3); padding: var(--space-2-5); border-radius: 8px; background: var(--mcp-surface-cool); color: var(--mcp-text-muted); font-size: var(--font-size-xs); }
+.picker-actions { display: flex; gap: var(--space-2); margin-top: var(--space-4); flex-wrap: wrap; }
+.repo-switch-select { width: 200px; max-width: 42vw; }
+@media (max-width: 640px) {
+  .picker-card { padding: var(--space-4); }
+  .picker-fields { grid-template-columns: 1fr; }
+}
 .ide-shell { height: 100%; display: flex; flex-direction: column; overflow: hidden; }
 
 .ide-top {

@@ -165,8 +165,12 @@ var RoutePermissions = map[string][]string{
 	"GET /api/v1/repos/:id/experiment-runs/:runId":         {"ide:view"},
 	"POST /api/v1/repos/:id/experiment-runs/:runId/cancel": {"ide:write"},
 	// ---- AI 辅助 ----
-	"POST /api/v1/ai/assist":       {"ai:use"},
-	"GET /api/v1/ai/assist/config": {"ai:view", "ide:view"},
+	"POST /api/v1/ai/assist":          {"ai:use"},
+	"GET /api/v1/ai/assist/config":    {"ai:view", "ide:view"},
+	"GET /api/v1/ai/providers":        {"ai:view", "ide:view"},
+	"POST /api/v1/ai/providers":       {"ai:use", "ide:write"},
+	"PUT /api/v1/ai/providers/:id":    {"ai:use", "ide:write"},
+	"DELETE /api/v1/ai/providers/:id": {"ai:use", "ide:write"},
 	// ---- 鉴权扩展：当前用户 / 用户管理 / 角色与权限 ----
 	"GET /api/v1/auth/me":         {"*"},
 	"GET /api/v1/users":           {"users:view"},

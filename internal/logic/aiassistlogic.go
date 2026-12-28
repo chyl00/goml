@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"base/internal/auth"
 	"base/internal/metrics"
+	"base/internal/store"
 	"base/internal/svc"
 	"base/internal/types"
 )
@@ -74,6 +76,8 @@ func (l *AIAssistLogic) ConfigInfo() *types.AIAssistConfigResp {
 			}
 			resp.Models = append(resp.Models, types.AIModelOption{
 				ID:            m.Alias,
+				Label:         modelLabel(m.Alias, m.Alias),
+				Source:        "platform",
 				Capabilities:  m.Capabilities,
 				ContextWindow: m.ContextWindow,
 				Providers:     m.Providers,
@@ -81,7 +85,7 @@ func (l *AIAssistLogic) ConfigInfo() *types.AIAssistConfigResp {
 			})
 		}
 		if !hasDefault && resp.DefaultModel != "" {
-			resp.Models = append([]types.AIModelOption{{ID: resp.DefaultModel}}, resp.Models...)
+			resp.Models = append([]types.AIModelOption{{ID: resp.DefaultModel, Label: modelLabel(resp.DefaultModel, resp.DefaultModel), Source: "platform"}}, resp.Models...)
 		}
 		for _, p := range l.svcCtx.Gateway.ProviderCatalog() {
 			resp.Providers = append(resp.Providers, types.AIProviderOption{
@@ -94,9 +98,39 @@ func (l *AIAssistLogic) ConfigInfo() *types.AIAssistConfigResp {
 			})
 		}
 	} else if resp.DefaultModel != "" {
-		resp.Models = append(resp.Models, types.AIModelOption{ID: resp.DefaultModel})
+		resp.Models = append(resp.Models, types.AIModelOption{ID: resp.DefaultModel, Label: modelLabel(resp.DefaultModel, resp.DefaultModel), Source: "platform"})
+	}
+	// 用户自己接入的 OpenAI 兼容 API 模型：仅返回当前登录用户自己的、已启用的配置（密钥不回传）。
+	if l.svcCtx.AIProviders != nil {
+		user := aiAssistUser(l.ctx)
+		if user != "" && user != "anonymous" {
+			if rows, listErr := l.svcCtx.AIProviders.ListAIProviders(l.ctx, user); listErr == nil {
+				for i := range rows {
+					if !rows[i].Enabled {
+						continue
+					}
+					resp.Models = append(resp.Models, types.AIModelOption{
+						ID:           fmt.Sprintf("custom:%d", rows[i].ID),
+						Label:        fmt.Sprintf("%s（%s）", rows[i].Name, rows[i].Model),
+						Source:       "custom",
+						Capabilities: []string{"chat"},
+						Providers:    []string{"custom-api"},
+					})
+				}
+			}
+		}
 	}
 	return resp
+}
+
+func modelLabel(id, label string) string {
+	if strings.EqualFold(id, "qwen-7b") {
+		return "Qwen-7B（平台内置）"
+	}
+	if label != "" {
+		return label
+	}
+	return id
 }
 
 // Assist AI 辅助：校验参数、可选联网检索、组装上下文并调用真实 LLM。
@@ -176,13 +210,42 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 	if err != nil {
 		return nil, err
 	}
-	if l.svcCtx.Gateway == nil {
-		return nil, fmt.Errorf("%w: gateway not initialized", ErrAIUnavailable)
-	}
-	modelName, err := l.resolveModel(req.Model)
-	if err != nil {
-		metrics.IncAIAssistRejected("invalid_model")
-		return nil, err
+	var customProvider *store.AIProviderRow
+	modelName := ""
+	requestedModel := strings.TrimSpace(req.Model)
+	if customID, isCustom, parseErr := parseCustomAIProviderID(requestedModel); isCustom {
+		if parseErr != nil {
+			metrics.IncAIAssistRejected("invalid_model")
+			return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, parseErr)
+		}
+		if l.svcCtx.AIProviders == nil {
+			return nil, fmt.Errorf("%w: ai provider store not initialized", ErrAIUnavailable)
+		}
+		owner := aiAssistUser(l.ctx)
+		if owner == "" || owner == "anonymous" {
+			return nil, fmt.Errorf("%w: 用户身份无效", ErrInvalidArgument)
+		}
+		row, getErr := l.svcCtx.AIProviders.GetAIProvider(l.ctx, customID, owner)
+		if getErr != nil {
+			metrics.IncAIAssistRejected("invalid_model")
+			return nil, fmt.Errorf("%w: 自定义模型不存在或无权访问", ErrInvalidArgument)
+		}
+		if !row.Enabled {
+			metrics.IncAIAssistRejected("invalid_model")
+			return nil, fmt.Errorf("%w: 自定义模型已停用", ErrInvalidArgument)
+		}
+		customProvider = row
+		modelName = fmt.Sprintf("custom:%d", row.ID)
+	} else {
+		if l.svcCtx.Gateway == nil {
+			return nil, fmt.Errorf("%w: gateway not initialized", ErrAIUnavailable)
+		}
+		var resolveErr error
+		modelName, resolveErr = l.resolveModel(requestedModel)
+		if resolveErr != nil {
+			metrics.IncAIAssistRejected("invalid_model")
+			return nil, resolveErr
+		}
 	}
 	metricsModel = modelName
 
@@ -258,13 +321,34 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 	if timeout := l.requestTimeout(); timeout > 0 {
 		callCtx, cancelCall = context.WithTimeout(l.ctx, time.Duration(timeout)*time.Second)
 	}
-	callResp, err := l.svcCtx.Gateway.PlaygroundCall(callCtx, playgroundReq)
-	cancelCall()
-	if err != nil {
-		return nil, fmt.Errorf("%w: AI assist call failed: %v", ErrAIUnavailable, err)
-	}
-	if callResp == nil {
-		return nil, fmt.Errorf("%w: AI assist call failed: empty gateway response", ErrAIUnavailable)
+	var callResp *types.PlaygroundResp
+	if customProvider != nil {
+		customResp, callErr := l.callCustomProvider(callCtx, customProvider, messages, req.Temperature, maxTokens)
+		cancelCall()
+		if callErr != nil {
+			return nil, fmt.Errorf("%w: AI assist call failed: %v", ErrAIUnavailable, callErr)
+		}
+		if customResp == nil {
+			return nil, fmt.Errorf("%w: AI assist call failed: empty custom model response", ErrAIUnavailable)
+		}
+		callResp = &types.PlaygroundResp{
+			Content:          customResp.Content,
+			Model:            customResp.Model,
+			Provider:         "custom-api",
+			LatencyMs:        customResp.LatencyMs,
+			PromptTokens:     customResp.PromptTokens,
+			CompletionTokens: customResp.CompletionTokens,
+		}
+	} else {
+		var callErr error
+		callResp, callErr = l.svcCtx.Gateway.PlaygroundCall(callCtx, playgroundReq)
+		cancelCall()
+		if callErr != nil {
+			return nil, fmt.Errorf("%w: AI assist call failed: %v", ErrAIUnavailable, callErr)
+		}
+		if callResp == nil {
+			return nil, fmt.Errorf("%w: AI assist call failed: empty gateway response", ErrAIUnavailable)
+		}
 	}
 	aiAssistGuardDefault.addTokens(user, callResp.PromptTokens+callResp.CompletionTokens, time.Now())
 	latency := callResp.LatencyMs
@@ -499,3 +583,17 @@ func aiAssistUser(ctx context.Context) string {
 
 // intPtr 辅助：指针构造
 func intPtr(v int) *int { return &v }
+
+// parseCustomAIProviderID 解析 "custom:<id>" 引用；非 custom 前缀返回 isCustom=false。
+func parseCustomAIProviderID(requested string) (id int64, isCustom bool, err error) {
+	s := strings.TrimSpace(requested)
+	if !strings.HasPrefix(strings.ToLower(s), "custom:") {
+		return 0, false, nil
+	}
+	raw := strings.TrimSpace(s[len("custom:"):])
+	id, err = strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, true, fmt.Errorf("invalid custom model reference")
+	}
+	return id, true, nil
+}

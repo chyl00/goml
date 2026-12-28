@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { Modal } from 'ant-design-vue'
 import message from '@/shared/utils/message'
 import {
   ApiOutlined, BulbOutlined, ClearOutlined, CodeOutlined, CopyOutlined,
-  DeleteOutlined, EnterOutlined, GlobalOutlined, RobotOutlined, SendOutlined,
+  DeleteOutlined, EditOutlined, EnterOutlined, GlobalOutlined, PlusOutlined, RobotOutlined, SendOutlined,
   SettingOutlined, ThunderboltOutlined, ToolOutlined,
 } from '@ant-design/icons-vue'
-import { apiGet, apiPost } from '@/shared/api/endpoints'
-import type { AiAssistConfig, AiAssistReq, AiAssistResp, ChatMessage } from '@/shared/types'
+import { apiDel, apiGet, apiPost, apiPut } from '@/shared/api/endpoints'
+import type { AiAssistConfig, AiAssistReq, AiAssistResp, AiCustomProvider, ChatMessage } from '@/shared/types'
 import { detectLanguage } from '@/shared/utils/codeFormat'
 import { splitCodeSegments, type AnswerSegment } from '@/shared/utils/markdownCode'
 import { getErrorMessage } from '@/shared/utils/error'
@@ -67,21 +68,30 @@ const includeCode = ref(true)
 const temperature = ref(0.2)
 const maxTokens = ref(2048)
 const showSettings = ref(false)
+const providerModalOpen = ref(false)
+const providerSaving = ref(false)
+const providerError = ref('')
+const editingProvider = ref<AiCustomProvider | null>(null)
+const providerForm = reactive({
+  name: '',
+  baseUrl: '',
+  model: '',
+  apiKey: '',
+  enabled: true,
+})
 const prompt = ref('')
 const sending = ref(false)
 const messages = ref<ChatUiMessage[]>([])
 const scrollHost = ref<HTMLDivElement | null>(null)
 let seq = 0
 
-const modelOptions = computed(() => {
-  const models = config.value?.models ?? []
-  return models.map((m) => ({
-    value: m.id,
-    label: m.contextWindow ? `${m.id} · ${Math.round(m.contextWindow / 1024)}K` : m.id,
-  }))
-})
-
+const platformModels = computed(() => (config.value?.models ?? []).filter((m) => m.source !== 'custom'))
+const customModels = computed(() => (config.value?.models ?? []).filter((m) => m.source === 'custom'))
 const selectedModelInfo = computed(() => config.value?.models.find((m) => m.id === model.value))
+
+function modelDisplayLabel(m: { id: string; label?: string }): string {
+  return m.label || m.id
+}
 
 const providers = computed(() => config.value?.providers ?? [])
 
@@ -97,7 +107,10 @@ async function loadConfig() {
   try {
     const cfg = await apiGet.aiAssistConfig()
     config.value = cfg
-    if (cfg.defaultModel && !model.value) model.value = cfg.defaultModel
+    const ids = (cfg.models ?? []).map((m) => m.id)
+    if (!ids.includes(model.value)) {
+      model.value = ids.includes(cfg.defaultModel) ? cfg.defaultModel : (ids[0] || 'qwen-7b')
+    }
     if (!webSearchAvailable.value) webSearch.value = false
   } catch (e) {
     configError.value = getErrorMessage(e, '加载 AI 配置失败')
@@ -106,9 +119,78 @@ async function loadConfig() {
   }
 }
 
+function resetProviderForm() {
+  providerForm.name = ''
+  providerForm.baseUrl = ''
+  providerForm.model = ''
+  providerForm.apiKey = ''
+  providerForm.enabled = true
+  providerError.value = ''
+}
+
+function openProviderModal(provider?: AiCustomProvider) {
+  editingProvider.value = provider || null
+  resetProviderForm()
+  if (provider) {
+    providerForm.name = provider.name
+    providerForm.baseUrl = provider.baseUrl
+    providerForm.model = provider.model
+    providerForm.enabled = provider.enabled
+  }
+  providerModalOpen.value = true
+}
+
+async function saveProvider() {
+  if (providerSaving.value) return
+  providerError.value = ''
+  const name = providerForm.name.trim()
+  const baseUrl = providerForm.baseUrl.trim().replace(/\/+$/, '')
+  const modelName = providerForm.model.trim()
+  const apiKey = providerForm.apiKey.trim()
+  if (!name) { providerError.value = '请填写显示名称'; return }
+  if (!/^https?:\/\/[^/\s]+/i.test(baseUrl)) { providerError.value = 'Base URL 需以 http:// 或 https:// 开头'; return }
+  if (!modelName) { providerError.value = '请填写模型名'; return }
+  if (!editingProvider.value && !apiKey) { providerError.value = '请填写 API Key'; return }
+  providerSaving.value = true
+  try {
+    const payload = { name, baseUrl, model: modelName, ...(apiKey ? { apiKey } : {}), enabled: providerForm.enabled }
+    const saved = editingProvider.value
+      ? await apiPut.updateAiProvider(editingProvider.value.id, payload)
+      : await apiPost.createAiProvider(payload)
+    await loadConfig()
+    model.value = `custom:${saved.id}`
+    providerModalOpen.value = false
+    message.success(editingProvider.value ? '自定义模型已更新' : '自定义模型已接入')
+  } catch (e) {
+    providerError.value = getErrorMessage(e, '保存自定义模型失败')
+  } finally {
+    providerSaving.value = false
+  }
+}
+
+function deleteProvider(provider: AiCustomProvider) {
+  Modal.confirm({
+    title: '删除自定义模型',
+    content: `确认删除「${provider.name}」？删除后使用该模型的对话将不可用。`,
+    okText: '删除',
+    okType: 'danger',
+    cancelText: '取消',
+    onOk: async () => {
+      try {
+        await apiDel.deleteAiProvider(provider.id)
+        if (model.value === `custom:${provider.id}`) model.value = ''
+        await loadConfig()
+        providerModalOpen.value = false
+        message.success('自定义模型已删除')
+      } catch (e) {
+        message.error(getErrorMessage(e, '删除自定义模型失败'))
+      }
+    },
+  })
+}
+
 onMounted(async () => {
   await loadConfig()
-  if (config.value?.defaultModel) model.value = config.value.defaultModel
 })
 
 function nextId(): string {
@@ -339,19 +421,37 @@ function explainLine(msg: ChatUiMessage): string {
       </div>
     </div>
 
+    <div class="ai-model-bar">
+      <span class="setting-label">模型</span>
+      <a-select
+        v-model:value="model"
+        size="small"
+        class="ai-model-select"
+        :loading="configLoading"
+        :disabled="sending || disabled"
+        placeholder="选择模型"
+        aria-label="选择 AI 模型"
+      >
+        <a-select-opt-group v-if="platformModels.length" label="平台内置模型">
+          <a-select-option v-for="m in platformModels" :key="m.id" :value="m.id">
+            {{ modelDisplayLabel(m) }}
+          </a-select-option>
+        </a-select-opt-group>
+        <a-select-opt-group v-if="customModels.length" label="我的 API 模型">
+          <a-select-option v-for="m in customModels" :key="m.id" :value="m.id">
+            {{ modelDisplayLabel(m) }}
+          </a-select-option>
+        </a-select-opt-group>
+      </a-select>
+      <a-button size="small" aria-label="接入自定义 API 模型" @click="openProviderModal()">
+        <PlusOutlined aria-hidden="true" /> 接入 API 模型
+      </a-button>
+    </div>
+    <div v-if="selectedModelInfo?.source === 'custom'" class="model-cap custom-model-tip">
+      <ApiOutlined /> 当前使用你自行接入的 API 模型，请求将发送到该模型服务商；API Key 仅加密保存在平台。
+    </div>
+
     <div v-if="showSettings" class="ai-settings">
-      <div class="setting-row">
-        <span class="setting-label">模型</span>
-        <a-auto-complete
-          v-model:value="model"
-          :options="modelOptions"
-          :loading="configLoading"
-          size="small"
-          style="flex: 1"
-          placeholder="模型别名，如 qwen-7b"
-          aria-label="模型"
-        />
-      </div>
       <div v-if="selectedModelInfo" class="model-cap">
         能力：{{ (selectedModelInfo.capabilities || ['chat']).join(' / ') }}
         <span v-if="selectedModelInfo.contextWindow"> · 上下文 {{ selectedModelInfo.contextWindow }} tokens</span>
@@ -384,7 +484,7 @@ function explainLine(msg: ChatUiMessage): string {
       <div v-if="messages.length === 0" class="ai-empty">
         <div class="empty-icon"><ThunderboltOutlined /></div>
         <div class="empty-title">让 AI 帮你写代码、查问题、解释逻辑</div>
-        <div class="empty-sub">会自动携带当前文件内容（可在设置中关闭），代码不会离开平台推理网关。</div>
+        <div class="empty-sub">会自动携带当前文件内容（可在设置中关闭）。可选择平台内置 Qwen-7B，或接入你自己的 OpenAI 兼容 API 模型。</div>
         <div class="starter-list">
           <button v-for="s in STARTER_PROMPTS" :key="s" type="button" class="starter-btn" @click="applyStarter(s)">
             <BulbOutlined /> {{ s }}
@@ -446,7 +546,7 @@ function explainLine(msg: ChatUiMessage): string {
 
     <div class="ai-quick">
       <a-tooltip v-for="a in QUICK_ACTIONS" :key="a.key" :title="a.desc">
-        <button v-for="a in QUICK_ACTIONS" :key="a.key" type="button" class="quick-btn" :aria-label="a.label" :disabled="sending || disabled" @click="runAction(a.key)">
+        <button type="button" class="quick-btn" :aria-label="a.label" :disabled="sending || disabled" @click="runAction(a.key)">
           <ToolOutlined v-if="a.key === 'fix'" />
           <GlobalOutlined v-else-if="a.key === 'search'" />
           <ThunderboltOutlined v-else-if="a.key === 'generate'" />
@@ -469,11 +569,55 @@ function explainLine(msg: ChatUiMessage): string {
         <span class="input-hint">
           {{ config?.webSearchEnabled ? '联网检索已启用开关，可在设置中切换' : '当前服务端未启用联网检索' }}
         </span>
-        <a-button type="primary" size="small" :loading="sending" :disabled="disabled" @click="runAction('chat')">
+        <a-button type="primary" size="small" :loading="sending" :disabled="disabled || !model" @click="runAction('chat')">
           <SendOutlined /> 发送
         </a-button>
       </div>
     </div>
+
+    <a-modal
+      v-model:open="providerModalOpen"
+      :title="editingProvider ? '编辑 API 模型' : '接入 API 模型'"
+      :confirm-loading="providerSaving"
+      :destroy-on-close="true"
+      ok-text="保存"
+      cancel-text="取消"
+      width="480px"
+      @ok="saveProvider"
+    >
+      <div class="provider-form">
+        <div class="provider-field">
+          <label for="ai-provider-name">显示名称</label>
+          <a-input id="ai-provider-name" v-model:value="providerForm.name" placeholder="例如：我的 OpenAI / 公司网关" :maxlength="64" />
+        </div>
+        <div class="provider-field">
+          <label for="ai-provider-base">Base URL（OpenAI 兼容）</label>
+          <a-input id="ai-provider-base" v-model:value="providerForm.baseUrl" placeholder="https://api.openai.com/v1" :maxlength="512" />
+        </div>
+        <div class="provider-field">
+          <label for="ai-provider-model">模型名</label>
+          <a-input id="ai-provider-model" v-model:value="providerForm.model" placeholder="gpt-4o-mini / qwen-plus / deepseek-chat" :maxlength="128" />
+        </div>
+        <div class="provider-field">
+          <label for="ai-provider-key">API Key{{ editingProvider ? '（留空保持不变）' : '' }}</label>
+          <a-input-password id="ai-provider-key" v-model:value="providerForm.apiKey" autocomplete="new-password" placeholder="sk-..." />
+        </div>
+        <a-alert
+          type="info"
+          show-icon
+          message="API Key 仅以加密形式保存在平台，不会在页面回显，也不会写入日志。启用后，选择该模型的 AI 请求会发送到上面的 Base URL。"
+        />
+        <a-alert v-if="providerError" type="error" show-icon :message="providerError" />
+      </div>
+      <template v-if="editingProvider" #footer>
+        <div class="provider-modal-footer">
+          <a-button danger @click="editingProvider && deleteProvider(editingProvider)"><DeleteOutlined /> 删除</a-button>
+          <span class="provider-modal-spacer" />
+          <a-button @click="providerModalOpen = false">取消</a-button>
+          <a-button type="primary" :loading="providerSaving" @click="saveProvider"><EditOutlined /> 保存</a-button>
+        </div>
+      </template>
+    </a-modal>
   </div>
 </template>
 
@@ -493,6 +637,18 @@ function explainLine(msg: ChatUiMessage): string {
 .provider-row { border-top: 1px solid var(--mcp-surface-hover); padding-top: var(--space-1-5); }
 .provider-name { display: flex; align-items: center; gap: var(--space-1); flex-wrap: wrap; font-size: var(--font-size-xs); }
 .provider-sub { font-size: var(--font-size-2xs); color: var(--mcp-text-muted); margin-top: var(--space-0-5); word-break: break-all; }
+.ai-model-bar {
+  display: flex; align-items: center; gap: var(--space-1-5); padding: var(--space-1-5) var(--space-2-5);
+  border-bottom: 1px solid var(--mcp-border-soft); background: var(--mcp-white);
+}
+.ai-model-select { flex: 1; min-width: 0; }
+.ai-model-bar :deep(.ant-btn) { flex-shrink: 0; font-size: var(--font-size-2xs); }
+.custom-model-tip { padding: var(--space-1) var(--space-2-5); border-bottom: 1px solid var(--mcp-border-soft); background: var(--mcp-surface-cool); }
+.provider-form { display: flex; flex-direction: column; gap: var(--space-2-5); }
+.provider-field { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--font-size-xs); color: var(--mcp-text-secondary); }
+.provider-field label { font-weight: 600; }
+.provider-modal-footer { display: flex; align-items: center; gap: var(--space-1-5); }
+.provider-modal-spacer { flex: 1; }
 .ai-settings { padding: var(--space-2) var(--space-2-5); border-bottom: 1px solid var(--mcp-border-soft); background: var(--mcp-surface-cool); display: flex; flex-direction: column; gap: var(--space-1-5); }
 .setting-row { display: flex; align-items: center; gap: var(--space-1-5); }
 .setting-label { font-size: var(--font-size-xs); color: var(--mcp-text-muted); flex-shrink: 0; }

@@ -68,7 +68,7 @@ function buildRoutes(): RouteRecordRaw[] {
         { path: 'workspaces', component: () => import('@/views/WorkspacesView.vue'), meta: { title: '工作空间', permission: 'workspaces:view' } },
         { path: 'repos', component: () => import('@/views/ReposView.vue'), meta: { title: '代码仓库', permission: 'repos:view' } },
         { path: 'ide', component: () => import('@/views/IdeView.vue'), meta: { title: '代码编辑', permission: 'ide:view' } },
-        { path: 'ai-assist', component: () => import('@/views/AiAssistView.vue'), meta: { title: 'AI 辅助', permission: 'ai:view' } },
+        { path: 'ai-assist', redirect: '/ide' },
         { path: 'projects', component: () => import('@/views/ProjectsView.vue'), meta: { title: '项目', permission: 'projects:view' } },
         { path: 'api-keys', component: () => import('@/views/ApiKeysView.vue'), meta: { title: 'API Key', permission: 'apikeys:view' } },
         { path: 'audit', component: () => import('@/views/AuditView.vue'), meta: { title: '审计日志', permission: 'audit:view' } },

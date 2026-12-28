@@ -197,6 +197,11 @@ func businessRoutes(svcCtx *svc.ServiceContext, authSvc *auth.Service) []rest.Ro
 		// ---- IDE：AI 辅助 ----
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/ai/assist", Handler: AIAssistHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/ai/assist/config", Handler: AIAssistConfigHandler(svcCtx)},
+		// 用户自定义 OpenAI 兼容 API 模型（按 owner 隔离，API Key 加密保存、不回显）
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/ai/providers", Handler: AIProviderListHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/ai/providers", Handler: AIProviderCreateHandler(svcCtx)},
+		{Method: http.MethodPut, Path: constants.APIPrefix + "/ai/providers/:id", Handler: AIProviderUpdateHandler(svcCtx)},
+		{Method: http.MethodDelete, Path: constants.APIPrefix + "/ai/providers/:id", Handler: AIProviderDeleteHandler(svcCtx)},
 		// ---- F12：收藏与快捷访问 ----
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/favorites", Handler: FavoriteAddHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/favorites", Handler: FavoriteListHandler(svcCtx)},

@@ -201,8 +201,12 @@ var RoleTable = auth.RoleTable{
 	"GET /api/v1/repos/:id/experiment-runs/:runId":         {"viewer"},
 	"POST /api/v1/repos/:id/experiment-runs/:runId/cancel": {"submit"},
 	// ---- IDE：AI 辅助 ----
-	"POST /api/v1/ai/assist":       {"submit"},
-	"GET /api/v1/ai/assist/config": {"viewer"},
+	"POST /api/v1/ai/assist":          {"submit"},
+	"GET /api/v1/ai/assist/config":    {"viewer"},
+	"GET /api/v1/ai/providers":        {"viewer"},
+	"POST /api/v1/ai/providers":       {"submit"},
+	"PUT /api/v1/ai/providers/:id":    {"submit"},
+	"DELETE /api/v1/ai/providers/:id": {"submit"},
 	// ---- 鉴权扩展：当前用户 / 用户管理 / 角色与权限 ----
 	"GET /api/v1/auth/me":         {"viewer"},
 	"GET /api/v1/users":           {"admin"},

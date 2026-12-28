@@ -26,6 +26,7 @@ type ServiceContext struct {
 	Events *eventbus.Publisher // 事件发布器（nil = Redis 不可用时不发布）
 
 	UserStore   store.UserStore         // 用户仓储（登录查凭据，nil = dev 模式）
+	AIProviders store.AIProviderStore   // 用户自定义 AI API 模型配置仓储（按 owner 隔离）
 	MLflow      *mlflow.Client          // MLflow 客户端（nil = 未配置 Tracking URI，实验/模型 API 降级报 503）
 	Gateway     GatewayClient           // 推理网关能力（接口抽象，nil = 网关路由未启用）
 	ObjectStore objectstore.ObjectStore // 数据集内容对象存储（nil = 未配置 MinIO）

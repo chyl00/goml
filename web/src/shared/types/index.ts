@@ -777,10 +777,31 @@ export interface AiAssistResp {
 
 export interface AiModelOption {
   id: string
+  label?: string
+  source?: 'platform' | 'custom' | string
   capabilities?: string[]
   contextWindow?: number
   providers?: string[]
   hasLocal?: boolean
+}
+
+export interface AiCustomProvider {
+  id: number
+  name: string
+  baseUrl: string
+  model: string
+  hasKey: boolean
+  enabled: boolean
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface AiCustomProviderReq {
+  name: string
+  baseUrl: string
+  model: string
+  apiKey?: string
+  enabled?: boolean
 }
 
 export interface AiProviderOption {
