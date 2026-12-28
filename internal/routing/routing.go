@@ -40,6 +40,14 @@ func RouteOwner(method, path string) string {
 	return ClassifyPath(path)
 }
 
+// OwnsRoute 判断 role 是否负责该路由；RoleAll 拥有全部路由。
+func OwnsRoute(role, method, path string) bool {
+	if role == RoleAll {
+		return true
+	}
+	return ClassifyPath(path) == role
+}
+
 // ClassifyPath 按 URL 路径归类到负责该请求的服务角色。
 // 注意：只使用稳定前缀，因此同时适用于路由模式（/tasks/:id）和真实请求路径（/tasks/abc）。
 func ClassifyPath(rawPath string) string {

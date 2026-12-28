@@ -34,6 +34,7 @@ import (
 	"base/internal/queue"
 	"base/internal/ratelimit" // API 限流中间件（对标 AWS Batch TPS）
 	"base/internal/redisx"
+	"base/internal/routing" // 微服务角色与路径归属
 	"base/internal/store"
 	"base/internal/svc" // 依赖容器（go-zero 约定）
 	"base/internal/tracing"
@@ -57,9 +58,20 @@ func (s spaFS) Open(name string) (fs.File, error) {
 	return nil, fs.ErrNotExist
 }
 
-// Run 装配并运行服务端；migrateTo 非空时仅执行内嵌迁移后返回；
-// bootstrapAdmin 非空时执行迁移并一次性创建管理员账号后返回。
+// Run 兼容旧入口：默认以 all-in-one 模式运行全部路由与后台 worker。
 func Run(migrateTo, bootstrapAdmin string) error {
+	return RunRole(routing.RoleAll, migrateTo, bootstrapAdmin)
+}
+
+// RunRole 装配并运行指定角色（all/bff/identity/task/training/modelasset/inference/ide/governance/gateway/worker）。
+// migrateTo 非空时仅执行内嵌迁移后返回；bootstrapAdmin 非空时执行迁移并一次性创建管理员账号后返回。
+func RunRole(role, migrateTo, bootstrapAdmin string) error {
+	if role == "" {
+		role = routing.RoleAll
+	}
+	if !routing.IsValidRole(role) {
+		return fmt.Errorf("unknown service role %q", role)
+	}
 	// ---- 配置 ----
 	cfg, err := config.Load()
 	if err != nil {
@@ -120,6 +132,11 @@ func Run(migrateTo, bootstrapAdmin string) error {
 			log.Printf("bootstrap admin %q created using BOOTSTRAP_ADMIN_PASSWORD", bootstrapAdmin)
 		}
 		return nil
+	}
+
+	// ---- BFF / API Gateway 角色：无状态反向代理 + 内嵌前端，不加载领域仓储与 worker ----
+	if role == routing.RoleBFF {
+		return runBFF(ctx, *cfg)
 	}
 
 	// ---- K8s Client：连不上不阻塞启动 ----
@@ -200,37 +217,8 @@ func Run(migrateTo, bootstrapAdmin string) error {
 		log.Println("semantic cache enabled (redis backend)")
 	}
 
-	// ---- go-zero REST Server（Config 内嵌 RestConf，直接用）----
-	// Web UI：Vite 构建产物（dist/）通过 go:embed 内嵌，WithFileServer 以 /web 前缀挂载
-	// http.FileServer 自动处理 index.html、Content-Type 与资源路径
-	// SPA fallback：前端 history 模式路由（/web/login、/web/tasks 等）无对应文件，
-	// 回退到 index.html 由前端路由接管，否则直接访问深链路由会 404。
-	server := rest.MustNewServer(cfg.RestConf, rest.WithFileServer("/web", http.FS(spaFS{web.DistFS()})))
-	defer server.Stop()
-
-	// 注册路由（ratelimit → auth → metrics 中间件在 handler.RegisterRoutes 内部包裹）
-	handler.RegisterRoutes(server, svcCtx, authSvc, apiLimiter)
-
-	// /web（无尾斜杠）重定向到 /web/，与 Vite base 保持一致
-	server.AddRoute(rest.Route{
-		Method: http.MethodGet,
-		Path:   "/web",
-		Handler: func(w http.ResponseWriter, r *http.Request) {
-			http.RedirectHandler("/web/", http.StatusFound).ServeHTTP(w, r)
-		},
-	})
-
-	// 根路径直接重定向到 Web 控制台（/web/），避免访问 http://host:port 看到 404
-	server.AddRoute(rest.Route{
-		Method: http.MethodGet,
-		Path:   "/",
-		Handler: func(w http.ResponseWriter, r *http.Request) {
-			http.RedirectHandler("/web/", http.StatusFound).ServeHTTP(w, r)
-		},
-	})
-
-	// ---- 后台循环与控制器统一由 worker 包启动（按名 recover panic + WaitGroup 优雅退出）----
-	bg := worker.Start(ctx, worker.Deps{
+	// ---- 后台循环与控制器依赖 ----
+	workerDeps := worker.Deps{
 		Config:         cfg,
 		Store:          st,
 		Queue:          taskQueue,
@@ -251,25 +239,100 @@ func Run(migrateTo, bootstrapAdmin string) error {
 				Requests:      snap.Requests,
 			}, true
 		},
-	})
+	}
+
+	// ---- worker 角色：只跑后台循环与 K8s 控制器，暴露健康检查端口，不注册业务 API ----
+	if role == routing.RoleWorker {
+		bg := worker.Start(ctx, workerDeps)
+		serveErr := serveHealthOnly(ctx, cfg.Addr, role)
+		if !bg.WaitTimeout(5 * time.Second) {
+			log.Println("warning: some background workers did not exit within 5s")
+		}
+		return serveErr
+	}
+
+	// ---- go-zero REST Server ----
+	// Web UI 仅由 all（单进程）角色内嵌；bff 角色在 runBFF 中单独挂载。
+	serverOpts := make([]rest.RunOption, 0, 1)
+	if role == routing.RoleAll {
+		serverOpts = append(serverOpts, rest.WithFileServer("/web", http.FS(spaFS{web.DistFS()})))
+	}
+	server := rest.MustNewServer(cfg.RestConf, serverOpts...)
+	defer server.Stop()
+
+	// 注册当前角色负责的路由（ratelimit → auth → metrics 在 handler 内包裹）
+	handler.RegisterRoutesForRole(server, svcCtx, authSvc, apiLimiter, role)
+
+	if role == routing.RoleAll {
+		// /web（无尾斜杠）重定向到 /web/，与 Vite base 保持一致
+		server.AddRoute(rest.Route{
+			Method: http.MethodGet,
+			Path:   "/web",
+			Handler: func(w http.ResponseWriter, r *http.Request) {
+				http.RedirectHandler("/web/", http.StatusFound).ServeHTTP(w, r)
+			},
+		})
+		// 根路径直接重定向到 Web 控制台（/web/）
+		server.AddRoute(rest.Route{
+			Method: http.MethodGet,
+			Path:   "/",
+			Handler: func(w http.ResponseWriter, r *http.Request) {
+				http.RedirectHandler("/web/", http.StatusFound).ServeHTTP(w, r)
+			},
+		})
+	}
+
+	// ---- 后台循环仅在 all 单进程模式启动；生产拆分为独立 worker 角色 ----
+	var bg *worker.Group
+	if role == routing.RoleAll {
+		bg = worker.Start(ctx, workerDeps)
+	}
 
 	// ---- 启动监听（go-zero server.Start() 阻塞直到 Stop()）----
-	log.Printf("listening on %s", cfg.Addr)
+	log.Printf("service role=%s listening on %s", role, cfg.Addr)
 	// 优雅关闭：信号 ctx 取消时调用 server.Stop() 解除 Start() 阻塞，
 	// 否则 NotifyContext 吞掉 SIGTERM 默认终止行为，进程既不退出也不打日志，
 	// K8s 滚动发布期间旧进程不摘流量。
 	go func() {
 		<-ctx.Done()
-		log.Println("shutting down: draining in-flight requests (10s timeout) ...")
+		log.Printf("shutting down role=%s: draining in-flight requests ...", role)
 		server.Stop()
 	}()
 	server.Start()
 
 	// Stop() 已解除阻塞：给在途流式请求最多 10s 完成，避免长流被截断
-	time.Sleep(10 * time.Second)
-	if !bg.WaitTimeout(5 * time.Second) {
+	if role == routing.RoleAll {
+		time.Sleep(10 * time.Second)
+	} else {
+		time.Sleep(2 * time.Second)
+	}
+	if bg != nil && !bg.WaitTimeout(5*time.Second) {
 		log.Println("warning: some background workers did not exit within 5s")
 	}
-	log.Println("bye")
+	log.Printf("bye role=%s", role)
+	return nil
+}
+
+// serveHealthOnly 为 worker 等无 HTTP 业务路由的角色提供最小健康检查服务。
+func serveHealthOnly(ctx context.Context, addr, role string) error {
+	mux := http.NewServeMux()
+	health := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"status":"ok","role":%q}`, role)))
+	}
+	mux.HandleFunc("/healthz", health)
+	mux.HandleFunc("/readyz", health)
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
+	log.Printf("service role=%s health-only listener on %s", role, addr)
+	err := srv.ListenAndServe()
+	if err != nil && err != http.ErrServerClosed {
+		return err
+	}
 	return nil
 }

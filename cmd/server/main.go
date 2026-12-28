@@ -25,8 +25,9 @@ func main() {
 	// -bootstrap-admin：执行迁移并一次性创建管理员账号（密码取 BOOTSTRAP_ADMIN_PASSWORD，缺省随机生成并仅打印一次）
 	migrateTo := flag.String("migrate", "", "apply embedded migrations then exit (empty = run server)")
 	bootstrapAdmin := flag.String("bootstrap-admin", "", "create an admin user once (password from BOOTSTRAP_ADMIN_PASSWORD or generated) then exit")
+	role := flag.String("role", "all", "service role: all|bff|identity|task|training|modelasset|inference|ide|governance|gateway|worker")
 	flag.Parse()
-	if err := bootstrap.Run(*migrateTo, *bootstrapAdmin); err != nil {
+	if err := bootstrap.RunRole(*role, *migrateTo, *bootstrapAdmin); err != nil {
 		log.Fatal(err)
 	}
 }

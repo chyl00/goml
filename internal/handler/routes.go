@@ -23,6 +23,7 @@ import (
 	"base/internal/logic"     // 审计/业务逻辑
 	"base/internal/metrics"   // Prometheus 指标中间件
 	"base/internal/ratelimit" // API 限流中间件（对标 AWS Batch TPS）
+	"base/internal/routing"   // 微服务路由归属（BFF/领域服务）
 	"base/internal/svc"       // 依赖容器
 	"base/internal/swagger"   // OpenAPI 文档 + Swagger UI（免鉴权）
 )
@@ -220,10 +221,22 @@ var RoleTable = auth.RoleTable{
 	"DELETE /api/v1/roles/:name":  {"admin"},
 }
 
-// RegisterRoutes 注册全部路由到 go-zero rest.Server。
+// RegisterRoutes 注册全部路由到 go-zero rest.Server（兼容单进程 all-in-one 模式）。
 // 中间件包裹顺序：ratelimit → auth（签名校验 + RBAC）→ metrics（指标打点）→ handler。
 // /metrics 按 observability.metricsToken 保护（生产未配置 token 时 fail-closed）；Swagger/OpenAPI 文档按环境开关。
 func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *auth.Service, limiter *ratelimit.Limiter) {
+	RegisterRoutesForRole(server, svcCtx, authSvc, limiter, routing.RoleAll)
+}
+
+// RegisterRoutesForRole 按服务角色注册路由：
+//   - all：全部路由（单进程兼容模式）；
+//   - identity/task/training/modelasset/inference/ide/governance：仅注册归属本服务域的业务路由；
+//   - gateway：仅注册 OpenAI/Triton 推理数据面路由；
+//   - 所有角色均暴露 /healthz、/readyz、/metrics。
+func RegisterRoutesForRole(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *auth.Service, limiter *ratelimit.Limiter, role string) {
+	if role == "" {
+		role = routing.RoleAll
+	}
 	// 全局安全响应头 + panic 兜底：go-zero engine 在 bindRoutes 时统一套用到所有已注册路由。
 	server.Use(securityHeadersMiddleware)
 	server.Use(recoveryMiddleware)
@@ -237,7 +250,7 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 	})
 
 	// OpenAPI / Swagger UI 默认开发环境开放、生产关闭；可用 observability.docsEnabled 显式覆盖。
-	if docsEnabled(obsCfg, production) {
+	if docsEnabled(obsCfg, production) && (role == routing.RoleAll || role == routing.RoleBFF) {
 		server.AddRoute(rest.Route{
 			Method:  http.MethodGet,
 			Path:    constants.APIPrefix + "/openapi.json",
@@ -253,27 +266,29 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		})
 	}
 
-	// ---- 登录/注册/找回密码：免鉴权（本身不能要求已有 token）----
-	server.AddRoute(rest.Route{
-		Method:  http.MethodPost,
-		Path:    constants.APIPrefix + "/auth/login",
-		Handler: rateLimitAuth("login-ip", 30, time.Minute, LoginHandler(svcCtx, authSvc)),
-	})
-	server.AddRoute(rest.Route{
-		Method:  http.MethodPost,
-		Path:    constants.APIPrefix + "/auth/register",
-		Handler: rateLimitAuth("register-ip", 10, time.Minute, RegisterHandler(svcCtx)),
-	})
-	server.AddRoute(rest.Route{
-		Method:  http.MethodPost,
-		Path:    constants.APIPrefix + "/auth/forgot-password",
-		Handler: rateLimitAuth("forgot-ip", 10, time.Minute, ForgotHandler(svcCtx)),
-	})
-	server.AddRoute(rest.Route{
-		Method:  http.MethodPost,
-		Path:    constants.APIPrefix + "/auth/reset-password",
-		Handler: rateLimitAuth("reset-ip", 20, time.Minute, ResetHandler(svcCtx)),
-	})
+	// ---- 登录/注册/找回密码：免鉴权（本身不能要求已有 token；仅 identity/all 角色注册）----
+	if role == routing.RoleAll || role == routing.RoleIdentity {
+		server.AddRoute(rest.Route{
+			Method:  http.MethodPost,
+			Path:    constants.APIPrefix + "/auth/login",
+			Handler: rateLimitAuth("login-ip", 30, time.Minute, LoginHandler(svcCtx, authSvc)),
+		})
+		server.AddRoute(rest.Route{
+			Method:  http.MethodPost,
+			Path:    constants.APIPrefix + "/auth/register",
+			Handler: rateLimitAuth("register-ip", 10, time.Minute, RegisterHandler(svcCtx)),
+		})
+		server.AddRoute(rest.Route{
+			Method:  http.MethodPost,
+			Path:    constants.APIPrefix + "/auth/forgot-password",
+			Handler: rateLimitAuth("forgot-ip", 10, time.Minute, ForgotHandler(svcCtx)),
+		})
+		server.AddRoute(rest.Route{
+			Method:  http.MethodPost,
+			Path:    constants.APIPrefix + "/auth/reset-password",
+			Handler: rateLimitAuth("reset-ip", 20, time.Minute, ResetHandler(svcCtx)),
+		})
+	}
 
 	// ---- 存活/就绪探针（免鉴权，K8s probe / 负载均衡健康检查）----
 	server.AddRoute(rest.Route{
@@ -287,8 +302,8 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 		Handler: ReadyzHandler(svcCtx),
 	})
 
-	// ---- 阶段 C：OpenAI 兼容推理网关（独立 API Key 鉴权，不使用平台 JWT）----
-	if svcCtx.Gateway != nil {
+	// ---- 阶段 C：OpenAI 兼容推理网关（独立 API Key 鉴权，不使用平台 JWT；仅 gateway/all 角色注册）----
+	if svcCtx.Gateway != nil && (role == routing.RoleAll || role == routing.RoleGateway) {
 		server.AddRoute(rest.Route{
 			Method:  http.MethodPost,
 			Path:    "/v1/chat/completions",
@@ -362,7 +377,13 @@ func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *au
 	//   /api/v1/templates    任务模板（可复用的任务 spec 预设）
 	//   /api/v1/audit        审计日志（谁对什么资源做了什么操作）
 	//   /api/v1/clusters     多集群注册（K8s Federation 入口）
-	routes := businessRoutes(svcCtx, authSvc)
+	allRoutes := businessRoutes(svcCtx, authSvc)
+	routes := make([]rest.Route, 0, len(allRoutes))
+	for _, r := range allRoutes {
+		if routing.OwnsRoute(role, r.Method, r.Path) {
+			routes = append(routes, r)
+		}
+	}
 
 	// ratelimit 中间件：按路由配置 TPS 上限（对标 AWS Batch 50 TPS）
 	if limiter != nil && svcCtx.Config.RateLimit.Rules != "" {
