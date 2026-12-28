@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"math/rand"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,8 +19,10 @@ import (
 	"time"
 
 	"base/internal/config"
+	gwquota "base/internal/gateway/quota"
 	"base/internal/metrics"
 	"base/internal/model"
+	"base/internal/ports"
 	"base/internal/provider"
 	"base/internal/store"
 	"base/internal/types"
@@ -49,12 +52,15 @@ type Gateway struct {
 	registry *provider.Registry
 	breaker  *provider.Breaker
 	canary   *canaryGuard
-	quota    *quotaManager
+	quota    *gwquota.Manager
 	semCache *SemanticCache // 语义缓存（nil = 关闭）
 	client   *http.Client
 
 	limMu   sync.Mutex
 	limiter map[string]chan struct{}
+
+	modelRateMu     sync.Mutex
+	modelRateEvents map[string][]time.Time // model alias → 1 分钟窗口请求时间戳（模型级 RPM）
 
 	svcCacheMu sync.RWMutex
 	svcCache   map[string]svcCacheEntry
@@ -79,7 +85,7 @@ func New(cfg config.GatewayConfig, st Store) *Gateway {
 		registry: provider.NewRegistry(cfg),
 		breaker:  provider.NewBreaker(cfg.CircuitBreakerFailureThreshold, cfg.CircuitBreakerOpenSeconds),
 		canary:   newCanaryGuard(cfg),
-		quota:    newQuotaManager(cfg.ProjectQuota),
+		quota:    gwquota.New(cfg.ProjectQuota),
 		client: &http.Client{
 			Transport: &http.Transport{
 				MaxIdleConns:        100,
@@ -112,7 +118,7 @@ func New(cfg config.GatewayConfig, st Store) *Gateway {
 }
 
 // Stats 获取网关统计器（供自定义 HPA 使用）
-func (g *Gateway) Stats() *Stats { return g.stats }
+func (g *Gateway) Stats() ports.GatewayStats { return g.stats }
 
 // SetSemanticCache 注入语义缓存（main 在 Redis 可用时创建；nil = 关闭）
 func (g *Gateway) SetSemanticCache(c *SemanticCache) { g.semCache = c }
@@ -167,12 +173,21 @@ func (g *Gateway) lookupLocalService(ctx context.Context, modelName string) (*mo
 // ModelsHandler GET /v1/models：合并本地推理服务与云厂商模型目录
 func (g *Gateway) ModelsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, status, msg := g.authenticate(r); status != 0 {
+		ident, status, msg := g.authenticate(r)
+		if status != 0 {
 			writeOpenAIError(w, status, msg, "authentication_error", "invalid_api_key")
 			return
 		}
 		if r.Method != http.MethodGet {
 			writeOpenAIError(w, http.StatusMethodNotAllowed, "method not allowed", "invalid_request_error", "method_not_allowed")
+			return
+		}
+		if !ident.AllowsScope(ports.ScopeModelsList) {
+			writeOpenAIError(w, http.StatusForbidden, "api key missing required scope "+ports.ScopeModelsList, "permission_error", "insufficient_scope")
+			return
+		}
+		if !ident.AllowsProject(ident.Project) {
+			writeOpenAIError(w, http.StatusForbidden, "project not allowed for this api key", "permission_error", "project_not_allowed")
 			return
 		}
 		now := time.Now().Unix()
@@ -187,7 +202,7 @@ func (g *Gateway) ModelsHandler() http.HandlerFunc {
 			}
 			for _, svc := range svcs {
 				name := svc.ModelName
-				if name == "" || seen[name] {
+				if name == "" || seen[name] || !ident.AllowsModel(name) {
 					continue
 				}
 				seen[name] = true
@@ -205,7 +220,7 @@ func (g *Gateway) ModelsHandler() http.HandlerFunc {
 			}
 		}
 		for _, mi := range g.registry.ModelInfos() {
-			if seen[mi.Alias] {
+			if seen[mi.Alias] || !ident.AllowsModel(mi.Alias) {
 				continue
 			}
 			seen[mi.Alias] = true
@@ -227,8 +242,13 @@ func (g *Gateway) ModelsHandler() http.HandlerFunc {
 				"created":       now,
 				"owned_by":      owned,
 				"source":        "catalog",
+				"modelType":     mi.ModelType,
 				"capabilities":  caps,
 				"contextWindow": mi.ContextWindow,
+				"maxOutput":     mi.MaxOutput,
+				"rateLimitRpm":  mi.RateLimitRPM,
+				"version":       mi.Version,
+				"docsUrl":       mi.DocsURL,
 				"providers":     providers,
 			})
 		}
@@ -236,7 +256,7 @@ func (g *Gateway) ModelsHandler() http.HandlerFunc {
 	}
 }
 
-func (g *Gateway) acquire(modelName string, limit int) (func(), bool) {
+func (g *Gateway) acquire(ctx context.Context, modelName string, limit int) (func(), bool) {
 	if limit <= 0 {
 		limit = g.cfg.DefaultMaxConcurrency
 	}
@@ -277,6 +297,9 @@ func (g *Gateway) acquire(modelName string, limit int) (func(), bool) {
 		return func() { <-ch }, true
 	case <-timer.C:
 		return nil, false
+	case <-ctx.Done():
+		// 客户端断开/超时后立即放弃排队，避免占住等待名额（审计 P2）
+		return nil, false
 	}
 }
 
@@ -284,11 +307,17 @@ func estimateTextTokens(s string) int {
 	if s == "" {
 		return 0
 	}
-	n := len([]rune(s))
-	if n < 4 {
-		return n
+	// 粗略估算：CJK 等非 ASCII 字符约 1 token/字，ASCII 约 4 字符/token（审计 P2）
+	cjk := 0
+	total := 0
+	for _, r := range s {
+		total++
+		if r >= 0x2E80 {
+			cjk++
+		}
 	}
-	return (n + 3) / 4
+	ascii := total - cjk
+	return cjk + (ascii+3)/4
 }
 
 func estimatePromptTokens(body []byte) int {
@@ -321,21 +350,28 @@ func estimatePromptTokens(body []byte) int {
 	return total
 }
 
+// ClientIP 导出的客户端 IP 提取（供 handler 层批量推理等入口复用同一规范化逻辑）
+func ClientIP(r *http.Request) string { return clientIP(r) }
+
 func clientIP(r *http.Request) string {
+	// 仅在反向代理场景可信：XFF 取第一段且必须是合法 IP，否则回落 RemoteAddr；
+	// 不校验的任意字符串会污染审计日志（日志注入）并伪造来源 IP（审计 P2）。
 	if ip := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); ip != "" {
 		parts := strings.Split(ip, ",")
-		if len(parts) > 0 {
-			return strings.TrimSpace(parts[0])
+		if first := strings.TrimSpace(parts[0]); first != "" {
+			if parsed := net.ParseIP(first); parsed != nil {
+				return parsed.String()
+			}
 		}
 	}
-	return splitHostPort(r.RemoteAddr)
-}
-
-func splitHostPort(addr string) string {
-	if i := strings.LastIndex(addr, ":"); i > 0 {
-		return addr[:i]
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		if parsed := net.ParseIP(host); parsed != nil {
+			return parsed.String()
+		}
+		return host
 	}
-	return addr
+	return r.RemoteAddr
 }
 
 func cloneMap(in map[string]any) map[string]any {
@@ -533,9 +569,9 @@ func (g *Gateway) orderRoutes(routes []provider.Route, r *http.Request, modelNam
 }
 
 func isRetryableStatus(status int) bool {
-	return status == http.StatusUnauthorized || status == http.StatusForbidden ||
-		status == http.StatusNotFound || status == http.StatusRequestTimeout ||
-		status == http.StatusTooManyRequests || status >= 500
+	// 仅 408（请求超时）、429（限流）与 5xx 可换 Provider 重试；
+	// 401/403/404 是确定性失败，重试无意义且会误触发熔断（审计 P2）。
+	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500
 }
 
 func (g *Gateway) routeTimeout(route provider.Route) time.Duration {
@@ -624,43 +660,117 @@ func (u *chatUsageJSON) toUsage() responseUsage {
 	return responseUsage{PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, CachedTokens: cached}
 }
 
+// openAIRequestPrelude 统一完成 OpenAI 兼容入口的鉴权、读体、JSON 解析、
+// model 必填校验与 API Key 模型/项目白名单校验，避免 Chat/Completions 重复实现。
+type openAIRequestPrelude struct {
+	ident     Identity
+	payload   map[string]any
+	modelName string
+	body      []byte
+	stream    bool
+}
+
+func (g *Gateway) readOpenAIRequest(w http.ResponseWriter, r *http.Request) (*openAIRequestPrelude, bool) {
+	ident, authStatus, authMsg := g.authenticate(r)
+	if authStatus != 0 {
+		writeOpenAIError(w, authStatus, authMsg, "authentication_error", "invalid_api_key")
+		return nil, false
+	}
+	if r.Method != http.MethodPost {
+		writeOpenAIError(w, http.StatusMethodNotAllowed, "method not allowed", "invalid_request_error", "method_not_allowed")
+		return nil, false
+	}
+	if !ident.AllowsScope(ports.ScopeInferenceInvoke) {
+		writeOpenAIError(w, http.StatusForbidden, "api key missing required scope "+ports.ScopeInferenceInvoke, "permission_error", "insufficient_scope")
+		return nil, false
+	}
+	if !ident.AllowsProject(ident.Project) {
+		writeOpenAIError(w, http.StatusForbidden, "project not allowed for this api key", "permission_error", "project_not_allowed")
+		return nil, false
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+	if err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "read request body failed", "invalid_request_error", "invalid_body")
+		return nil, false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid json body", "invalid_request_error", "invalid_json")
+		return nil, false
+	}
+	modelName, _ := payload["model"].(string)
+	modelName = strings.TrimSpace(modelName)
+	if modelName == "" {
+		writeOpenAIError(w, http.StatusBadRequest, "model is required", "invalid_request_error", "model_required")
+		return nil, false
+	}
+	if !ident.AllowsModel(modelName) {
+		writeOpenAIError(w, http.StatusForbidden, "model not allowed for this api key", "permission_error", "model_not_allowed")
+		return nil, false
+	}
+	if !g.allowModelRPM(modelName, g.registry.ModelRateLimitRPM(modelName), time.Now()) {
+		w.Header().Set("Retry-After", "1")
+		writeOpenAIError(w, http.StatusTooManyRequests, "model rpm limit exceeded", "rate_limit_error", "model_rpm_limit_exceeded")
+		return nil, false
+	}
+	stream, _ := payload["stream"].(bool)
+	return &openAIRequestPrelude{ident: ident, payload: payload, modelName: modelName, body: body, stream: stream}, true
+}
+
+// openAIUpstreamError 将上游失败状态码映射为 OpenAI 兼容的错误类型/错误码。
+func openAIUpstreamError(status int) (string, string) {
+	switch status {
+	case http.StatusBadRequest:
+		return "invalid_request_error", "bad_request"
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return "authentication_error", "auth_failed"
+	case http.StatusNotFound:
+		return "invalid_request_error", "not_found"
+	case http.StatusTooManyRequests:
+		return "rate_limit_error", "rate_limited"
+	case http.StatusGatewayTimeout:
+		return "timeout_error", "upstream_timeout"
+	case http.StatusServiceUnavailable:
+		return "server_error", "providers_unavailable"
+	case http.StatusBadGateway:
+		return "server_error", "upstream_unreachable"
+	default:
+		return "server_error", "upstream_error"
+	}
+}
+
+// writeUpstreamResponseHeaders 写入成功响应的路由元数据与 Content-Type。
+func writeUpstreamResponseHeaders(w http.ResponseWriter, provider, modelVersion string, canary bool, providerType, contentType string, stream bool) {
+	if provider != "" {
+		w.Header().Set("X-Provider", provider)
+	}
+	if modelVersion != "" {
+		w.Header().Set("X-Model-Version", modelVersion)
+	}
+	if canary {
+		w.Header().Set("X-Canary", "true")
+	}
+	if providerType != "" {
+		w.Header().Set("X-Provider-Type", providerType)
+	}
+	if contentType == "" {
+		if stream {
+			contentType = "text/event-stream"
+		} else {
+			contentType = "application/json"
+		}
+	}
+	w.Header().Set("Content-Type", contentType)
+}
+
 // ChatCompletionsHandler POST /v1/chat/completions
 func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ident, authStatus, authMsg := g.authenticate(r)
-		if authStatus != 0 {
-			writeOpenAIError(w, authStatus, authMsg, "authentication_error", "invalid_api_key")
+		prelude, ok := g.readOpenAIRequest(w, r)
+		if !ok {
 			return
 		}
-		if r.Method != http.MethodPost {
-			writeOpenAIError(w, http.StatusMethodNotAllowed, "method not allowed", "invalid_request_error", "method_not_allowed")
-			return
-		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
-		if err != nil {
-			writeOpenAIError(w, http.StatusBadRequest, "read request body failed", "invalid_request_error", "invalid_body")
-			return
-		}
-		var payload map[string]any
-		if err := json.Unmarshal(body, &payload); err != nil {
-			writeOpenAIError(w, http.StatusBadRequest, "invalid json body", "invalid_request_error", "invalid_json")
-			return
-		}
-		modelName, _ := payload["model"].(string)
-		modelName = strings.TrimSpace(modelName)
-		if modelName == "" {
-			writeOpenAIError(w, http.StatusBadRequest, "model is required", "invalid_request_error", "model_required")
-			return
-		}
-		if len(ident.AllowedModels) > 0 && !containsString(ident.AllowedModels, modelName) {
-			writeOpenAIError(w, http.StatusForbidden, "model not allowed for this api key", "permission_error", "model_not_allowed")
-			return
-		}
-		if len(ident.AllowedProjects) > 0 && ident.Project != "" && !containsString(ident.AllowedProjects, ident.Project) {
-			writeOpenAIError(w, http.StatusForbidden, "project not allowed for this api key", "permission_error", "project_not_allowed")
-			return
-		}
-		stream, _ := payload["stream"].(bool)
+		ident, payload, modelName, body, stream := prelude.ident, prelude.payload, prelude.modelName, prelude.body, prelude.stream
 
 		reqID := util.NewRequestID("req")
 		rec := &model.InferenceRequestLog{
@@ -750,9 +860,10 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 		}
 		defer finish()
 
-		// 语义缓存：仅非流式请求，命中直接返回缓存响应（X-Cache: HIT）
-		if !stream && g.semCache != nil {
-			if body, ok := g.semCache.Get(r.Context(), modelName, payload); ok {
+		// 响应缓存（精确哈希、租户分区隔离）：仅非流式且 temperature==0，命中直接返回（X-Cache: HIT）
+		cacheScope := cachePartition(ident)
+		if !stream && g.semCache != nil && cacheScope != "" {
+			if body, ok := g.semCache.Get(r.Context(), cacheScope, modelName, payload); ok {
 				rec.Status = http.StatusOK
 				rec.Provider = "cache"
 				w.Header().Set("Content-Type", "application/json")
@@ -794,7 +905,7 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 			rec.Status = status
 			rec.Error = msg
 			w.Header().Set("Retry-After", "1")
-			writeOpenAIError(w, status, msg, "rate_limit_error", "quota_exceeded")
+			writeOpenAIError(w, status, msg, "rate_limit_error", quotaExceededCode(msg))
 			finish()
 			return
 		}
@@ -804,7 +915,7 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 		if localSvc != nil && localSvc.MaxConcurrency > 0 {
 			limit = localSvc.MaxConcurrency
 		}
-		release, ok := g.acquire(modelName, limit)
+		release, ok := g.acquire(r.Context(), modelName, limit)
 		if !ok {
 			rec.Status = http.StatusTooManyRequests
 			rec.Error = "too many concurrent requests"
@@ -951,28 +1062,8 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 			rec.ModelVersion = finalRoute.ModelVersion
 			rec.ServiceID = finalRoute.ServiceID
 			rec.IsCanary = finalRoute.Canary
-			if rec.Provider != "" {
-				w.Header().Set("X-Provider", rec.Provider)
-			}
-			if rec.ModelVersion != "" {
-				w.Header().Set("X-Model-Version", rec.ModelVersion)
-			}
-			if rec.IsCanary {
-				w.Header().Set("X-Canary", "true")
-			}
-			if finalRoute.ProviderType != "" {
-				w.Header().Set("X-Provider-Type", finalRoute.ProviderType)
-			}
-
 			contentType := finalResp.Header.Get("Content-Type")
-			if contentType == "" {
-				if stream {
-					contentType = "text/event-stream"
-				} else {
-					contentType = "application/json"
-				}
-			}
-			w.Header().Set("Content-Type", contentType)
+			writeUpstreamResponseHeaders(w, rec.Provider, rec.ModelVersion, rec.IsCanary, finalRoute.ProviderType, contentType, stream)
 			if stream {
 				flusher, _ := w.(http.Flusher)
 				rec.Status = http.StatusOK
@@ -1081,9 +1172,9 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 				}
 				w.WriteHeader(finalResp.StatusCode)
 				_, _ = w.Write(respBody)
-				// 语义缓存：成功后写入（仅非流式）
+				// 响应缓存：成功后写入（仅非流式、temperature==0，按租户分区隔离）
 				if g.semCache != nil {
-					g.semCache.Set(r.Context(), modelName, payload, respBody)
+					g.semCache.Set(r.Context(), cacheScope, modelName, payload, respBody)
 				}
 				rec.Status = finalResp.StatusCode
 				var parsed struct {
@@ -1130,24 +1221,7 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 		rec.Error = lastErrMsg
 		// 错误响应统一脱敏：不透传上游原始 body（可能泄露请求 ID/主机名/内部消息）
 		if finalStatus >= 400 {
-			errType := "server_error"
-			errCode := "upstream_error"
-			switch finalStatus {
-			case http.StatusBadRequest:
-				errType, errCode = "invalid_request_error", "bad_request"
-			case http.StatusUnauthorized, http.StatusForbidden:
-				errType, errCode = "authentication_error", "auth_failed"
-			case http.StatusNotFound:
-				errType, errCode = "invalid_request_error", "not_found"
-			case http.StatusTooManyRequests:
-				errType, errCode = "rate_limit_error", "rate_limited"
-			case http.StatusGatewayTimeout:
-				errType, errCode = "timeout_error", "upstream_timeout"
-			case http.StatusServiceUnavailable:
-				errType, errCode = "server_error", "providers_unavailable"
-			case http.StatusBadGateway:
-				errType, errCode = "server_error", "upstream_unreachable"
-			}
+			errType, errCode := openAIUpstreamError(finalStatus)
 			msg := lastErrMsg
 			if msg == "" {
 				msg = "all inference providers failed"
@@ -1171,6 +1245,7 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 
 // PlaygroundCall 在线试模型：复用 ChatCompletionsHandler 的核心路由逻辑，
 // 但跳过 API Key 鉴权，直接使用 default identity（不记 API Key 台账）。
+// 注意：仅限已通过鉴权的内部调用方使用；对外/批量入口请用 PlaygroundCallWithIdentity。
 func (g *Gateway) PlaygroundCall(ctx context.Context, req types.PlaygroundReq) (*types.PlaygroundResp, error) {
 	modelName := strings.TrimSpace(req.Model)
 	if modelName == "" {
@@ -1230,10 +1305,10 @@ func (g *Gateway) PlaygroundCall(ctx context.Context, req types.PlaygroundReq) (
 			continue
 		}
 		if resp.StatusCode >= 400 {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 			_ = resp.Body.Close()
 			cancel()
-			lastErr = fmt.Sprintf("upstream status %d: %s", resp.StatusCode, string(body))
+			lastErr = fmt.Sprintf("upstream status %d", resp.StatusCode)
 			if isRetryableStatus(resp.StatusCode) {
 				if st := g.breaker.RecordFailure(route.Provider, modelName); st == provider.BreakerOpen {
 					g.updateCircuitMetric(route.Provider, modelName, st)
@@ -1298,6 +1373,70 @@ func (g *Gateway) PlaygroundCall(ctx context.Context, req types.PlaygroundReq) (
 	}, nil
 }
 
+var (
+	// ErrModelNotAllowed 推理 API Key 的 AllowedModels 白名单未包含目标模型（契约哨兵别名）
+	ErrModelNotAllowed = ports.ErrModelNotAllowed
+	// ErrQuotaExceeded 推理 API Key / 项目配额不足（RPM/TPM/Token 预算，契约哨兵别名）
+	ErrQuotaExceeded = ports.ErrQuotaExceeded
+	// ErrScopeNotAllowed 推理 API Key 缺少所需 Scope（契约哨兵别名）
+	ErrScopeNotAllowed = ports.ErrScopeNotAllowed
+)
+
+// PlaygroundCallWithIdentity 带身份的受控推理调用（批量推理等网关外围入口使用，审计 P0-1）：
+//   - 校验 API Key 的 AllowedModels 白名单；
+//   - 执行 RPM/TPM/Token 预算配额检查与记账；
+//   - 成功后写入推理请求台账（补回 PlaygroundCall 缺失的用量落库）。
+func (g *Gateway) PlaygroundCallWithIdentity(ctx context.Context, ident Identity, clientIP string, req types.PlaygroundReq) (*types.PlaygroundResp, error) {
+	modelName := strings.TrimSpace(req.Model)
+	if !ident.AllowsScope(ports.ScopeInferenceInvoke) {
+		return nil, fmt.Errorf("%w: %s required", ErrScopeNotAllowed, ports.ScopeInferenceInvoke)
+	}
+	if !ident.AllowsProject(ident.Project) {
+		return nil, fmt.Errorf("%w: project not allowed for this api key", ErrModelNotAllowed)
+	}
+	if !ident.AllowsModel(modelName) {
+		return nil, ErrModelNotAllowed
+	}
+	now := time.Now()
+	if status, msg := g.quota.AllowRequest(ident.APIKeyID, ident, now); status != 0 {
+		return nil, fmt.Errorf("%w: %s", ErrQuotaExceeded, msg)
+	}
+	start := time.Now()
+	resp, err := g.PlaygroundCall(ctx, req)
+	rec := &model.InferenceRequestLog{
+		RequestID: util.NewRequestID("req"),
+		Model:     modelName,
+		ClientIP:  clientIP,
+		APIKeyID:  ident.APIKeyID,
+		Project:   ident.Project,
+		LatencyMs: float64(time.Since(start).Microseconds()) / 1000,
+	}
+	if err != nil {
+		// 释放 AllowRequest 预扣的 1 token 预留，避免失败调用永久泄漏项目日预算。
+		g.quota.Record(ident.APIKeyID, 0, 0, 0, time.Now())
+		rec.Status = http.StatusBadGateway
+		rec.Error = err.Error()
+		if g.st != nil {
+			if logErr := g.st.LogInferenceRequest(ctx, rec); logErr != nil {
+				log.Printf("gateway: log batch inference failure: %v", logErr)
+			}
+		}
+		return nil, err
+	}
+	rec.Status = http.StatusOK
+	rec.Provider = resp.Provider
+	rec.PromptTokens = resp.PromptTokens
+	rec.CompletionTokens = resp.CompletionTokens
+	rec.TotalCost = resp.TotalCost
+	g.quota.Record(ident.APIKeyID, resp.PromptTokens, resp.CompletionTokens, resp.TotalCost, time.Now())
+	if g.st != nil {
+		if logErr := g.st.LogInferenceRequest(ctx, rec); logErr != nil {
+			log.Printf("gateway: log batch inference: %v", logErr)
+		}
+	}
+	return resp, nil
+}
+
 func containsString(list []string, v string) bool {
 	for _, s := range list {
 		if s == v {
@@ -1311,6 +1450,66 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// allowModelRPM 模型级 RPM 限流（进程内 1 分钟滑动窗口）。
+// 模型目录中的 rateLimitRpm 是可执行上限，而非仅展示字段；0 表示未配置、跳过。
+func (g *Gateway) allowModelRPM(modelName string, rpm int, now time.Time) bool {
+	if rpm <= 0 {
+		return true
+	}
+	g.modelRateMu.Lock()
+	defer g.modelRateMu.Unlock()
+	if g.modelRateEvents == nil {
+		g.modelRateEvents = map[string][]time.Time{}
+	}
+	cutoff := now.Add(-time.Minute)
+	events := g.modelRateEvents[modelName]
+	kept := events[:0]
+	for _, t := range events {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= rpm {
+		g.modelRateEvents[modelName] = kept
+		return false
+	}
+	g.modelRateEvents[modelName] = append(kept, now)
+	return true
+}
+
+// cachePartition 生成网关响应缓存的租户隔离分区（project + apiKey）。
+// 对齐 LiteLLM 精确缓存按 caller 分区：默认不跨项目/跨 Key 共享响应，避免租户数据回显；
+// 身份字段都为空时返回空串，调用方跳过缓存（fail-closed）。
+func cachePartition(ident Identity) string {
+	project := strings.TrimSpace(ident.Project)
+	key := strings.TrimSpace(ident.APIKeyID)
+	if project == "" && key == "" {
+		return ""
+	}
+	return project + "|" + key
+}
+
+// quotaExceededCode 将配额拒绝原因映射为可机读的 429 细分错误码。
+// 对齐主流 MaaS 网关（百炼/LiteLLM/OpenAI）做法：HTTP 状态统一 429，code 区分 RPM/TPM/预算/项目预算，
+// 客户端可据此决定退避、切换 Key 或停止重试。
+func quotaExceededCode(message string) string {
+	m := strings.ToLower(message)
+	switch {
+	case strings.Contains(m, "project") && strings.Contains(m, "daily token budget"):
+		return "project_budget_exhausted"
+	case strings.Contains(m, "project") && strings.Contains(m, "tpm"):
+		return "project_tpm_limit_exceeded"
+	case strings.Contains(m, "rpm"):
+		return "rpm_limit_exceeded"
+	case strings.Contains(m, "tpm"):
+		return "tpm_limit_exceeded"
+	case strings.Contains(m, "token budget"):
+		return "budget_exhausted"
+	default:
+		return "quota_exceeded"
+	}
 }
 
 func writeOpenAIError(w http.ResponseWriter, status int, message, errType, code string) {

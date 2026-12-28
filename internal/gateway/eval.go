@@ -10,41 +10,14 @@ import (
 	"strings"
 	"time"
 
+	"base/internal/ports"
 	"base/internal/provider"
 )
 
-// EvalSample 一条评测样本
-type EvalSample struct {
-	Input    string `json:"input"`
-	Expected string `json:"expected,omitempty"`
-}
-
-// EvalItem 单条评测结果
-type EvalItem struct {
-	Input     string  `json:"input"`
-	Expected  string  `json:"expected,omitempty"`
-	Output    string  `json:"output,omitempty"`
-	Passed    bool    `json:"passed"`
-	Score     float64 `json:"score"`
-	Provider  string  `json:"provider,omitempty"`
-	Version   string  `json:"version,omitempty"`
-	LatencyMs float64 `json:"latencyMs"`
-	Cost      float64 `json:"cost"`
-	Tokens    int     `json:"tokens"`
-	Error     string  `json:"error,omitempty"`
-}
-
-// EvalSummary 评测汇总（用于质量门禁/跨厂商对比）
-type EvalSummary struct {
-	Model         string     `json:"model"`
-	TotalSamples  int        `json:"totalSamples"`
-	PassedSamples int        `json:"passedSamples"`
-	PassRate      float64    `json:"passRate"`
-	AvgScore      float64    `json:"avgScore"`
-	AvgLatencyMs  float64    `json:"avgLatencyMs"`
-	TotalCost     float64    `json:"totalCost"`
-	Items         []EvalItem `json:"items"`
-}
+// EvalSample / EvalItem / EvalSummary 为共享契约类型别名（定义位于 internal/ports）。
+type EvalSample = ports.EvalSample
+type EvalItem = ports.EvalItem
+type EvalSummary = ports.EvalSummary
 
 // Evaluate 对指定模型执行一批非流式评测样本（复用多厂商路由/熔断/fallback）
 func (g *Gateway) Evaluate(ctx context.Context, modelName string, samples []EvalSample, maxTokens int, temperature float64) (*EvalSummary, error) {

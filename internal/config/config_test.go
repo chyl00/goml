@@ -18,6 +18,9 @@ func TestSchedulerEnvBinding(t *testing.T) {
 	// database.dbname 必填校验：测试环境显式提供
 	os.Setenv("DB_NAME", "compute")
 	defer os.Unsetenv("DB_NAME")
+	// gateway.apiKeys 必填校验：config.yml 已移除公开默认 Key，测试环境显式提供
+	os.Setenv("GATEWAY_API_KEYS", "sk-test-config-binding")
+	defer os.Unsetenv("GATEWAY_API_KEYS")
 	// 不设 CONFIG_PATH：让 viper 搜索 configs/config.yml（仓库内），
 	// 环境变量绑定优先级高于配置文件，SCHEDULER_SIMULATE=true 必然覆盖 yaml 的 false
 
@@ -80,6 +83,9 @@ func TestEnvBindingTable(t *testing.T) {
 		if !ok {
 			abbr = strings.ToUpper(module)
 		}
+		if envExact, ok := moduleEnvOverride[module]; ok {
+			abbr = envExact
+		}
 		if !strings.Contains(env, abbr) {
 			t.Errorf("命名约定违反：键 %s 的模块 %s（缩写 %s）未体现在环境变量 %s（层级错配风险）", key, module, abbr, env)
 		}
@@ -92,6 +98,11 @@ var moduleAbbrev = map[string]string{
 	"training": "TRAIN",
 }
 
+// moduleEnvOverride 无法用“包含模块名”规则表达的顶层环境变量名（云原生惯例）。
+var moduleEnvOverride = map[string]string{
+	"environment": "APP_ENV",
+}
+
 // TestExtendedEnvBinding 验证重构后补全的 gateway/tracing/scheduler.elasticScaling
 // 绑定端到端生效（不仅表结构合法，env 覆盖要真正落到结构体字段）。
 // 背景：原表仅覆盖 28 项，gateway 熔断/重试/灰度、elasticScaling、ai、tracing 等
@@ -99,6 +110,8 @@ var moduleAbbrev = map[string]string{
 func TestExtendedEnvBinding(t *testing.T) {
 	os.Setenv("AUTH_SECRET", "test-secret-for-extended-binding")
 	defer os.Unsetenv("AUTH_SECRET")
+	os.Setenv("GATEWAY_API_KEYS", "sk-test-config-binding")
+	defer os.Unsetenv("GATEWAY_API_KEYS")
 	os.Setenv("DB_NAME", "compute")
 	defer os.Unsetenv("DB_NAME")
 
@@ -149,6 +162,8 @@ func TestExtendedEnvBinding(t *testing.T) {
 func TestElasticScalingValidation(t *testing.T) {
 	os.Setenv("AUTH_SECRET", "test-secret-for-es-validation")
 	defer os.Unsetenv("AUTH_SECRET")
+	os.Setenv("GATEWAY_API_KEYS", "sk-test-config-binding")
+	defer os.Unsetenv("GATEWAY_API_KEYS")
 	os.Setenv("DB_NAME", "compute")
 	defer os.Unsetenv("DB_NAME")
 
@@ -188,6 +203,8 @@ func TestElasticScalingValidation(t *testing.T) {
 func TestEffectiveLines(t *testing.T) {
 	os.Setenv("AUTH_SECRET", "test-secret-for-effective-lines")
 	defer os.Unsetenv("AUTH_SECRET")
+	os.Setenv("GATEWAY_API_KEYS", "sk-test-config-binding")
+	defer os.Unsetenv("GATEWAY_API_KEYS")
 	os.Setenv("DB_NAME", "compute")
 	defer os.Unsetenv("DB_NAME")
 	os.Setenv("SCHEDULER_SIMULATE", "true")
@@ -214,15 +231,17 @@ func TestEffectiveLines(t *testing.T) {
 // TestPortParsingRejectsGarbage 验证端口解析拒绝非数字/越界值（回归 C1）。
 // 旧实现逐字符忽略非数字："8080abc" → 8080、"abc" → port=0 → 绑定临时端口。
 func TestPortParsingRejectsGarbage(t *testing.T) {
+	os.Setenv("GATEWAY_API_KEYS", "sk-test-config-binding")
+	defer os.Unsetenv("GATEWAY_API_KEYS")
 	cases := []struct {
 		addr    string
 		wantErr bool
 	}{
-		{addr: ":8080", wantErr: false},    // 合法
-		{addr: ":8080abc", wantErr: true},  // 尾部垃圾应拒绝
-		{addr: ":abc", wantErr: true},      // 非数字应拒绝
-		{addr: ":0", wantErr: true},        // 0 越界
-		{addr: ":99999", wantErr: true},    // 越界
+		{addr: ":8080", wantErr: false},   // 合法
+		{addr: ":8080abc", wantErr: true}, // 尾部垃圾应拒绝
+		{addr: ":abc", wantErr: true},     // 非数字应拒绝
+		{addr: ":0", wantErr: true},       // 0 越界
+		{addr: ":99999", wantErr: true},   // 越界
 	}
 	for _, c := range cases {
 		os.Setenv("ADDR", c.addr)
@@ -236,5 +255,23 @@ func TestPortParsingRejectsGarbage(t *testing.T) {
 		if !c.wantErr && err != nil {
 			t.Errorf("addr=%q 应通过但报错: %v", c.addr, err)
 		}
+	}
+}
+
+// TestLoadRejectsDefaultGatewayKey 校验安全 P0：公开默认 Key 必须启动失败。
+func TestLoadRejectsDefaultGatewayKey(t *testing.T) {
+	os.Setenv("AUTH_SECRET", "test-secret-default-key-check")
+	defer os.Unsetenv("AUTH_SECRET")
+	os.Setenv("DB_NAME", "compute")
+	defer os.Unsetenv("DB_NAME")
+	os.Setenv("GATEWAY_API_KEYS", "sk-mini-inference-dev")
+	defer os.Unsetenv("GATEWAY_API_KEYS")
+	if _, err := Load(); err == nil {
+		t.Fatal("GATEWAY_API_KEYS=sk-mini-inference-dev must be rejected")
+	}
+	// 逗号列表中夹带默认 Key 也必须拒绝
+	os.Setenv("GATEWAY_API_KEYS", "sk-valid-random-key, sk-mini-inference-dev")
+	if _, err := Load(); err == nil {
+		t.Fatal("default key hidden in apiKeys list must be rejected")
 	}
 }

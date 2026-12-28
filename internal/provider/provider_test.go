@@ -22,7 +22,7 @@ func TestRegistryLookupLocalAndCloudFallbackWithEnvKey(t *testing.T) {
 			{Name: "off", Type: "openai_compatible", BaseURL: "http://off", Disabled: true},
 		},
 		Models: []config.ModelConfig{{
-			Alias: "chat-model", Capabilities: []string{"chat"}, ContextWindow: 8192,
+			Alias: "chat-model", Description: "chat model for tests", Capabilities: []string{"chat"}, ContextWindow: 8192,
 			Bindings: []config.ModelProviderBinding{
 				{Provider: "local", Weight: 90},
 				{Provider: "bailian", UpstreamModel: "qwen-turbo", Weight: 10, Canary: true, InputPricePerMillion: 0.3, OutputPricePerMillion: 0.6},
@@ -76,8 +76,23 @@ func TestRegistryLookupLocalAndCloudFallbackWithEnvKey(t *testing.T) {
 		}
 	}
 	models := reg.ModelInfos()
-	if len(models) != 1 || models[0].Alias != "chat-model" || len(models[0].Providers) != 2 {
+	if len(models) != 1 || models[0].Alias != "chat-model" || models[0].Description != "chat model for tests" || len(models[0].Providers) != 2 {
 		t.Fatalf("unexpected model catalog: %+v", models)
+	}
+	if len(models[0].Routes) != 2 {
+		t.Fatalf("expected 2 usable routes (local + bailian), got %+v", models[0].Routes)
+	}
+	var sawLocal, sawBailian bool
+	for _, rt := range models[0].Routes {
+		switch rt.Provider {
+		case "local":
+			sawLocal = rt.Local && rt.Weight == 90 && rt.ProviderType == "local_vllm"
+		case "bailian":
+			sawBailian = !rt.Local && rt.UpstreamModel == "qwen-turbo" && rt.ProviderType == "bailian" && rt.Weight == 10 && rt.Canary && rt.Price.InputPerMillion == 0.3 && rt.Price.OutputPerMillion == 0.6
+		}
+	}
+	if !sawLocal || !sawBailian {
+		t.Fatalf("expected local and bailian route metadata, got %+v", models[0].Routes)
 	}
 	if !reg.HasModel("chat-model") || reg.HasModel("unknown") {
 		t.Fatalf("HasModel mismatch")

@@ -53,13 +53,25 @@ type TrainingConfig struct {
 	Namespace           string `yaml:"namespace" json:"namespace"`                     // TrainingJob CRD 命名空间（空 = 复用 k8s.namespace）
 	TimeoutSeconds      int32  `yaml:"timeoutSeconds" json:"timeoutSeconds"`           // 默认训练超时
 	DefaultBackoffLimit int32  `yaml:"defaultBackoffLimit" json:"defaultBackoffLimit"` // 默认失败重试次数
-	CheckpointInterval  int    `yaml:"checkpointInterval" json:"checkpointInterval"`   // Spot 续训：每隔 N 步写 checkpoint（0=不自动写）
+	CheckpointInterval  int    `yaml:"checkpointInterval" json:"checkpointInterval"`   // Spot 续训：每隔 N 个 epoch 写 checkpoint
+	ModelDir            string `yaml:"modelDir" json:"modelDir"`                       // 模型输出目录（SM_MODEL_DIR/AIP_MODEL_DIR）
+	DatasetDir          string `yaml:"datasetDir" json:"datasetDir"`                   // 训练数据集目录（SM_CHANNEL_TRAIN/AIP_DATASET_TRAIN）
+	ValidationDir       string `yaml:"validationDir" json:"validationDir"`             // 验证集目录（SM_CHANNEL_VALIDATION/AIP_DATASET_VALIDATION）
+	OutputDir           string `yaml:"outputDir" json:"outputDir"`                     // 输出目录（SM_OUTPUT_DATA_DIR/AIP_OUTPUT_DIR）
+	CheckpointDir       string `yaml:"checkpointDir" json:"checkpointDir"`             // 本地 checkpoint 目录（AIP_CHECKPOINT_DIR）
+	StorageURI          string `yaml:"storageUri" json:"storageUri"`                   // Vertex AIP_STORAGE_URI（可选）
+	ModelBucket         string `yaml:"modelBucket" json:"modelBucket"`                 // 模型制品对象存储 bucket
 }
 
 // GatewayConfig 推理网关配置（阶段 C：统一鉴权 / 并发限制 / 超时 / 多厂商路由）
 type GatewayConfig struct {
 	// APIKeys 推理网关静态 API Key（逗号分隔，dev/兼容引导用；推荐使用 API Key 表管理）
 	APIKeys string `yaml:"apiKeys" json:"apiKeys"`
+	// AllowAnonymous 允许未配置任何 API Key 时匿名访问推理网关（仅本地开发用，生产必须 false，审计 P1-6）
+	AllowAnonymous bool `yaml:"allowAnonymous" json:"allowAnonymous"`
+	// AllowPrivateEndpoints 允许 external 推理端点解析到回环/私网地址（本地 vLLM 等场景显式开启；
+	// 默认 false，链路本地/元数据地址在任何模式下都被拒绝，防 SSRF）
+	AllowPrivateEndpoints bool `yaml:"allowPrivateEndpoints" json:"allowPrivateEndpoints"`
 	// TimeoutSeconds 单次推理请求超时（含流式总时长）
 	TimeoutSeconds int `yaml:"timeoutSeconds" json:"timeoutSeconds"`
 	// QueueTimeoutMs 并发满时请求排队等待时间（毫秒），超时返回 429
@@ -126,8 +138,14 @@ type ModelProviderBinding struct {
 // ModelConfig 对外模型目录：别名、能力标签、上下文与多 Provider 绑定
 type ModelConfig struct {
 	Alias         string                 `yaml:"alias" json:"alias"`
+	Description   string                 `yaml:"description" json:"description"`
+	ModelType     string                 `yaml:"modelType" json:"modelType"` // chat | embedding | rerank | image | audio（空则按 capabilities 推断）
 	Capabilities  []string               `yaml:"capabilities" json:"capabilities"`
 	ContextWindow int                    `yaml:"contextWindow" json:"contextWindow"`
+	MaxOutput     int                    `yaml:"maxOutput" json:"maxOutput"`       // 单次最大输出 token（0=未声明）
+	RateLimitRPM  int                    `yaml:"rateLimitRpm" json:"rateLimitRpm"` // 模型级 RPM 上限（0=不限；网关实际执行）
+	Version       string                 `yaml:"version" json:"version"`           // 目录版本标识（展示用；版本切换由模型版本库/灰度路由管理）
+	DocsURL       string                 `yaml:"docsUrl" json:"docsUrl"`           // 模型卡/文档链接
 	Bindings      []ModelProviderBinding `yaml:"bindings" json:"bindings"`
 }
 
@@ -205,7 +223,16 @@ type RateLimitConfig struct {
 
 // AIConfig AI 辅助配置
 type AIConfig struct {
-	AssistModel string `yaml:"assistModel" json:"assistModel"` // AI 辅助使用的模型名
+	AssistModel             string   `yaml:"assistModel" json:"assistModel"`                         // AI 辅助使用的默认模型别名
+	AllowedModels           []string `yaml:"allowedModels" json:"allowedModels"`                     // AI 辅助可选模型白名单（空=目录内全部模型）
+	AssistMaxTokens         int      `yaml:"assistMaxTokens" json:"assistMaxTokens"`                 // 单次生成上限（默认 2048）
+	PerUserRPM              int      `yaml:"perUserRpm" json:"perUserRpm"`                           // 每用户每分钟请求上限（0=不限，免费本地模型防滥用）
+	PerUserConcurrency      int      `yaml:"perUserConcurrency" json:"perUserConcurrency"`           // 每用户并发上限（0=不限）
+	PerUserDailyTokens      int      `yaml:"perUserDailyTokens" json:"perUserDailyTokens"`           // 每用户每日 token 预算（0=不限）
+	RequestTimeoutSeconds   int      `yaml:"requestTimeoutSeconds" json:"requestTimeoutSeconds"`     // 单次 LLM 调用超时（秒，0=继承网关 provider 超时）
+	WebSearchEnabled        bool     `yaml:"webSearchEnabled" json:"webSearchEnabled"`               // 是否允许 AI 助手联网检索
+	WebSearchEndpoint       string   `yaml:"webSearchEndpoint" json:"webSearchEndpoint"`             // 搜索入口（默认 DuckDuckGo HTML）
+	WebSearchTimeoutSeconds int      `yaml:"webSearchTimeoutSeconds" json:"webSearchTimeoutSeconds"` // 搜索超时（默认 8s）
 }
 
 // Config 是平台服务的全部配置。
@@ -214,20 +241,26 @@ type AIConfig struct {
 type Config struct {
 	rest.RestConf `json:",inline"` // go-zero 约定：Config 内嵌 RestConf
 
-	Database  DatabaseConfig  `yaml:"database" json:"database"`
-	Addr      string          `yaml:"addr" json:"addr"` // 监听地址 ":8080" 或 "0.0.0.0:8080"
-	K8s       K8sConfig       `yaml:"k8s" json:"k8s"`
-	Redis     RedisConfig     `yaml:"redis" json:"redis"`
-	Auth      AuthConfig      `yaml:"auth" json:"auth"`
-	Scheduler SchedulerConfig `yaml:"scheduler" json:"scheduler"`
-	Quota     QuotaConfig     `yaml:"quota" json:"quota"`
-	RateLimit RateLimitConfig `yaml:"rateLimit" json:"rateLimit"`
-	MLflow    MLflowConfig    `yaml:"mlflow" json:"mlflow"`
-	Minio     MinioConfig     `yaml:"minio" json:"minio"`
-	Training  TrainingConfig  `yaml:"training" json:"training"`
-	Gateway   GatewayConfig   `yaml:"gateway" json:"gateway"`
-	Tracing   TracingConfig   `yaml:"tracing" json:"tracing"`
-	AI        AIConfig        `yaml:"ai" json:"ai"`
+	// Observability 运维端点访问控制：/metrics 令牌与 Swagger/OpenAPI 文档开关。
+	Observability ObservabilityConfig `yaml:"observability" json:"observability"`
+
+	// Environment 运行环境：development / staging / production（APP_ENV 覆盖）。
+	// production 下启用启动 fail-fast：拒绝 dev 后门、默认数据库口令与模拟调度。
+	Environment string          `yaml:"environment" json:"environment"`
+	Database    DatabaseConfig  `yaml:"database" json:"database"`
+	Addr        string          `yaml:"addr" json:"addr"` // 监听地址 ":8080" 或 "0.0.0.0:8080"
+	K8s         K8sConfig       `yaml:"k8s" json:"k8s"`
+	Redis       RedisConfig     `yaml:"redis" json:"redis"`
+	Auth        AuthConfig      `yaml:"auth" json:"auth"`
+	Scheduler   SchedulerConfig `yaml:"scheduler" json:"scheduler"`
+	Quota       QuotaConfig     `yaml:"quota" json:"quota"`
+	RateLimit   RateLimitConfig `yaml:"rateLimit" json:"rateLimit"`
+	MLflow      MLflowConfig    `yaml:"mlflow" json:"mlflow"`
+	Minio       MinioConfig     `yaml:"minio" json:"minio"`
+	Training    TrainingConfig  `yaml:"training" json:"training"`
+	Gateway     GatewayConfig   `yaml:"gateway" json:"gateway"`
+	Tracing     TracingConfig   `yaml:"tracing" json:"tracing"`
+	AI          AIConfig        `yaml:"ai" json:"ai"`
 }
 
 // DSN 拼接 pgx 可用的连接串（URL 编码 user/password，含 @ : / 等特殊字符不破坏解析）
@@ -244,12 +277,28 @@ func (d DatabaseConfig) DSN() string {
 	return u.String()
 }
 
+// ObservabilityConfig 运维/文档端点访问控制（安全 P1）。
+//   - MetricsToken 非空时 /metrics 要求 Authorization: Bearer <token>；
+//   - production 且未配置 MetricsToken 时 /metrics 默认拒绝（fail-closed）；
+//   - DocsEnabled 未显式配置时：development=true，production=false（关闭 Swagger/OpenAPI）。
+type ObservabilityConfig struct {
+	MetricsToken string `yaml:"metricsToken" json:"metricsToken"`
+	DocsEnabled  *bool  `yaml:"docsEnabled" json:"docsEnabled,omitempty"`
+}
+
+// IsProduction 判断是否为生产环境（仅 production/prod 触发生产安全基线）。
+func (c *Config) IsProduction() bool {
+	env := strings.ToLower(strings.TrimSpace(c.Environment))
+	return env == "production" || env == "prod"
+}
+
 // EffectiveLines 启动回显：关键开关的最终生效值（env > config.yml > 默认）。
 // 目的：让"环境变量绑定名不匹配"这类静默失效在启动日志即暴露——
 // 曾因 SIMULATE/SCHEDULER_SIMULATE 名字不一致导致 simulate 开关静默失效，
 // 任务永远卡 Running 而日志毫无异常。回显后运维人员一眼可核对部署意图。
 func (c *Config) EffectiveLines() []string {
 	return []string{
+		fmt.Sprintf("environment=%s", c.Environment),
 		fmt.Sprintf("addr=%s", c.Addr),
 		fmt.Sprintf("scheduler.simulate=%v", c.Scheduler.Simulate),
 		fmt.Sprintf("scheduler.cronEnabled=%v", c.Scheduler.CronEnabled),
@@ -258,6 +307,8 @@ func (c *Config) EffectiveLines() []string {
 		fmt.Sprintf("scheduler.concurrencyLimits=%v", c.Scheduler.ConcurrencyLimits),
 		fmt.Sprintf("auth.ttlHours=%d", c.Auth.TTLHours),
 		fmt.Sprintf("auth.devResetToken=%v", c.Auth.DevResetToken),
+		fmt.Sprintf("observability.metricsTokenConfigured=%v", strings.TrimSpace(c.Observability.MetricsToken) != ""),
+		fmt.Sprintf("observability.docsEnabled=%v", c.Observability.DocsEnabled != nil && *c.Observability.DocsEnabled),
 		fmt.Sprintf("gateway.timeoutSeconds=%d", c.Gateway.TimeoutSeconds),
 		fmt.Sprintf("gateway.queueTimeoutMs=%d", c.Gateway.QueueTimeoutMs),
 		fmt.Sprintf("gateway.maxRetries=%d", c.Gateway.MaxRetries),
@@ -272,6 +323,7 @@ func (c *Config) EffectiveLines() []string {
 // 收敛为单表后：新增绑定只需加一行；TestEnvBindingTable 校验键名/环境变量名唯一性。
 // 约定：环境变量名与 viper 键的层级前缀对齐（scheduler.* → SCHEDULER_*），防同类错配。
 var envBindings = [][2]string{
+	{"environment", "APP_ENV"},
 	{"database.host", "DB_HOST"},
 	{"database.port", "DB_PORT"},
 	{"database.user", "DB_USER"},
@@ -298,6 +350,8 @@ var envBindings = [][2]string{
 	{"training.image", "TRAIN_IMAGE"},
 	{"training.namespace", "TRAIN_NAMESPACE"},
 	{"gateway.apiKeys", "GATEWAY_API_KEYS"},
+	{"gateway.allowAnonymous", "GATEWAY_ALLOW_ANONYMOUS"},
+	{"gateway.allowPrivateEndpoints", "GATEWAY_ALLOW_PRIVATE_ENDPOINTS"},
 	{"gateway.timeoutSeconds", "GATEWAY_TIMEOUT_SECONDS"},
 	{"gateway.queueTimeoutMs", "GATEWAY_QUEUE_TIMEOUT_MS"},
 	{"gateway.defaultMaxConcurrency", "GATEWAY_DEFAULT_MAX_CONCURRENCY"},
@@ -320,10 +374,27 @@ var envBindings = [][2]string{
 	{"training.timeoutSeconds", "TRAIN_TIMEOUT_SECONDS"},
 	{"training.defaultBackoffLimit", "TRAIN_DEFAULT_BACKOFF_LIMIT"},
 	{"training.checkpointInterval", "TRAIN_CHECKPOINT_INTERVAL"},
+	{"training.modelDir", "TRAIN_MODEL_DIR"},
+	{"training.datasetDir", "TRAIN_DATASET_DIR"},
+	{"training.validationDir", "TRAIN_VALIDATION_DIR"},
+	{"training.outputDir", "TRAIN_OUTPUT_DIR"},
+	{"training.checkpointDir", "TRAIN_CHECKPOINT_DIR"},
+	{"training.storageUri", "TRAIN_STORAGE_URI"},
+	{"training.modelBucket", "TRAIN_MODEL_BUCKET"},
 	{"ai.assistModel", "AI_ASSIST_MODEL"},
+	{"ai.assistMaxTokens", "AI_ASSIST_MAX_TOKENS"},
+	{"ai.perUserRpm", "AI_PER_USER_RPM"},
+	{"ai.perUserConcurrency", "AI_PER_USER_CONCURRENCY"},
+	{"ai.perUserDailyTokens", "AI_PER_USER_DAILY_TOKENS"},
+	{"ai.requestTimeoutSeconds", "AI_REQUEST_TIMEOUT_SECONDS"},
+	{"ai.webSearchEnabled", "AI_WEB_SEARCH_ENABLED"},
+	{"ai.webSearchEndpoint", "AI_WEB_SEARCH_ENDPOINT"},
+	{"ai.webSearchTimeoutSeconds", "AI_WEB_SEARCH_TIMEOUT_SECONDS"},
 	{"tracing.enabled", "TRACING_ENABLED"},
 	{"tracing.exporter", "TRACING_EXPORTER"},
 	{"tracing.sampleRatio", "TRACING_SAMPLE_RATIO"},
+	{"observability.metricsToken", "OBSERVABILITY_METRICS_TOKEN"},
+	{"observability.docsEnabled", "OBSERVABILITY_DOCS_ENABLED"},
 }
 
 // bindAllEnv 按表逐项 BindEnv（viper 绑定环境变量覆盖）
@@ -342,6 +413,7 @@ func Load() (*Config, error) {
 	viper.AddConfigPath(".")
 
 	// ---- 默认值 ----
+	viper.SetDefault("environment", "development")
 	viper.SetDefault("database.host", "localhost")
 	viper.SetDefault("database.port", 5432)
 	viper.SetDefault("database.user", "postgres")
@@ -366,16 +438,35 @@ func Load() (*Config, error) {
 	viper.SetDefault("mlflow.podTrackingUri", "http://172.19.0.101:5000") // compose 静态 IP（kind 节点已接入 compose 网络）
 	viper.SetDefault("minio.endpoint", "http://localhost:9000")
 	viper.SetDefault("minio.podEndpoint", "http://172.19.0.100:9000")
-	viper.SetDefault("minio.accessKey", "minioadmin")
-	viper.SetDefault("minio.secretKey", "minioadmin")
+	viper.SetDefault("minio.accessKey", "") // 凭证不得硬编码默认值：由 YAML/env（MINIO_ACCESS_KEY）注入
+	viper.SetDefault("minio.secretKey", "") // 凭证不得硬编码默认值：由 YAML/env（MINIO_SECRET_KEY）注入
 	viper.SetDefault("training.image", "mini-ml-trainer:latest")
 	viper.SetDefault("training.experimentName", "ml-platform")
-	viper.SetDefault("ai.assistModel", "qwen-plus")
+	viper.SetDefault("ai.assistModel", "qwen-7b") // 免费 AI 辅助默认走 60 本地 vLLM（OpenAI 兼容）
+	viper.SetDefault("ai.allowedModels", []string{"qwen-7b"})
+	viper.SetDefault("ai.assistMaxTokens", 2048)
+	viper.SetDefault("ai.perUserRpm", 20)
+	viper.SetDefault("ai.perUserConcurrency", 2)
+	viper.SetDefault("ai.perUserDailyTokens", 200000)
+	viper.SetDefault("ai.requestTimeoutSeconds", 90)
+	viper.SetDefault("ai.webSearchEnabled", true)
+	viper.SetDefault("ai.webSearchEndpoint", "https://html.duckduckgo.com/html/")
+	viper.SetDefault("ai.webSearchTimeoutSeconds", 8)
 	viper.SetDefault("training.namespace", "")
 	viper.SetDefault("training.timeoutSeconds", 3600)
 	viper.SetDefault("training.defaultBackoffLimit", 2)
+	viper.SetDefault("training.checkpointInterval", 1)
+	viper.SetDefault("training.modelDir", "/opt/ml/model")
+	viper.SetDefault("training.datasetDir", "/opt/ml/input/data/train")
+	viper.SetDefault("training.validationDir", "/opt/ml/input/data/validation")
+	viper.SetDefault("training.outputDir", "/opt/ml/output/data")
+	viper.SetDefault("training.checkpointDir", "/opt/ml/checkpoints")
+	viper.SetDefault("training.storageUri", "")
+	viper.SetDefault("training.modelBucket", "models")
 	// 阶段 C：推理网关默认配置
 	viper.SetDefault("gateway.apiKeys", "")
+	viper.SetDefault("gateway.allowAnonymous", false)
+	viper.SetDefault("gateway.allowPrivateEndpoints", false)
 	viper.SetDefault("gateway.timeoutSeconds", 120)
 	viper.SetDefault("gateway.queueTimeoutMs", 2000)
 	viper.SetDefault("gateway.defaultMaxConcurrency", 8)
@@ -393,6 +484,7 @@ func Load() (*Config, error) {
 	viper.SetDefault("tracing.enabled", false) // 默认关闭（noop 零开销）
 	viper.SetDefault("tracing.exporter", "")
 	viper.SetDefault("tracing.sampleRatio", 1.0)
+	viper.SetDefault("observability.metricsToken", "")
 
 	// ---- 环境变量绑定（表驱动，见 envBindings）----
 	bindAllEnv()
@@ -421,10 +513,29 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("unmarshal config: %w", err)
 	}
 
+	c.Environment = strings.ToLower(strings.TrimSpace(c.Environment))
+	if c.Environment == "" {
+		c.Environment = "development"
+	}
+	if c.Observability.DocsEnabled == nil {
+		enabled := !c.IsProduction()
+		c.Observability.DocsEnabled = &enabled
+	}
+
 	// ---- 解析 CONCURRENCY_LIMITS 环境变量（"gpu:2,cpu:10" 格式）----
 	// 注意：viper.GetString("CONCURRENCY_LIMITS") 未 BindEnv 读不到环境变量，必须用 os.Getenv
 	if raw := os.Getenv("CONCURRENCY_LIMITS"); raw != "" {
 		c.Scheduler.ConcurrencyLimits = parseConcurrencyLimits(raw)
+	}
+	// 解析 AI_ALLOWED_MODELS（逗号分隔）：Viper 对 []string 环境变量按空白切分，不适合逗号列表
+	if raw := strings.TrimSpace(os.Getenv("AI_ALLOWED_MODELS")); raw != "" {
+		allowed := make([]string, 0)
+		for _, item := range strings.Split(raw, ",") {
+			if item = strings.TrimSpace(item); item != "" {
+				allowed = append(allowed, item)
+			}
+		}
+		c.AI.AllowedModels = allowed
 	}
 
 	// ---- 弹性伸缩量纲校验：阈值是队列深度占比（0-1），非绝对计数 ----
@@ -460,6 +571,7 @@ func Load() (*Config, error) {
 	}
 	c.RestConf.Host = host
 	c.RestConf.Port = port
+	applyRestDefaults(&c)
 
 	// ---- 必填校验 ----
 	if c.Database.DBName == "" {
@@ -469,7 +581,72 @@ func Load() (*Config, error) {
 	if c.Auth.Secret == "" || c.Auth.Secret == "dev-secret-change-in-production" {
 		return nil, fmt.Errorf("auth.secret must be set via AUTH_SECRET env or config (default dev secret is rejected)")
 	}
+	// 推理网关 fail-closed：未配置任何 API Key 时默认拒绝启动，除非显式开启 gateway.allowAnonymous（审计 P1-6）
+	// 同时拒绝已知公开默认 Key（sk-mini-inference-dev），防止默认部署被公开凭据接管（安全 P0）。
+	const insecureDefaultGatewayKey = "sk-mini-inference-dev"
+	hasGatewayKey := false
+	for _, k := range strings.Split(c.Gateway.APIKeys, ",") {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		if k == insecureDefaultGatewayKey {
+			return nil, fmt.Errorf("gateway.apiKeys must not use the public default key %q: set a random GATEWAY_API_KEYS value or explicitly use gateway.allowAnonymous for local dev only", insecureDefaultGatewayKey)
+		}
+		hasGatewayKey = true
+	}
+	if !hasGatewayKey && !c.Gateway.AllowAnonymous {
+		return nil, fmt.Errorf("gateway.apiKeys is empty: set GATEWAY_API_KEYS or explicitly enable gateway.allowAnonymous for local dev only")
+	}
+	if err := validateProductionGuards(&c); err != nil {
+		return nil, err
+	}
 	return &c, nil
+}
+
+// validateProductionGuards 生产环境启动安全基线（对齐 12-Factor / 云平台生产配置校验）：
+// 生产误开 dev 后门或回退默认口令时拒绝启动，避免静默带病上线。
+func validateProductionGuards(c *Config) error {
+	if !c.IsProduction() {
+		return nil
+	}
+	if c.Auth.DevResetToken {
+		return fmt.Errorf("production: auth.devResetToken must be false (dev-only password reset token leak)")
+	}
+	if c.Gateway.AllowAnonymous {
+		return fmt.Errorf("production: gateway.allowAnonymous must be false (anonymous inference access)")
+	}
+	if c.Scheduler.Simulate {
+		return fmt.Errorf("production: scheduler.simulate must be false (fake task completion)")
+	}
+	if strings.TrimSpace(c.Database.Password) == "" || c.Database.Password == "postgres" {
+		return fmt.Errorf("production: database.password must not be empty or the default \"postgres\"")
+	}
+	return nil
+}
+
+// applyRestDefaults 补齐 go-zero RestConf 默认值。
+// 根因：Config 内嵌 rest.RestConf 但通过 viper.Unmarshal 直接反序列化，绕过了 go-zero conf 的
+// json:",default=..." 默认值填充，导致 Timeout/Middlewares 全为零值（无请求超时、无 panic 恢复、
+// 无连接数保护）。此处显式填充生产默认值；SSE 路由使用 rest.WithSSE() 并携带 Accept: text/event-stream，
+// go-zero TimeoutHandler 对 SSE 请求自动跳过，不受全局 300s 超时影响。
+func applyRestDefaults(c *Config) {
+	if c.RestConf.Timeout <= 0 {
+		c.RestConf.Timeout = 300000 // 300s：覆盖长上下文非流式 LLM 调用
+	}
+	if c.RestConf.MaxConns <= 0 {
+		c.RestConf.MaxConns = 10000
+	}
+	if c.RestConf.MaxBytes <= 0 {
+		c.RestConf.MaxBytes = 8 << 20 // 与 handler.maxRequestBodyBytes 对齐
+	}
+	if c.RestConf.CpuThreshold <= 0 || c.RestConf.CpuThreshold > 1000 {
+		c.RestConf.CpuThreshold = 900
+	}
+	c.RestConf.Middlewares.Timeout = true
+	c.RestConf.Middlewares.Recover = true
+	c.RestConf.Middlewares.MaxConns = true
+	// 不开启 MaxBytes 中间件：业务层已有 8MB 统一限制与批量推理 2MB 细分限制，避免双重截断口径不一致。
 }
 
 // parseConcurrencyLimits 解析 "gpu:2,cpu:10" 格式为 map[string]int

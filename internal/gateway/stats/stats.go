@@ -1,24 +1,15 @@
-package gateway // 推理网关：请求/延迟统计（同时供自定义 HPA 读取最近窗口指标）
+package stats
 
 import (
 	"sort"
 	"sync"
 	"time"
+
+	"base/internal/ports"
 )
 
-// Snapshot 单个模型的网关流量快照
-type Snapshot struct {
-	Model         string    `json:"model"`
-	Inflight      int       `json:"inflight"`
-	QueueDepth    int       `json:"queueDepth"`
-	P95LatencyMs  float64   `json:"p95LatencyMs"`
-	AvgTTFTMs     float64   `json:"avgTtftMs"`
-	AvgTPOTMs     float64   `json:"avgTpotMs"`
-	Requests      int64     `json:"requests"`
-	Errors        int64     `json:"errors"`
-	Tokens        int64     `json:"tokens"`
-	LastRequestAt time.Time `json:"lastRequestAt,omitempty"`
-}
+// Snapshot 单个模型的网关流量快照（类型别名：定义位于 internal/ports）。
+type Snapshot = ports.StatsSnapshot
 
 type modelStat struct {
 	inflight      int

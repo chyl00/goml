@@ -15,6 +15,7 @@ import (
 
 	"base/internal/config"
 	"base/internal/model"
+	"base/internal/ports"
 	"base/internal/provider"
 	"base/internal/store"
 )
@@ -299,7 +300,7 @@ func TestAPIKeyAuthWhitelistAndRPMQuota(t *testing.T) {
 	plain := "sk-mi-test-key"
 	st.apiKeys[HashAPIKey(plain)] = &model.InferenceAPIKey{
 		ID: "key-1", Name: "proj-a key", KeyPrefix: "sk-mi-test", KeyHash: HashAPIKey(plain),
-		Project: "proj-a", AllowedModels: []string{"allowed-model"}, RPMLimit: 1,
+		Project: "proj-a", Scopes: ports.DefaultScopes(), AllowedModels: []string{"allowed-model"}, RPMLimit: 1,
 		TokenBudget: 1000, Enabled: true,
 	}
 	cfg := config.GatewayConfig{

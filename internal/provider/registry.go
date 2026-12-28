@@ -48,13 +48,31 @@ type ProviderInfo struct {
 	Healthy  bool     `json:"configured"`
 }
 
-// ModelInfo 对外模型目录信息
+// ModelRouteInfo 模型在控制台展示的可用路由摘要（不含密钥/内网地址）。
+type ModelRouteInfo struct {
+	Provider      string `json:"provider"`
+	ProviderType  string `json:"providerType,omitempty"`
+	UpstreamModel string `json:"upstreamModel,omitempty"`
+	Weight        int    `json:"weight,omitempty"`
+	Canary        bool   `json:"canary,omitempty"`
+	Local         bool   `json:"local,omitempty"`
+	Price         Price  `json:"price,omitempty"`
+}
+
+// ModelInfo 对外模型目录信息（模型广场/体验中心展示：描述、能力、上下文、路由与价格）。
 type ModelInfo struct {
-	Alias         string   `json:"id"`
-	Capabilities  []string `json:"capabilities,omitempty"`
-	ContextWindow int      `json:"contextWindow,omitempty"`
-	Providers     []string `json:"providers,omitempty"`
-	HasLocal      bool     `json:"hasLocal,omitempty"`
+	Alias         string           `json:"id"`
+	Description   string           `json:"description,omitempty"`
+	ModelType     string           `json:"modelType,omitempty"`
+	Capabilities  []string         `json:"capabilities,omitempty"`
+	ContextWindow int              `json:"contextWindow,omitempty"`
+	MaxOutput     int              `json:"maxOutput,omitempty"`
+	RateLimitRPM  int              `json:"rateLimitRpm,omitempty"`
+	Version       string           `json:"version,omitempty"`
+	DocsURL       string           `json:"docsUrl,omitempty"`
+	Providers     []string         `json:"providers,omitempty"`
+	HasLocal      bool             `json:"hasLocal,omitempty"`
+	Routes        []ModelRouteInfo `json:"routes,omitempty"`
 }
 
 // Plan 某对外模型别名的路由计划
@@ -141,8 +159,17 @@ func (r *Registry) Lookup(alias string) Plan {
 	if !ok {
 		return plan
 	}
+	plan.Model.Description = strings.TrimSpace(m.Description)
 	plan.Model.Capabilities = append([]string(nil), m.Capabilities...)
+	plan.Model.ModelType = strings.TrimSpace(m.ModelType)
+	if plan.Model.ModelType == "" {
+		plan.Model.ModelType = inferModelType(m.Capabilities)
+	}
 	plan.Model.ContextWindow = m.ContextWindow
+	plan.Model.MaxOutput = m.MaxOutput
+	plan.Model.RateLimitRPM = m.RateLimitRPM
+	plan.Model.Version = strings.TrimSpace(m.Version)
+	plan.Model.DocsURL = strings.TrimSpace(m.DocsURL)
 	for i := range m.Bindings {
 		b := m.Bindings[i]
 		provName := strings.TrimSpace(b.Provider)
@@ -157,6 +184,15 @@ func (r *Registry) Lookup(alias string) Plan {
 			plan.Local = &bc
 			plan.Model.HasLocal = true
 			plan.Model.Providers = append(plan.Model.Providers, "local")
+			plan.Model.Routes = append(plan.Model.Routes, ModelRouteInfo{
+				Provider: "local", ProviderType: "local_vllm", UpstreamModel: bc.UpstreamModel,
+				Weight: bc.Weight, Local: true,
+				Price: Price{
+					InputPerMillion:  bc.InputPricePerMillion,
+					OutputPerMillion: bc.OutputPricePerMillion,
+					CachedPerMillion: bc.CachedPricePerMillion,
+				},
+			})
 			continue
 		}
 		p, exists := r.providers[provName]
@@ -191,6 +227,11 @@ func (r *Registry) Lookup(alias string) Plan {
 		}
 		plan.Cloud = append(plan.Cloud, route)
 		plan.Model.Providers = append(plan.Model.Providers, p.Name)
+		plan.Model.Routes = append(plan.Model.Routes, ModelRouteInfo{
+			Provider: route.Provider, ProviderType: route.ProviderType,
+			UpstreamModel: route.UpstreamModel, Weight: route.Weight, Canary: route.Canary,
+			Price: route.Price,
+		})
 	}
 	return plan
 }
@@ -231,6 +272,40 @@ func (r *Registry) ModelInfos() []ModelInfo {
 		out = append(out, plan.Model)
 	}
 	return out
+}
+
+// inferModelType 从能力标签推断模型类型（未配置 modelType 时兜底）。
+func inferModelType(caps []string) string {
+	for _, c := range caps {
+		switch strings.ToLower(strings.TrimSpace(c)) {
+		case "embedding", "embed":
+			return "embedding"
+		case "rerank":
+			return "rerank"
+		case "vision", "image", "multimodal":
+			return "chat"
+		case "audio":
+			return "audio"
+		}
+	}
+	for _, c := range caps {
+		if strings.EqualFold(strings.TrimSpace(c), "chat") || strings.EqualFold(strings.TrimSpace(c), "completion") {
+			return "chat"
+		}
+	}
+	return ""
+}
+
+// ModelRateLimitRPM 返回模型级 RPM 上限（0=未配置/不限），供网关请求前限流。
+func (r *Registry) ModelRateLimitRPM(alias string) int {
+	if r == nil {
+		return 0
+	}
+	m, ok := r.models[alias]
+	if !ok || m.RateLimitRPM < 0 {
+		return 0
+	}
+	return m.RateLimitRPM
 }
 
 // HasModel 是否在模型目录中配置

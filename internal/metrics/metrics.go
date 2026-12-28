@@ -5,6 +5,7 @@
 package metrics // metrics 层：Prometheus 指标定义与采集，HTTP 与业务循环共用
 
 import (
+	"context"  // 路由 pattern 上下文注入
 	"net/http" // 中间件与 promhttp
 	"strconv"  // 状态码 int -> label string
 	"time"     // 延迟直方图时间源
@@ -248,6 +249,68 @@ var inferenceCacheHitsTotal = prometheus.NewCounterVec(
 	[]string{"model", "type"},
 )
 
+// ---- AI 辅助（免费本地 Qwen /v1/ai/assist）专属指标 ----
+// 与推理网关 llm_* 指标解耦：AI 辅助走 JWT + RBAC，不经过 API Key/配额台账，
+// 需要独立观测端到端体验、免费额度拒绝、联网检索降级与上游不可用。
+
+var aiAssistRequestsTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "ai_assist_requests_total",
+		Help: "Total AI assist requests by action, model and final status (ok/degraded/invalid/rate_limited/unavailable/error).",
+	},
+	[]string{"action", "model", "status"},
+)
+
+var aiAssistRequestDuration = prometheus.NewHistogramVec(
+	prometheus.HistogramOpts{
+		Name:    "ai_assist_request_duration_seconds",
+		Help:    "AI assist end-to-end latency in seconds (including optional web search and LLM generation).",
+		Buckets: []float64{0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 45, 60, 90, 120},
+	},
+	[]string{"action", "model"},
+)
+
+var aiAssistTokensTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "ai_assist_tokens_total",
+		Help: "Prompt/completion tokens consumed by AI assist by model (free local model has zero monetary cost but still consumes GPU).",
+	},
+	[]string{"model", "type"},
+)
+
+var aiAssistInflight = prometheus.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Name: "ai_assist_inflight_requests",
+		Help: "In-flight AI assist requests by model.",
+	},
+	[]string{"model"},
+)
+
+var aiAssistRejectedTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "ai_assist_rejected_total",
+		Help: "AI assist requests rejected by per-user quota/model policy, by reason.",
+	},
+	[]string{"reason"},
+)
+
+var aiAssistDegradationsTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "ai_assist_degradations_total",
+		Help: "AI assist degraded events (e.g. web search disabled/failed/empty) by reason.",
+	},
+	[]string{"reason"},
+)
+
+var aiAssistWebSearchDuration = prometheus.NewHistogramVec(
+	prometheus.HistogramOpts{
+		Name:    "ai_assist_web_search_duration_seconds",
+		Help:    "AI assist web search latency in seconds by result (ok/empty/error).",
+		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 15},
+	},
+	[]string{"result"},
+)
+
 // register 一次性注册全部指标（包 init 时调用，重复注册会 panic，幂等靠 init 保证）
 func init() {
 	prometheus.MustRegister(
@@ -278,6 +341,13 @@ func init() {
 		inferenceFallbacksTotal,
 		inferenceCircuitState,
 		inferenceCacheHitsTotal,
+		aiAssistRequestsTotal,
+		aiAssistRequestDuration,
+		aiAssistTokensTotal,
+		aiAssistInflight,
+		aiAssistRejectedTotal,
+		aiAssistDegradationsTotal,
+		aiAssistWebSearchDuration,
 	)
 }
 
@@ -389,6 +459,65 @@ func IncInferenceCacheHit(model, cacheType string) {
 	inferenceCacheHitsTotal.WithLabelValues(model, cacheType).Inc()
 }
 
+// ObserveAIAssistRequest 记录一次 AI 辅助请求：最终状态、端到端延迟与 token 消耗。
+// status 取值：ok / degraded / invalid / rate_limited / unavailable / error。
+func ObserveAIAssistRequest(action, model, status string, latencySec float64, promptTokens, completionTokens int) {
+	if action == "" {
+		action = "unknown"
+	}
+	if model == "" {
+		model = "unknown"
+	}
+	aiAssistRequestsTotal.WithLabelValues(action, model, status).Inc()
+	aiAssistRequestDuration.WithLabelValues(action, model).Observe(latencySec)
+	if promptTokens > 0 {
+		aiAssistTokensTotal.WithLabelValues(model, "prompt").Add(float64(promptTokens))
+	}
+	if completionTokens > 0 {
+		aiAssistTokensTotal.WithLabelValues(model, "completion").Add(float64(completionTokens))
+	}
+}
+
+// IncAIAssistInflight 当前在途 AI 辅助请求 +1。
+func IncAIAssistInflight(model string) {
+	if model == "" {
+		model = "unknown"
+	}
+	aiAssistInflight.WithLabelValues(model).Inc()
+}
+
+// DecAIAssistInflight 当前在途 AI 辅助请求 -1。
+func DecAIAssistInflight(model string) {
+	if model == "" {
+		model = "unknown"
+	}
+	aiAssistInflight.WithLabelValues(model).Dec()
+}
+
+// IncAIAssistRejected 记录因免费额度/模型策略被拒绝的 AI 辅助请求。
+func IncAIAssistRejected(reason string) {
+	if reason == "" {
+		reason = "unknown"
+	}
+	aiAssistRejectedTotal.WithLabelValues(reason).Inc()
+}
+
+// IncAIAssistDegradation 记录 AI 辅助降级事件（联网检索禁用/失败/空结果等）。
+func IncAIAssistDegradation(reason string) {
+	if reason == "" {
+		reason = "unknown"
+	}
+	aiAssistDegradationsTotal.WithLabelValues(reason).Inc()
+}
+
+// ObserveAIAssistWebSearch 记录一次联网检索调用耗时与结果。
+func ObserveAIAssistWebSearch(result string, latencySec float64) {
+	if result == "" {
+		result = "unknown"
+	}
+	aiAssistWebSearchDuration.WithLabelValues(result).Observe(latencySec)
+}
+
 // IncReconcile 成功对账一次（对账循环终态回写调用）
 func IncReconcile() { reconcileTotal.Inc() }
 
@@ -415,6 +544,26 @@ func Handler() http.Handler {
 	return promhttp.Handler() // 默认 registry 抓取，Prometheus 按 scrape_interval 拉
 }
 
+// routePatternKey 保存路由 pattern（如 /api/v1/tasks/:id）到请求上下文，
+// 供 HTTP 指标/审计使用归一化标签，避免原始路径参数造成高基数与日志噪音。
+type routePatternKey struct{}
+
+// WithRoutePattern 把路由 pattern 注入上下文（由 routes.go 的每路由包装器调用）。
+func WithRoutePattern(ctx context.Context, pattern string) context.Context {
+	return context.WithValue(ctx, routePatternKey{}, pattern)
+}
+
+// RoutePattern 读取上下文中的路由 pattern（未注入时返回空串）。
+func RoutePattern(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if p, ok := ctx.Value(routePatternKey{}).(string); ok {
+		return p
+	}
+	return ""
+}
+
 // Middleware 包装路由：记录请求量/在途/延迟（duration 从进入到写出）
 func Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -423,11 +572,15 @@ func Middleware(next http.Handler) http.Handler {
 		// defer 保证 Dec 必然执行：handler panic 时 net/http 兜底恢复，
 		// 但 ObserveHTTPRequest（含 Dec）若不兜底就永不执行，指标单调虚高。
 		status := 0 // 占位：0 = handler 未写状态码，defer 时按 200 兜底
+		label := RoutePattern(r.Context())
+		if label == "" {
+			label = r.URL.Path // 兜底：未经过路由包装器（如测试直接调用）
+		}
 		defer func() {
 			if status == 0 {
 				status = http.StatusOK
 			}
-			ObserveHTTPRequest(r.Method, r.URL.Path, status, start)
+			ObserveHTTPRequest(r.Method, label, status, start)
 		}()
 
 		rec := &statusRecorder{ResponseWriter: w, status: &status}
@@ -445,4 +598,17 @@ type statusRecorder struct {
 func (s *statusRecorder) WriteHeader(code int) {
 	*s.status = code
 	s.ResponseWriter.WriteHeader(code)
+}
+
+// Flush 透传到底层 Flusher：SSE / 流式响应依赖 Flush 实时推送，
+// 否则 w.(http.Flusher) 断言失败导致日志/进度事件被缓冲到连接结束（审计 P1-1）。
+func (s *statusRecorder) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Unwrap 支持 http.ResponseController 穿透到底层 ResponseWriter（Go 1.20+）。
+func (s *statusRecorder) Unwrap() http.ResponseWriter {
+	return s.ResponseWriter
 }

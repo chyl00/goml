@@ -1,4 +1,4 @@
-package gateway
+package semcache
 
 import (
 	"context"
@@ -11,11 +11,11 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// SemanticCache 推理响应语义缓存：
+// SemanticCache 推理响应缓存（当前为精确哈希匹配，名称保留以兼容既有引用）：
 //   - Redis 后端（多实例共享，TTL 过期）优先；无 Redis 时内存降级（单实例）
-//   - 键 = sha256(model + messages + temperature + top_p + max_tokens)，
-//     相同语义请求直接返回缓存响应，降低上游成本与延迟
-//   - 仅缓存非流式请求（流式响应无法整体缓存）
+//   - 键 = sha256(租户分区 + model + messages + 采样参数 + tools 等)，
+//     租户分区由 gateway 按 project + apiKey 计算，禁止跨租户/跨 Key 回显缓存
+//   - 仅缓存非流式且显式 temperature==0 的确定性请求（流式响应无法整体缓存）
 type SemanticCache struct {
 	rdb *redis.Client // nil = 内存降级
 	ttl time.Duration
@@ -40,11 +40,13 @@ func NewSemanticCache(rdb *redis.Client, ttl time.Duration) *SemanticCache {
 	return &SemanticCache{rdb: rdb, ttl: ttl, mem: map[string]cacheEntry{}}
 }
 
-// semanticCacheKey 计算语义缓存键（模型 + 消息内容 + 全部影响输出的采样参数）
+// semanticCacheKey 计算缓存键（租户分区 + 模型 + 消息内容 + 全部影响输出的采样参数）。
+// 租户分区为空时调用方必须跳过缓存，避免不同租户共享空分区（fail-closed）。
 // 补全 seed/presence_penalty/frequency_penalty/stop/n/tools/user/response_format，
-// 防止不同语义请求碰撞返回错误内容
-func semanticCacheKey(model string, payload map[string]any) string {
+// 防止不同语义请求碰撞返回错误内容。
+func semanticCacheKey(partition, model string, payload map[string]any) string {
 	probe := struct {
+		Partition        string         `json:"partition"`
 		Model            string         `json:"model,omitempty"`
 		Messages         []any          `json:"messages,omitempty"`
 		Temperature      *float64       `json:"temperature,omitempty"`
@@ -58,7 +60,7 @@ func semanticCacheKey(model string, payload map[string]any) string {
 		Tools            []any          `json:"tools,omitempty"`
 		User             string         `json:"user,omitempty"`
 		ResponseFormat   map[string]any `json:"response_format,omitempty"`
-	}{}
+	}{Partition: partition}
 	if model != "" {
 		probe.Model = model
 	}
@@ -110,9 +112,12 @@ func semanticCacheKey(model string, payload map[string]any) string {
 	return "semcache:" + hex.EncodeToString(sum[:])
 }
 
-// Get 查询缓存：命中返回响应体与 true
-func (c *SemanticCache) Get(ctx context.Context, model string, payload map[string]any) ([]byte, bool) {
-	key := semanticCacheKey(model, payload)
+// Get 查询缓存：命中返回响应体与 true。partition 为空时直接 miss（fail-closed）。
+func (c *SemanticCache) Get(ctx context.Context, partition, model string, payload map[string]any) ([]byte, bool) {
+	if partition == "" {
+		return nil, false
+	}
+	key := semanticCacheKey(partition, model, payload)
 	if c.rdb != nil {
 		val, err := c.rdb.Get(ctx, key).Bytes()
 		if err == nil {
@@ -133,12 +138,15 @@ func (c *SemanticCache) Get(ctx context.Context, model string, payload map[strin
 // Set 写入缓存（TTL 过期；内存模式超 1000 条按插入顺序淘汰）
 // 仅缓存显式 temperature==0 的确定性响应：字段缺失时各厂商缺省多为 1.0（非确定性），
 // 同样不缓存——否则相同 prompt 的后续请求持续拿到陈旧/重复内容。
-func (c *SemanticCache) Set(ctx context.Context, model string, payload map[string]any, body []byte) {
+func (c *SemanticCache) Set(ctx context.Context, partition, model string, payload map[string]any, body []byte) {
+	if partition == "" {
+		return
+	}
 	// temperature 缺失或 > 0 = 非确定性输出，不缓存
 	if v, ok := payload["temperature"].(float64); !ok || v > 0 {
 		return
 	}
-	key := semanticCacheKey(model, payload)
+	key := semanticCacheKey(partition, model, payload)
 	if c.rdb != nil {
 		_ = c.rdb.Set(ctx, key, body, c.ttl).Err()
 		return
