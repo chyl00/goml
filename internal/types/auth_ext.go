@@ -16,10 +16,11 @@ type RegisterResp struct {
 
 // ---- 当前用户 ----
 
-// MeResp GET /api/v1/auth/me —— 当前登录用户信息（从 JWT claims 直出）
+// MeResp GET /api/v1/auth/me —— 当前登录用户信息（roles 来自 JWT，permissions 为实时解析的有效权限码）
 type MeResp struct {
-	Username string   `json:"username"` // 用户名（JWT sub）
-	Roles    []string `json:"roles"`    // 角色列表（JWT roles）
+	Username    string   `json:"username"`    // 用户名（JWT sub）
+	Roles       []string `json:"roles"`       // 角色列表（JWT roles）
+	Permissions []string `json:"permissions"` // 有效权限码列表（admin 返回目录全量）
 }
 
 // ---- 密码找回 ----
@@ -71,8 +72,32 @@ type UpdateRolesReq struct {
 	Roles []string `json:"roles"` // 必填：角色名列表
 }
 
-// RoleRowResp 角色注册表行
+// RoleRowResp 角色注册表行（含内置标记与已分配权限码）
 type RoleRowResp struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Builtin     bool     `json:"builtin"`
+	Permissions []string `json:"permissions"`
+}
+
+// PermissionDef 权限目录项（角色权限分配页的分组数据源）
+type PermissionDef struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Group       string `json:"group"`
+	Description string `json:"description,omitempty"`
+}
+
+// CreateRoleReq POST /api/v1/roles —— 创建自定义角色
+type CreateRoleReq struct {
+	Name        string   `json:"name"`                 // 必填：2-32 位小写字母/数字/下划线/连字符
+	Description string   `json:"description,optional"` // 可选：角色说明
+	Permissions []string `json:"permissions,optional"` // 可选：权限码列表
+}
+
+// UpdateRoleReq PUT /api/v1/roles/:name —— 更新角色说明与权限（admin 权限锁定为全量）
+type UpdateRoleReq struct {
+	Name        string   `path:"name"`                 // 路径参数：角色名
+	Description string   `json:"description,optional"` // 角色说明
+	Permissions []string `json:"permissions,optional"` // 权限码列表（全量覆盖）
 }

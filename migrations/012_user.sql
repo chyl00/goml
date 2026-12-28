@@ -13,9 +13,6 @@ CREATE TABLE IF NOT EXISTS users (
 -- 按 username 查（登录时索引查找）
 CREATE INDEX IF NOT EXISTS idx_users_username ON users (username);
 
--- 种子用户（幂等：ON CONFLICT DO NOTHING，已存在则跳过）
--- bcrypt 哈希由 bcrypt.DefaultCost=10 生成，密码分别为 alice-pass / bob-pass
-INSERT INTO users (username, password_hash, roles) VALUES
-    ('alice', '$2a$10$ybmGXg6U3yYRS3g.eJ.IW.Q/tm.LKwgKhjfrNKZhe84QzLovlKaFa', '{"submit"}'),
-    ('bob',   '$2a$10$jFLgwvdAPafvxQpShdCwHOhgRKtEZavfwuky9gym57V1M0UKIIpRy', '{"admin"}')
-ON CONFLICT (username) DO NOTHING;
+-- 安全基线（S-01）：本迁移不再写入任何默认种子账号/公开口令。
+-- 首次部署后由运维显式执行一次性引导命令创建管理员账号（密码取 BOOTSTRAP_ADMIN_PASSWORD 或随机生成）：
+--   ./server -bootstrap-admin <username>

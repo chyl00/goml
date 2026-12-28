@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
+	"time"
 
 	"base/internal/model"
 	"base/internal/util"
@@ -115,6 +117,18 @@ func (s *pgStore) RevokeInferenceAPIKey(ctx context.Context, id string) error {
 	return nil
 }
 
+// SetInferenceAPIKeyExpiresAt 更新 API Key 过期时间（轮转时给旧 Key 设置宽限期）。
+func (s *pgStore) SetInferenceAPIKeyExpiresAt(ctx context.Context, id string, expiresAt *time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE inference_api_key SET expires_at=$2 WHERE id=$1`, id, expiresAt)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // SaveInferenceUsage 写入 Token/成本台账
 func (s *pgStore) SaveInferenceUsage(ctx context.Context, u *model.InferenceUsage) error {
 	_, err := s.db.ExecContext(ctx, `
@@ -212,9 +226,9 @@ func (s *pgStore) CreateInferenceEvaluation(ctx context.Context, e *model.Infere
 		res = e.Result
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO inference_evaluation (id, model, status, total_samples, result)
-		VALUES ($1,$2,$3,$4,$5)`,
-		e.ID, e.Model, e.Status, e.TotalSamples, res)
+		INSERT INTO inference_evaluation (id, model, status, total_samples, result, project_id, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		e.ID, e.Model, e.Status, e.TotalSamples, res, e.ProjectID, e.CreatedBy)
 	return err
 }
 
@@ -234,12 +248,12 @@ func (s *pgStore) UpdateInferenceEvaluation(ctx context.Context, e *model.Infere
 func (s *pgStore) GetInferenceEvaluation(ctx context.Context, id string) (*model.InferenceEvaluation, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, model, status, total_samples, passed_samples, pass_rate, avg_score,
-			avg_latency_ms, total_cost, result, error, created_at, updated_at
+			avg_latency_ms, total_cost, result, error, project_id, created_by, created_at, updated_at
 		FROM inference_evaluation WHERE id=$1`, id)
 	var e model.InferenceEvaluation
 	var res []byte
 	err := row.Scan(&e.ID, &e.Model, &e.Status, &e.TotalSamples, &e.PassedSamples, &e.PassRate,
-		&e.AvgScore, &e.AvgLatencyMs, &e.TotalCost, &res, &e.Error, &e.CreatedAt, &e.UpdatedAt)
+		&e.AvgScore, &e.AvgLatencyMs, &e.TotalCost, &res, &e.Error, &e.ProjectID, &e.CreatedBy, &e.CreatedAt, &e.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -250,17 +264,30 @@ func (s *pgStore) GetInferenceEvaluation(ctx context.Context, id string) (*model
 	return &e, nil
 }
 
+// ListInferenceEvaluations 评测列表（管理员/系统内部不限制；面向用户的查询应使用 ListInferenceEvaluationsScoped）。
 func (s *pgStore) ListInferenceEvaluations(ctx context.Context, modelName string, limit int) ([]*model.InferenceEvaluation, error) {
+	return s.ListInferenceEvaluationsScoped(ctx, modelName, "", limit)
+}
+
+// ListInferenceEvaluationsScoped 按主体可见范围列出评测任务（S-05 多租户读隔离；subject 为空 = 不限制）。
+func (s *pgStore) ListInferenceEvaluationsScoped(ctx context.Context, modelName, subject string, limit int) ([]*model.InferenceEvaluation, error) {
 	limit = util.NormalizeListLimit(limit)
 	q := `SELECT id, model, status, total_samples, passed_samples, pass_rate, avg_score,
-		avg_latency_ms, total_cost, result, error, created_at, updated_at FROM inference_evaluation`
+		avg_latency_ms, total_cost, result, error, project_id, created_by, created_at, updated_at FROM inference_evaluation`
 	args := []any{}
+	conds := []string{}
 	if modelName != "" {
-		q += ` WHERE model=$1`
 		args = append(args, modelName)
+		conds = append(conds, fmt.Sprintf("model=$%d", len(args)))
 	}
-	limitIdx := len(args) + 1
-	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT $%d`, limitIdx)
+	if subject != "" {
+		args = append(args, subject)
+		conds = append(conds, resourceAccessSQL("created_by", "project_id", fmt.Sprintf("$%d", len(args))))
+	}
+	if len(conds) > 0 {
+		q += ` WHERE ` + strings.Join(conds, " AND ")
+	}
+	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT $%d`, len(args)+1)
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -273,7 +300,7 @@ func (s *pgStore) ListInferenceEvaluations(ctx context.Context, modelName string
 		var res []byte
 		if err := rows.Scan(&e.ID, &e.Model, &e.Status, &e.TotalSamples, &e.PassedSamples,
 			&e.PassRate, &e.AvgScore, &e.AvgLatencyMs, &e.TotalCost, &res, &e.Error,
-			&e.CreatedAt, &e.UpdatedAt); err != nil {
+			&e.ProjectID, &e.CreatedBy, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			return nil, err
 		}
 		e.Result = json.RawMessage(res)

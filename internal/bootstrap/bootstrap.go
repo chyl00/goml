@@ -1,0 +1,254 @@
+// Package bootstrap 负责服务端启动装配（配置、数据库、Redis、K8s、鉴权、网关、路由、后台 worker 与优雅退出）。
+// cmd/server/main.go 仅保留 CLI 参数解析与错误退出的最小入口。
+package bootstrap
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/zeromicro/go-zero/rest" // go-zero rest server
+
+	_ "github.com/jackc/pgx/v5/stdlib" // pgx 通过 stdlib 注册 database/sql 驱动
+
+	"base/internal/auth"
+	"base/internal/cache"
+	"base/internal/config"
+	"base/internal/eventbus" // 事件发布器（对标 EventBridge）
+	"base/internal/gateway"  // 阶段 C：推理网关
+	"base/internal/handler"  // go-zero 约定：路由注册在 handler 包内
+	"base/internal/k8s"
+	"base/internal/limiter"
+	"base/internal/migration"
+	"base/internal/mlflow"
+	"base/internal/queue"
+	"base/internal/ratelimit" // API 限流中间件（对标 AWS Batch TPS）
+	"base/internal/redisx"
+	"base/internal/store"
+	"base/internal/svc" // 依赖容器（go-zero 约定）
+	"base/internal/tracing"
+	"base/internal/worker" // 后台循环与 K8s 控制器
+	"base/web"             // Web UI 静态资源（go:embed 内嵌）
+)
+
+// spaFS 包装内嵌 dist/：文件存在则返回原文件；路由请求（无扩展名，如
+// /web/login、/web/tasks）回退 index.html 由前端路由接管；带扩展名的静态资源
+// 缺失时返回真实 404（避免把 HTML 当 JS/CSS 返回给浏览器导致 MIME 解析错误）。
+type spaFS struct{ inner fs.FS }
+
+func (s spaFS) Open(name string) (fs.File, error) {
+	if f, err := s.inner.Open(name); err == nil {
+		return f, nil
+	}
+	if filepath.Ext(name) == "" {
+		return s.inner.Open("index.html")
+	}
+	return nil, fs.ErrNotExist
+}
+
+// Run 装配并运行服务端；migrateTo 非空时仅执行内嵌迁移后返回；
+// bootstrapAdmin 非空时执行迁移并一次性创建管理员账号后返回。
+func Run(migrateTo, bootstrapAdmin string) error {
+	// ---- 配置 ----
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	// 关键开关生效值回显：让"env 绑定名不匹配"这类静默失效在启动日志即暴露，
+	// 运维核对部署意图（simulate/cron/并发限流等）无需进容器翻 env。
+	for _, line := range cfg.EffectiveLines() {
+		log.Printf("effective config: %s", line)
+	}
+
+	// ---- 分布式追踪（noop 零开销；OTLP 端点由 OTEL_EXPORTER_OTLP_ENDPOINT 注入）----
+	tracing.Init(cfg.Tracing.Enabled, cfg.Tracing.Exporter, cfg.Tracing.SampleRatio)
+
+	// ---- 信号监听 ----
+	// signal.NotifyContext：收到 SIGINT/SIGTERM 时 ctx.Done() 关闭，
+	// 所有后台循环（scheduler/controller/worker/metrics）据此优雅退出。
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// ---- PG 连接池 ----
+	db, err := sql.Open("pgx", cfg.Database.DSN())
+	if err != nil {
+		return fmt.Errorf("open db: %w", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(20)
+	db.SetMaxIdleConns(5)
+	db.SetConnMaxLifetime(30 * time.Minute)
+	if err := db.Ping(); err != nil {
+		return fmt.Errorf("ping db: %w（先执行 migrations/001_init.sql + 002_extensions.sql）", err)
+	}
+	log.Println("connected to postgres")
+
+	// ---- CLI：-migrate 执行内嵌迁移后退出（Helm release hook Job 调用）----
+	if migrateTo != "" {
+		if err := migration.Apply(db); err != nil {
+			return fmt.Errorf("apply migrations: %w", err)
+		}
+		log.Println("migrations applied, exit")
+		return nil
+	}
+
+	// ---- CLI：-bootstrap-admin 一次性创建管理员账号（替代公开默认种子账号，S-01）----
+	if bootstrapAdmin != "" {
+		if err := migration.Apply(db); err != nil {
+			return fmt.Errorf("apply migrations before bootstrap admin: %w", err)
+		}
+		generatedPassword := os.Getenv("BOOTSTRAP_ADMIN_PASSWORD")
+		password, generated, err := BootstrapAdminUser(db, bootstrapAdmin, generatedPassword)
+		if err != nil {
+			return fmt.Errorf("bootstrap admin %q: %w", bootstrapAdmin, err)
+		}
+		if generated {
+			// 一次性打印：不落日志文件、不写入数据库明文，提示运维立即保存后登录并修改。
+			fmt.Printf("bootstrap admin %q created. Generated one-time password (shown once): %s\n", bootstrapAdmin, password)
+		} else {
+			log.Printf("bootstrap admin %q created using BOOTSTRAP_ADMIN_PASSWORD", bootstrapAdmin)
+		}
+		return nil
+	}
+
+	// ---- K8s Client：连不上不阻塞启动 ----
+	k8sClient, err := k8s.New(cfg.K8s.Namespace)
+	if err != nil {
+		log.Printf("k8s client unavailable (run without cluster): %v", err)
+	} else {
+		log.Println("connected to kubernetes")
+	}
+
+	// ---- Redis：连不上降级 ----
+	rdb, err := redisx.New(cfg.Redis)
+	if err != nil {
+		log.Printf("redis unavailable (queue, semantic cache and redis rate-limit disabled; dispatch falls back to DB/direct scan): %v", err)
+	}
+
+	// ---- 阶段 3 组件 ----
+	taskQueue := queue.New(rdb)
+	limiter := limiter.New(rdb)      // 并发分组限流（Redis 信号量）
+	doneCache := cache.New(rdb)      // 终态幂等缓存
+	apiLimiter := ratelimit.New(rdb) // API 限流（令牌桶，对标 AWS Batch TPS）
+	evPublisher := eventbus.New(rdb) // 事件发布器（对标 EventBridge）
+
+	// 鉴权：config.Load 已强制校验 auth.secret 非空且非公开默认值，不再存在免鉴权 dev 模式。
+	authSvc := auth.New(cfg.Auth.Secret, time.Duration(cfg.Auth.TTLHours)*time.Hour)
+
+	// ---- 依赖容器（go-zero 约定：Config 首字段）----
+	st := store.New(db)
+	st.SetPublisher(evPublisher) // 注入事件发布器到 store（状态变更时发布事件）
+
+	// ---- 用户仓储（登录查凭据；dev 模式可为 nil）----
+	userStore := store.NewUserStore(db)
+
+	// ---- JWT token_version：改角色/改密后旧 token 立即失效（查询失败 fail-closed 返回 401）----
+	if authSvc != nil && userStore != nil {
+		authSvc.SetTokenVersionChecker(func(ctx context.Context, username string) (int, error) {
+			return userStore.GetTokenVersion(ctx, username)
+		})
+		// ---- 动态 RBAC：按 JWT 中的角色实时解析角色权限码（角色权限调整后无需重新登录即生效）----
+		authSvc.SetPermissionResolver(func(ctx context.Context, roles []string) ([]string, error) {
+			return userStore.GetRolePermissions(ctx, roles)
+		})
+	}
+
+	// ---- 阶段 B：MLflow 客户端（Tracking URI 为空则 nil，实验/模型 API 返回 503 降级）----
+	mlflowClient := mlflow.New(cfg.MLflow.TrackingURI)
+	if mlflowClient != nil {
+		log.Printf("mlflow tracking: %s", mlflowClient.BaseURL())
+	}
+
+	svcCtx := svc.NewServiceContext(*cfg, st, userStore, k8sClient, taskQueue, doneCache, evPublisher, mlflowClient)
+
+	// ---- 阶段 C：推理网关（OpenAI 兼容入口：鉴权/路由/并发限制/流式转发/TTFT 采集）----
+	gw := gateway.New(cfg.Gateway, st)
+	svcCtx.Gateway = gw
+
+	// 语义缓存：Redis 可用时多实例共享（相同语义请求直接命中缓存，降本降延迟）
+	if rdb != nil {
+		gw.SetSemanticCache(gateway.NewSemanticCache(rdb, 10*time.Minute))
+		log.Println("semantic cache enabled (redis backend)")
+	}
+
+	// ---- go-zero REST Server（Config 内嵌 RestConf，直接用）----
+	// Web UI：Vite 构建产物（dist/）通过 go:embed 内嵌，WithFileServer 以 /web 前缀挂载
+	// http.FileServer 自动处理 index.html、Content-Type 与资源路径
+	// SPA fallback：前端 history 模式路由（/web/login、/web/tasks 等）无对应文件，
+	// 回退到 index.html 由前端路由接管，否则直接访问深链路由会 404。
+	server := rest.MustNewServer(cfg.RestConf, rest.WithFileServer("/web", http.FS(spaFS{web.DistFS()})))
+	defer server.Stop()
+
+	// 注册路由（ratelimit → auth → metrics 中间件在 handler.RegisterRoutes 内部包裹）
+	handler.RegisterRoutes(server, svcCtx, authSvc, apiLimiter)
+
+	// /web（无尾斜杠）重定向到 /web/，与 Vite base 保持一致
+	server.AddRoute(rest.Route{
+		Method: http.MethodGet,
+		Path:   "/web",
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			http.RedirectHandler("/web/", http.StatusFound).ServeHTTP(w, r)
+		},
+	})
+
+	// 根路径直接重定向到 Web 控制台（/web/），避免访问 http://host:port 看到 404
+	server.AddRoute(rest.Route{
+		Method: http.MethodGet,
+		Path:   "/",
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			http.RedirectHandler("/web/", http.StatusFound).ServeHTTP(w, r)
+		},
+	})
+
+	// ---- 后台循环与控制器统一由 worker 包启动（按名 recover panic + WaitGroup 优雅退出）----
+	bg := worker.Start(ctx, worker.Deps{
+		Config:         cfg,
+		Store:          st,
+		Queue:          taskQueue,
+		Limiter:        limiter,
+		DoneCache:      doneCache,
+		K8s:            k8sClient,
+		MLflow:         mlflowClient,
+		RedisAvailable: rdb != nil,
+		TrafficStats: func(modelName string) (k8s.ModelTrafficStats, bool) {
+			snap, ok := gw.Traffic(modelName)
+			if !ok {
+				return k8s.ModelTrafficStats{}, false
+			}
+			return k8s.ModelTrafficStats{
+				Inflight:      snap.Inflight,
+				P95LatencyMs:  snap.P95LatencyMs,
+				LastRequestAt: snap.LastRequestAt,
+				Requests:      snap.Requests,
+			}, true
+		},
+	})
+
+	// ---- 启动监听（go-zero server.Start() 阻塞直到 Stop()）----
+	log.Printf("listening on %s", cfg.Addr)
+	// 优雅关闭：信号 ctx 取消时调用 server.Stop() 解除 Start() 阻塞，
+	// 否则 NotifyContext 吞掉 SIGTERM 默认终止行为，进程既不退出也不打日志，
+	// K8s 滚动发布期间旧进程不摘流量。
+	go func() {
+		<-ctx.Done()
+		log.Println("shutting down: draining in-flight requests (10s timeout) ...")
+		server.Stop()
+	}()
+	server.Start()
+
+	// Stop() 已解除阻塞：给在途流式请求最多 10s 完成，避免长流被截断
+	time.Sleep(10 * time.Second)
+	if !bg.WaitTimeout(5 * time.Second) {
+		log.Println("warning: some background workers did not exit within 5s")
+	}
+	log.Println("bye")
+	return nil
+}

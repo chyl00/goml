@@ -220,8 +220,8 @@ psql -h localhost -U postgres -d compute -c \
 | 401 无 token / token 无效 | 确认请求头 `Authorization: Bearer <token>`；token 是否过期（`exp`）；签名密钥与服务器 `AUTH_SECRET` 是否一致 |
 | 401 token 过期 | 401 返回 `ErrTokenExpired` 语义时客户端重新登录 |
 | 403 权限不足 | token `roles` 是否覆盖路由所需角色（见 `docs/integration.md` 第 5 节）；admin 全通 |
-| 登录 401 | 用户名/密码错误：`POST /api/v1/auth/login` 查 `users` 表 + bcrypt 比对；确认 `users` 表已迁移且有种子用户（`alice/alice-pass`、`bob/bob-pass`） |
-| dev 模式任意访问 | `auth.secret` 为空 → dev 模式全放行（注入 admin）。生产必须通过 `AUTH_SECRET` 注入非空密钥 |
+| 登录 401 | 用户名/密码错误：`POST /api/v1/auth/login` 查 `users` 表 + bcrypt 比对；迁移不再预置任何默认账号。首次部署先执行 `./server -bootstrap-admin <username>` 创建管理员（密码取 `BOOTSTRAP_ADMIN_PASSWORD`，未设置则随机生成并仅打印一次），其他账号由管理员在用户管理中创建 |
+| 鉴权配置 | 服务启动强制要求 `AUTH_SECRET` 为非空且非公开默认值（`config.Load` 校验），不存在免鉴权 dev 模式 |
 | `/metrics` 是否需要鉴权 | 不需要（Prometheus 抓取端点，内网暴露即可） |
 
 ---
