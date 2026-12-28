@@ -1,5 +1,5 @@
-# Prometheus 抓取配置（生产 60 服务器 compose：server ADDR=:8088）
-# 与 prometheus.yml 的唯一差异：compute-server 目标端口 8088（修复 8080 抓取 connection refused）。
+# Prometheus 抓取配置（生产 60 服务器 compose：BFF 8088 + 各领域服务 8080）
+# 统一使用 compute-server job 名称保持既有 Grafana 面板查询兼容；每个 target 都要求 Bearer token。
 global:
   scrape_interval: 30s
   evaluation_interval: 30s
@@ -19,7 +19,16 @@ scrape_configs:
       type: Bearer
       credentials_file: /etc/prometheus/metrics_token # 由 compose 从 deployments/.prometheus_metrics_token 只读挂载
     static_configs:
-      - targets: ["server:8088"] # prod compose 内 server ADDR=:8088
+      - targets:
+          - "bff:8088"
+          - "identity:8080"
+          - "task:8080"
+          - "training:8080"
+          - "modelasset:8080"
+          - "inference:8080"
+          - "ide:8080"
+          - "governance:8080"
+          - "gateway:8080"
         labels:
           service: compute
   - job_name: vllm

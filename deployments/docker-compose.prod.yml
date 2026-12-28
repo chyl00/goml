@@ -14,6 +14,52 @@
 # 数据卷：pgdata / redisdata / miniodata / promdata / grafana-data / alertmanager-data 命名卷，容器删除后数据保留
 
 # 生产环境变量必须显式提供（.env 或 shell），缺失时 compose 直接报错而非回退弱默认值（审计 P1-7）
+
+# ---- 微服务公共锚点：同一镜像，不同 entrypoint 运行不同角色 ----
+x-app-build: &app-build
+  context: ..
+  dockerfile: deployments/Dockerfile.runtime
+  args:
+    GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
+
+x-domain-depends: &domain-depends
+  postgres:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+  mlflow:
+    condition: service_started
+
+x-domain-env: &domain-env
+  APP_ENV: production
+  CONFIG_PATH: /configs/config.yml
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_USER: postgres
+  DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+  DB_NAME: compute
+  DB_SSLMODE: disable
+  REDIS_ADDR: redis:6379
+  ADDR: ":8080"
+  AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required (use a long random string)}
+  SCHEDULER_SIMULATE: "false"
+  SCHEDULER_TICK_INTERVAL: "500"
+  SCHEDULER_TERMINAL_TTL_HOURS: "24"
+  SCHEDULER_CRON_ENABLED: "true"
+  GATEWAY_API_KEYS: ${GATEWAY_API_KEYS:?GATEWAY_API_KEYS is required}
+  GATEWAY_QUEUE_TIMEOUT_MS: "2000"
+  OBSERVABILITY_METRICS_TOKEN: ${OBSERVABILITY_METRICS_TOKEN:-}
+  DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+  ARK_API_KEY: ${ARK_API_KEY:-}
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+
+x-domain-service: &domain-service
+  image: mini-compute-platform:latest
+  build: *app-build
+  restart: unless-stopped
+  depends_on: *domain-depends
+  environment: *domain-env
+
 services:
   postgres:
     image: postgres:17
@@ -106,47 +152,107 @@ services:
       - "5000:5000" # 内网直连 http://10.105.2.60:5000
     restart: unless-stopped
 
-  server:
-    build:
-      context: ..
-      dockerfile: deployments/Dockerfile.runtime
-      args:
-        GOPROXY: ${GOPROXY:-https://goproxy.cn,direct} # 国内网络构建走 goproxy.cn 镜像，CI 可用 GOPROXY 覆盖
-    container_name: compute-server
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      mlflow:
-        condition: service_started
+  # ---- 微服务层：统一入口 BFF + 7 个领域服务 + 推理数据面 + 后台 Worker ----
+  # 每个服务直接映射一个宿主机端口，方便内网 IP+端口直连；所有域服务仍校验 JWT/RBAC。
+  bff:
+    image: mini-compute-platform:latest
+    build: *app-build
+    container_name: compute-bff
+    entrypoint: ["/app/bff"]
     environment:
-      APP_ENV: production
-      CONFIG_PATH: /configs/config.yml
-      DB_HOST: postgres
-      DB_PORT: "5432"
-      DB_USER: postgres
-      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
-      DB_NAME: compute
-      DB_SSLMODE: disable
-      REDIS_ADDR: redis:6379
+      <<: *domain-env
       ADDR: ":8088"
-      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required (use a long random string)}
-      SCHEDULER_SIMULATE: "false"
-      SCHEDULER_TICK_INTERVAL: "500"
-      SCHEDULER_TERMINAL_TTL_HOURS: "24"
-      SCHEDULER_CRON_ENABLED: "true"
-      GATEWAY_API_KEYS: ${GATEWAY_API_KEYS:?GATEWAY_API_KEYS is required}
-      GATEWAY_QUEUE_TIMEOUT_MS: "2000"
-      # 生产 /metrics 默认 fail-closed（403）；设置后 Prometheus 通过 Bearer token 抓取
-      OBSERVABILITY_METRICS_TOKEN: ${OBSERVABILITY_METRICS_TOKEN:-}
-      # 可选：云端模型 Provider 密钥（免费 AI 辅助默认只用本地 qwen-7b，不强制需要）
-      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
-      ARK_API_KEY: ${ARK_API_KEY:-}
-      MLFLOW_TRACKING_URI: http://mlflow:5000
+      IDENTITY_URL: http://identity:8080
+      TASK_URL: http://task:8080
+      TRAINING_URL: http://training:8080
+      MODELASSET_URL: http://modelasset:8080
+      INFERENCE_URL: http://inference:8080
+      IDE_URL: http://ide:8080
+      GOVERNANCE_URL: http://governance:8080
+      GATEWAY_URL: http://gateway:8080
+    depends_on:
+      identity:
+        condition: service_started
+      task:
+        condition: service_started
+      training:
+        condition: service_started
+      modelasset:
+        condition: service_started
+      inference:
+        condition: service_started
+      ide:
+        condition: service_started
+      governance:
+        condition: service_started
+      gateway:
+        condition: service_started
     ports:
-      - "8088:8088"
+      - "8088:8088" # 平台统一入口 http://10.105.2.60:8088/web/
     restart: unless-stopped
+
+  identity:
+    <<: *domain-service
+    container_name: compute-identity
+    entrypoint: ["/app/identity"]
+    ports:
+      - "8081:8080" # 身份与 RBAC 服务 http://10.105.2.60:8081/healthz
+
+  task:
+    <<: *domain-service
+    container_name: compute-task
+    entrypoint: ["/app/task"]
+    ports:
+      - "8082:8080" # 任务调度服务
+
+  training:
+    <<: *domain-service
+    container_name: compute-training
+    entrypoint: ["/app/training"]
+    ports:
+      - "8083:8080" # 训练作业与流水线服务
+
+  modelasset:
+    <<: *domain-service
+    container_name: compute-modelasset
+    entrypoint: ["/app/modelasset"]
+    ports:
+      - "8084:8080" # 模型/数据集/实验资产服务
+
+  inference:
+    <<: *domain-service
+    container_name: compute-inference
+    entrypoint: ["/app/inference"]
+    ports:
+      - "8085:8080" # 推理控制面服务
+
+  ide:
+    <<: *domain-service
+    container_name: compute-ide
+    entrypoint: ["/app/ide"]
+    ports:
+      - "8086:8080" # IDE/仓库/AI 辅助服务
+
+  governance:
+    <<: *domain-service
+    container_name: compute-governance
+    entrypoint: ["/app/governance"]
+    ports:
+      - "8087:8080" # 项目/审计/看板/推理治理服务
+
+  gateway:
+    <<: *domain-service
+    container_name: compute-gateway
+    entrypoint: ["/app/gateway"]
+    ports:
+      - "8089:8080" # OpenAI 兼容推理网关 /v1 /v2
+
+  worker:
+    <<: *domain-service
+    container_name: compute-worker
+    entrypoint: ["/app/worker"]
+    ports:
+      - "8090:8080" # 后台 worker 健康检查
 
   # ---- 监控层：Prometheus 抓取 + Alertmanager 告警 + Grafana 可视化 ----
   prometheus:

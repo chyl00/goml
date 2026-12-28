@@ -48,7 +48,7 @@ jobs:
       - name: go vet
         run: go vet ./...
       - name: go build
-        run: CGO_ENABLED=0 go build -o bin/server ./cmd/server
+        run: CGO_ENABLED=0 go build ./cmd/...
       - name: openapi drift check
         run: go run ./cmd/openapi-gen -check
       - name: proto & grpc stubs check
@@ -194,13 +194,16 @@ jobs:
           set -euo pipefail
           cd "$DEPLOY_PATH"
           docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis
-          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build server
-          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps server -migrate=all
+          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build bff
+          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps --entrypoint /app/server bff -migrate=all
       - name: Restart platform and monitoring services
         run: |
           set -euo pipefail
           cd "$DEPLOY_PATH"
-          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d server
+          # 旧单进程容器 compute-server 会让出 8088 端口；compose --remove-orphans 负责清理旧服务
+          docker rm -f compute-server >/dev/null 2>&1 || true
+          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans \
+            bff identity task training modelasset inference ide governance gateway worker
           docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana mlflow minio
       - name: Health check
         run: |

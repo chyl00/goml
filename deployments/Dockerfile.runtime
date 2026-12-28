@@ -15,12 +15,18 @@ ARG GOPROXY=https://goproxy.cn,direct
 RUN GOPROXY=${GOPROXY} go mod download
 COPY . .
 COPY --from=web-builder /src/web/dist ./web/dist
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /server ./cmd/server
+# 单镜像多角色二进制：BFF / 7 个领域服务 / 推理网关 / 后台 worker / 兼容 all-in-one server
+RUN set -eux; mkdir -p /out; \
+    for cmd in server bff identity task training modelasset inference ide governance gateway worker; do \
+      CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "/out/$cmd" "./cmd/$cmd"; \
+    done
 
 FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=builder /server /server
+COPY --from=builder /out/ /app/
 COPY --from=builder /src/configs/config.yml /configs/config.yml
 
-EXPOSE 8088
+EXPOSE 8088 8080
+WORKDIR /app
 USER nonroot:nonroot
-ENTRYPOINT ["/server"]
+# 默认运行 BFF（统一入口）；compose 中各服务通过 entrypoint 指定自己的二进制
+ENTRYPOINT ["/app/bff"]
