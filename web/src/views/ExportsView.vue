@@ -1,18 +1,22 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import message from '@/shared/utils/message'
 import { apiGet, apiPost } from '@/shared/api/endpoints'
 import { useAutoRefresh } from '@/shared/composables/useAutoRefresh'
 import { useList } from '@/shared/composables/useCrud'
 import { notifyOk, useFormModal } from '@/shared/composables/useFormModal'
-import { joinList } from '@/shared/utils/format'
+import { formatDateTime, joinList } from '@/shared/utils/format'
 import { getErrorMessage } from '@/shared/utils/error'
-import type { ExportJob } from '@/shared/types'
+import { mergeOptions, useFormOptions } from '@/shared/options/formOptions'
+import type { ExportJob, ModelVersion, ExperimentData, Project } from '@/shared/types'
 import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
+import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
 const { loading, data, error, reload } = useList<ExportJob>((limit = 50) => apiGet.exports(limit))
+const { options: formOptions } = useFormOptions()
 
 // 有 pending/running 导出任务时静默轮询刷新，全部完成后自动停止。
 useAutoRefresh(
@@ -28,22 +32,76 @@ const typeLabels: Record<string, string> = {
   batch: '批量混合',
 }
 
-// 创建导出：ID 可留空由后端生成；targetIds 支持逗号或换行分隔。
+// 候选资源：模型版本/实验数据/项目均来自后端列表接口，按当前用户可见范围返回。
+const modelVersions = ref<ModelVersion[]>([])
+const experimentDataList = ref<ExperimentData[]>([])
+const projects = ref<Project[]>([])
+const candidatesLoading = ref(false)
+
+async function loadCandidates() {
+  candidatesLoading.value = true
+  try {
+    const [mvRes, edRes, pRes] = await Promise.allSettled([
+      apiGet.modelVersions(200),
+      apiGet.experimentData(200),
+      apiGet.projects(200),
+    ])
+    if (mvRes.status === 'fulfilled') modelVersions.value = mvRes.value
+    if (edRes.status === 'fulfilled') experimentDataList.value = edRes.value
+    if (pRes.status === 'fulfilled') projects.value = pRes.value
+  } finally {
+    candidatesLoading.value = false
+  }
+}
+
+const modelVersionOptions = computed(() => modelVersions.value.map((mv) => ({
+  value: mv.id,
+  label: `${mv.modelName} ${mv.version}（${mv.id}）`,
+})))
+const experimentDataOptions = computed(() => experimentDataList.value.map((ed) => ({
+  value: ed.id,
+  label: `${ed.dataVersion}${ed.sourceDataset ? ` · ${ed.sourceDataset}` : ''}（${ed.id}）`,
+})))
+const targetOptions = computed(() => {
+  if (form.type === 'model_version') return modelVersionOptions.value
+  if (form.type === 'experiment_data') return experimentDataOptions.value
+  return mergeOptions(modelVersionOptions.value, experimentDataOptions.value)
+})
+const exportTypeOptions = computed(() => formOptions.exportTypes.map((t) => ({
+  value: t,
+  label: typeLabels[t] || t,
+})))
+const exportFormatOptions = computed(() => formOptions.exportFormats.map((f) => ({ value: f, label: f })))
+const projectOptions = computed(() => projects.value.map((p) => ({
+  value: p.id,
+  label: p.name ? `${p.name}（${p.id}）` : p.id,
+})))
+
+function onTypeChange() {
+  form.targetIds = []
+}
+
+// 创建导出：ID 可留空由后端生成；targetIds 改为多选已有模型版本/实验数据，避免手填 ID 出错。
 const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
-  () => ({ id: '', type: 'model_version', targetIds: '', format: 'zip', destPath: '' }),
+  () => ({ id: '', type: 'model_version', targetIds: [] as string[], format: 'zip', destPath: '', projectId: '' }),
   async (f) => {
-    const ids = f.targetIds.split(/[\s,，]+/).map((s) => s.trim()).filter(Boolean)
     const job = await apiPost.createExport({
       id: f.id.trim() || undefined,
       type: f.type,
-      targetIds: ids,
+      targetIds: f.targetIds,
       format: f.format,
       destPath: f.destPath.trim() || undefined,
+      projectId: f.projectId || undefined,
     })
     notifyOk(`已创建导出任务 ${job.id}，正在后台打包`)
     await reload({ limit: 50, silent: true })
   },
 )
+
+function openExport() {
+  open()
+  loadCandidates()
+}
 
 function archiveName(record: ExportJob): string {
   return `${record.id}.${record.format || 'zip'}`
@@ -62,7 +120,10 @@ async function download(record: ExportJob) {
   }
 }
 
-onMounted(() => reload({ limit: 50 }))
+onMounted(() => {
+  reload({ limit: 50 })
+  loadCandidates()
+})
 </script>
 
 <template>
@@ -72,16 +133,21 @@ onMounted(() => reload({ limit: 50 }))
     :error="error"
     :pagination="{ pageSize: 20, showSizeChanger: true }"
     row-key="id"
+    description="创建模型版本与实验数据的离线导出包，任务完成后可下载归档。"
     empty-text="暂无导出任务"
     empty-hint="创建第一个导出任务，打包模型元数据与产物"
     empty-action-text="创建导出"
     @retry="reload({ limit: 50 })"
-    @empty-action="open()"
+    @empty-action="openExport"
   >
     <template #toolbar>
-      <a-button type="primary" @click="open()">创建导出</a-button>
-      <a-button @click="reload({ limit: 50 })">刷新</a-button>
-      <span class="muted">导出包包含 metadata.json、relation_map.json、权重文件与超参数/环境说明；任务运行中自动刷新。</span>
+      <span class="toolbar-spacer" />
+      <a-button :loading="loading" @click="reload({ limit: 50 })">
+        <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
+      </a-button>
+      <a-button type="primary" @click="openExport">
+        <PlusOutlined aria-hidden="true" /> 创建导出
+      </a-button>
     </template>
     <a-table-column key="id" title="导出 ID" data-index="id" :width="200" ellipsis>
       <template #default="{ record }"><code class="mono">{{ record.id }}</code></template>
@@ -105,7 +171,11 @@ onMounted(() => reload({ limit: 50 }))
     <a-table-column key="resultPath" title="导出结果路径" data-index="resultPath" ellipsis>
       <template #default="{ record }">{{ record.resultPath || '-' }}</template>
     </a-table-column>
-    <a-table-column key="createdAt" title="创建时间" data-index="createdAt" :width="170" />
+    <a-table-column key="createdAt" title="创建时间" data-index="createdAt" :width="170">
+      <template #default="{ record }">
+        <span :title="record.createdAt">{{ formatDateTime(record.createdAt) }}</span>
+      </template>
+    </a-table-column>
     <a-table-column key="actions" title="操作" :width="110" fixed="right">
       <template #default="{ record }">
         <a-button
@@ -125,28 +195,32 @@ onMounted(() => reload({ limit: 50 }))
           <a-alert
             type="info"
             show-icon
-            message="模型版本/实验数据页面勾选后可一键导出；此处也支持手动粘贴 ID 批量导出。导出完成后在列表点击「下载归档」。"
+            message="从已有模型版本/实验数据中搜索并多选目标；模型版本与实验数据页面勾选后也可一键导出。导出完成后在列表点击「下载归档」。"
             style="margin-bottom: var(--space-3)"
           />
           <a-form-item label="导出 ID（可选，留空自动生成）"><a-input v-model:value="form.id" placeholder="自动" /></a-form-item>
           <a-form-item label="导出类型" required>
-            <a-select v-model:value="form.type">
-              <a-select-option value="model_version">模型版本（单独或批量权重 + 元数据）</a-select-option>
-              <a-select-option value="experiment_data">实验数据（数据版本 + 关联模型 + 关系映射）</a-select-option>
-              <a-select-option value="batch">批量混合（模型版本 ID + 实验数据 ID）</a-select-option>
-            </a-select>
+            <ResourceSelect v-model:value="form.type" :options="exportTypeOptions" :allow-clear="false" @change="onTypeChange" />
           </a-form-item>
-          <a-form-item label="目标 ID（逗号或换行分隔）" required>
-            <a-textarea v-model:value="form.targetIds" :rows="2" placeholder="mv-1, mv-2 或 ed-1, ed-2" />
+          <a-form-item label="导出目标（可搜索多选）" required>
+            <ResourceSelect
+              v-model:value="form.targetIds"
+              mode="multiple"
+              :options="targetOptions"
+              :loading="candidatesLoading"
+              :placeholder="form.type === 'model_version' ? '选择模型版本' : form.type === 'experiment_data' ? '选择实验数据' : '选择模型版本或实验数据'"
+            />
+            <div class="muted" style="margin-top: 4px">
+              {{ targetOptions.length ? `当前可见 ${targetOptions.length} 个候选；支持按名称或 ID 搜索。` : '暂无可选资源，请先创建模型版本或实验数据。' }}
+            </div>
+          </a-form-item>
+          <a-form-item label="所属项目（可选）">
+            <ResourceSelect v-model:value="form.projectId" :options="projectOptions" placeholder="留空 = 未绑定项目（仅创建者/管理员可见）" />
           </a-form-item>
           <a-row :gutter="12">
             <a-col :span="12">
               <a-form-item label="归档格式">
-                <a-select v-model:value="form.format">
-                  <a-select-option value="zip">zip</a-select-option>
-                  <a-select-option value="tar">tar</a-select-option>
-                  <a-select-option value="tar.gz">tar.gz</a-select-option>
-                </a-select>
+                <ResourceSelect v-model:value="form.format" :options="exportFormatOptions" :allow-clear="false" />
               </a-form-item>
             </a-col>
             <a-col :span="12">

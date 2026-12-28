@@ -19,16 +19,20 @@ import (
 	"base/internal/store"
 	"base/internal/svc"
 	"base/internal/types"
+	"base/internal/validation"
 )
 
 // 用户/认证领域哨兵错误（handler 据此映射 HTTP 状态码，不再感知 store 实现细节）。
 var (
 	ErrUserStoreUnavailable = errors.New("user store unavailable")
 	ErrInvalidCredentials   = errors.New("invalid credentials")
+	ErrUserDisabled         = errors.New("user is disabled")
 	ErrUsernameTaken        = errors.New("username already registered")
+	ErrEmailTaken           = errors.New("email already registered")
+	ErrPhoneTaken           = errors.New("phone already registered")
 	ErrUserNotFound         = errors.New("user not found")
-	ErrInvalidPassword      = errors.New("password must be >= 8 chars")
-	ErrInvalidUsername      = errors.New("username must be 3-32 chars (letters/digits/underscore)")
+	ErrInvalidPassword      = errors.New("password must be 6-30 chars")
+	ErrInvalidUsername      = errors.New("username must be 4-20 chars (letters/digits/underscore, not all digits)")
 	ErrInvalidResetToken    = errors.New("reset token invalid or expired")
 	ErrUnknownRole          = errors.New("unknown role")
 	// RBAC 角色/权限管理哨兵错误
@@ -68,7 +72,7 @@ func (l *UserLogic) Authenticate(username, password string) (*store.UserRow, err
 	if l.svcCtx.UserStore == nil {
 		return nil, ErrUserStoreUnavailable
 	}
-	user, err := l.svcCtx.UserStore.GetUserByUsername(l.ctx, username)
+	user, err := l.svcCtx.UserStore.GetUserByUsername(l.ctx, strings.TrimSpace(username))
 	if err != nil {
 		if errors.Is(err, store.ErrUserNotFound) {
 			// 防用户名枚举时序差：不存在的用户也执行一次等价 bcrypt 比较
@@ -79,6 +83,10 @@ func (l *UserLogic) Authenticate(username, password string) (*store.UserRow, err
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)); err != nil {
 		return nil, ErrInvalidCredentials
+	}
+	// 密码校验通过后再判断账号状态，避免未认证请求枚举账号状态。
+	if user.Status == validation.StatusDisabled {
+		return nil, ErrUserDisabled
 	}
 	return user, nil
 }
@@ -98,55 +106,277 @@ func (l *UserLogic) ListUsers(limit, offset int) ([]types.UserRowResp, int, erro
 	}
 	items := make([]types.UserRowResp, 0, len(users))
 	for _, u := range users {
+		gender, status := u.Gender, u.Status
+		if gender == "" {
+			gender = validation.GenderUnknown
+		}
+		if status == "" {
+			status = validation.StatusActive
+		}
 		items = append(items, types.UserRowResp{
-			ID: u.ID, Username: u.Username, Roles: u.Roles, Email: u.Email, CreatedAt: u.CreatedAt,
+			ID: u.ID, Username: u.Username, Roles: u.Roles, Email: u.Email, Phone: u.Phone,
+			Age: u.Age, Gender: gender, Status: status, CreatedAt: u.CreatedAt,
 		})
 	}
 	return items, total, nil
 }
 
-// CreateUser 管理员创建用户（校验用户名/密码/角色存在性；roles 为空默认 viewer）。
+// UserProfileParams 创建用户所需完整资料（管理员创建与自助注册共用）。
+type UserProfileParams struct {
+	Username string
+	Password string
+	Email    string
+	Phone    string
+	Age      *int
+	Gender   string
+	Status   string
+	Roles    []string
+}
+
+// CreateUser 管理员创建用户（保留兼容签名，校验用户名/密码/角色存在性；roles 为空默认 viewer）。
 func (l *UserLogic) CreateUser(username, password, email string, roles []string) (int64, error) {
-	if !ValidUsername(username) || len(password) < 8 {
-		return 0, fmt.Errorf("%w: %v", ErrInvalidArgument, ErrInvalidUsername)
+	return l.CreateUserWithProfile(UserProfileParams{
+		Username: username, Password: password, Email: email, Roles: roles,
+	})
+}
+
+// CreateUserWithProfile 管理员创建用户（完整字段 + 唯一性业务校验 + 角色权限校验）。
+func (l *UserLogic) CreateUserWithProfile(p UserProfileParams) (int64, error) {
+	user, err := validation.ValidateUsername(p.Username)
+	if err != nil {
+		return 0, errors.Join(ErrInvalidArgument, err)
 	}
+	if err := validation.ValidatePassword(p.Password); err != nil {
+		return 0, errors.Join(ErrInvalidArgument, err)
+	}
+	email, err := validation.ValidateOptionalEmail(p.Email)
+	if err != nil {
+		return 0, errors.Join(ErrInvalidArgument, err)
+	}
+	phone, err := validation.ValidateOptionalPhone(p.Phone)
+	if err != nil {
+		return 0, errors.Join(ErrInvalidArgument, err)
+	}
+	if err := validation.ValidateAge(p.Age); err != nil {
+		return 0, errors.Join(ErrInvalidArgument, err)
+	}
+	gender, err := validation.NormalizeGender(p.Gender, true)
+	if err != nil {
+		return 0, errors.Join(ErrInvalidArgument, err)
+	}
+	status, err := validation.NormalizeStatus(p.Status, true)
+	if err != nil {
+		return 0, errors.Join(ErrInvalidArgument, err)
+	}
+	roles := p.Roles
 	if len(roles) == 0 {
 		roles = []string{"viewer"}
 	}
-	roles, err := l.validateRoleNames(roles)
+	roles, err = l.validateRoleNames(roles)
 	if err != nil {
 		return 0, err
 	}
 	if err := l.authorizeRoleAssignment(roles); err != nil {
 		return 0, err
 	}
-	return l.createHashedUser(username, password, roles, email)
+	return l.createHashedUserWithProfile(UserProfileParams{
+		Username: user, Password: p.Password, Email: email, Phone: phone,
+		Age: p.Age, Gender: gender, Status: status, Roles: roles,
+	})
 }
 
-// Register 自助注册：默认角色 viewer。
+// Register 自助注册（保留兼容签名）：默认角色 viewer。
 func (l *UserLogic) Register(username, password, email string) (int64, error) {
-	if !ValidUsername(username) || len(password) < 8 {
-		return 0, fmt.Errorf("%w: %v", ErrInvalidArgument, ErrInvalidUsername)
-	}
-	return l.createHashedUser(username, password, []string{"viewer"}, email)
+	return l.RegisterWithProfile(UserProfileParams{Username: username, Password: password, Email: email})
 }
 
-func (l *UserLogic) createHashedUser(username, password string, roles []string, email string) (int64, error) {
+// RegisterWithProfile 自助注册完整字段：默认 viewer、默认 active，不允许自助注册为 disabled。
+func (l *UserLogic) RegisterWithProfile(p UserProfileParams) (int64, error) {
+	p.Roles = []string{"viewer"}
+	p.Status = validation.StatusActive
+	// 复用完整校验但跳过角色白名单/权限检查（角色固定 viewer）。
+	user, err := validation.ValidateUsername(p.Username)
+	if err != nil {
+		return 0, errors.Join(ErrInvalidArgument, err)
+	}
+	if err := validation.ValidatePassword(p.Password); err != nil {
+		return 0, errors.Join(ErrInvalidArgument, err)
+	}
+	email, err := validation.ValidateOptionalEmail(p.Email)
+	if err != nil {
+		return 0, errors.Join(ErrInvalidArgument, err)
+	}
+	phone, err := validation.ValidateOptionalPhone(p.Phone)
+	if err != nil {
+		return 0, errors.Join(ErrInvalidArgument, err)
+	}
+	if err := validation.ValidateAge(p.Age); err != nil {
+		return 0, errors.Join(ErrInvalidArgument, err)
+	}
+	gender, err := validation.NormalizeGender(p.Gender, true)
+	if err != nil {
+		return 0, errors.Join(ErrInvalidArgument, err)
+	}
+	return l.createHashedUserWithProfile(UserProfileParams{
+		Username: user, Password: p.Password, Email: email, Phone: phone,
+		Age: p.Age, Gender: gender, Status: validation.StatusActive, Roles: p.Roles,
+	})
+}
+
+func (l *UserLogic) createHashedUserWithProfile(p UserProfileParams) (int64, error) {
 	if l.svcCtx.UserStore == nil {
 		return 0, ErrUserStoreUnavailable
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err := l.checkUserFieldsUnique(0, p.Username, p.Email, p.Phone); err != nil {
+		return 0, err
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(p.Password), bcrypt.DefaultCost)
 	if err != nil {
 		return 0, fmt.Errorf("hash password: %w", err)
 	}
-	id, err := l.svcCtx.UserStore.CreateUser(l.ctx, username, string(hash), roles, email)
+	id, err := l.svcCtx.UserStore.CreateUserWithProfile(l.ctx, store.CreateUserInput{
+		Username: p.Username, PasswordHash: string(hash), Roles: p.Roles,
+		Email: p.Email, Phone: p.Phone, Age: p.Age, Gender: p.Gender, Status: p.Status,
+	})
 	if err != nil {
-		if errors.Is(err, store.ErrUserExists) {
-			return 0, ErrUsernameTaken
-		}
-		return 0, err
+		return 0, mapUserStoreConflict(err)
 	}
 	return id, nil
+}
+
+// UpdateUserProfile 管理员更新用户资料/状态：字段白名单校验 + 唯一性校验 + 管理员保护。
+func (l *UserLogic) UpdateUserProfile(idStr string, req *types.UpdateUserReq) error {
+	if l.svcCtx.UserStore == nil {
+		return ErrUserStoreUnavailable
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(idStr), 10, 64)
+	if err != nil || id <= 0 {
+		return fmt.Errorf("%w: 用户 ID 不合法", ErrInvalidArgument)
+	}
+	target, err := l.svcCtx.UserStore.GetUserByID(l.ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrUserNotFound) {
+			return ErrUserNotFound
+		}
+		return err
+	}
+	if !isAdminRequest(l.ctx) && containsRole(target.Roles, "admin") {
+		return fmt.Errorf("%w: only admin can modify an admin user", ErrForbidden)
+	}
+	in := store.UpdateUserProfileInput{}
+	if req.Email != nil {
+		email, err := validation.ValidateOptionalEmail(*req.Email)
+		if err != nil {
+			return errors.Join(ErrInvalidArgument, err)
+		}
+		in.Email = &email
+	}
+	if req.Phone != nil {
+		phone, err := validation.ValidateOptionalPhone(*req.Phone)
+		if err != nil {
+			return errors.Join(ErrInvalidArgument, err)
+		}
+		in.Phone = &phone
+	}
+	if req.Age != nil {
+		if err := validation.ValidateAge(req.Age); err != nil {
+			return errors.Join(ErrInvalidArgument, err)
+		}
+		in.Age = req.Age
+	}
+	if req.Gender != nil {
+		gender, err := validation.NormalizeGender(*req.Gender, false)
+		if err != nil {
+			return errors.Join(ErrInvalidArgument, err)
+		}
+		if gender != "" {
+			in.Gender = &gender
+		}
+	}
+	if req.Status != nil {
+		status, err := validation.NormalizeStatus(*req.Status, false)
+		if err != nil {
+			return errors.Join(ErrInvalidArgument, err)
+		}
+		if status != "" {
+			in.Status = &status
+		}
+	}
+	if in.Email != nil || in.Phone != nil {
+		email := ""
+		if in.Email != nil {
+			email = *in.Email
+		}
+		phone := ""
+		if in.Phone != nil {
+			phone = *in.Phone
+		}
+		if err := l.checkUserFieldsUnique(id, "", email, phone); err != nil {
+			return err
+		}
+	}
+	if in.Status != nil && *in.Status == validation.StatusDisabled {
+		if claims := auth.FromContext(l.ctx); claims != nil && claims.Subject == target.Username {
+			return fmt.Errorf("%w: 不能禁用当前登录账号", ErrConflict)
+		}
+		if containsRole(target.Roles, "admin") {
+			if err := l.ensureNotLastAdmin(id); err != nil {
+				return err
+			}
+		}
+	}
+	if err := l.svcCtx.UserStore.UpdateUserProfile(l.ctx, id, in); err != nil {
+		if errors.Is(err, store.ErrUserNotFound) {
+			return ErrUserNotFound
+		}
+		return mapUserStoreConflict(err)
+	}
+	return nil
+}
+
+// checkUserFieldsUnique 唯一性业务校验：用户名/邮箱/手机号；excludeID 用于更新时排除自身。
+func (l *UserLogic) checkUserFieldsUnique(excludeID int64, username, email, phone string) error {
+	if username != "" {
+		existing, err := l.svcCtx.UserStore.GetUserByUsername(l.ctx, username)
+		if err == nil && existing.ID != excludeID {
+			return ErrUsernameTaken
+		}
+		if err != nil && !errors.Is(err, store.ErrUserNotFound) {
+			return err
+		}
+	}
+	if email != "" {
+		existing, err := l.svcCtx.UserStore.GetUserByEmail(l.ctx, email)
+		if err == nil && existing.ID != excludeID {
+			return ErrEmailTaken
+		}
+		if err != nil && !errors.Is(err, store.ErrUserNotFound) {
+			return err
+		}
+	}
+	if phone != "" {
+		existing, err := l.svcCtx.UserStore.GetUserByPhone(l.ctx, phone)
+		if err == nil && existing.ID != excludeID {
+			return ErrPhoneTaken
+		}
+		if err != nil && !errors.Is(err, store.ErrUserNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
+func mapUserStoreConflict(err error) error {
+	switch {
+	case errors.Is(err, store.ErrUserExists):
+		return ErrUsernameTaken
+	case errors.Is(err, store.ErrEmailExists):
+		return ErrEmailTaken
+	case errors.Is(err, store.ErrPhoneExists):
+		return ErrPhoneTaken
+	default:
+		return err
+	}
 }
 
 // UpdateUserRoles 更新用户角色（校验非空、角色存在于 roles 表、id 格式）。
@@ -544,8 +774,8 @@ func (l *UserLogic) ResetPassword(token, password string) error {
 	if l.svcCtx.UserStore == nil {
 		return ErrUserStoreUnavailable
 	}
-	if len(password) < 8 {
-		return fmt.Errorf("%w: %v", ErrInvalidArgument, ErrInvalidPassword)
+	if err := validation.ValidatePassword(password); err != nil {
+		return errors.Join(ErrInvalidArgument, err)
 	}
 	// 先完成不可失败的密码哈希，再消费一次性令牌，避免哈希失败导致有效令牌被白白消耗。
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
@@ -568,19 +798,10 @@ func (l *UserLogic) ResetPassword(token, password string) error {
 	return nil
 }
 
-// ValidUsername 用户名规则：3-32 位字母/数字/下划线。
+// ValidUsername 用户名规则：4-20 位字母/数字/下划线，且不允许纯数字（与前后端统一规则一致）。
 func ValidUsername(name string) bool {
-	if len(name) < 3 || len(name) > 32 {
-		return false
-	}
-	for _, c := range name {
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_':
-		default:
-			return false
-		}
-	}
-	return true
+	_, err := validation.ValidateUsername(name)
+	return err == nil
 }
 
 // randomToken 生成密码学安全的十六进制令牌；rand 失败时返回错误（fail-closed）。

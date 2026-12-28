@@ -41,6 +41,7 @@ var RoleTable = auth.RoleTable{
 	"POST /api/v1/tasks/:id/cancel": {"submit"},
 	"GET /api/v1/tasks/:id/logs":    {"viewer"}, // 第一梯队-5：日志流
 	"GET /api/v1/stats":             {"viewer"},
+	"GET /api/v1/form-options":      {"viewer"},
 	// 第一梯队-1：Cron 定时任务
 	"POST /api/v1/cron":       {"submit"},
 	"GET /api/v1/cron":        {"viewer"},
@@ -206,6 +207,7 @@ var RoleTable = auth.RoleTable{
 	"GET /api/v1/auth/me":         {"viewer"},
 	"GET /api/v1/users":           {"admin"},
 	"POST /api/v1/users":          {"admin"},
+	"PUT /api/v1/users/:id":       {"admin"},
 	"PUT /api/v1/users/:id/roles": {"admin"},
 	"GET /api/v1/roles":           {"viewer"},
 	"GET /api/v1/permissions":     {"admin"},
@@ -218,8 +220,9 @@ var RoleTable = auth.RoleTable{
 // 中间件包裹顺序：ratelimit → auth（签名校验 + RBAC）→ metrics（指标打点）→ handler。
 // /metrics 按 observability.metricsToken 保护（生产未配置 token 时 fail-closed）；Swagger/OpenAPI 文档按环境开关。
 func RegisterRoutes(server *rest.Server, svcCtx *svc.ServiceContext, authSvc *auth.Service, limiter *ratelimit.Limiter) {
-	// 全局安全响应头：go-zero engine 在 bindRoutes 时统一套用到所有已注册路由。
+	// 全局安全响应头 + panic 兜底：go-zero engine 在 bindRoutes 时统一套用到所有已注册路由。
 	server.Use(securityHeadersMiddleware)
+	server.Use(recoveryMiddleware)
 
 	obsCfg := svcCtx.Config.Observability
 	production := svcCtx.Config.IsProduction()

@@ -4,6 +4,7 @@ import { ApiOutlined, ClockCircleOutlined, CheckCircleOutlined, DatabaseOutlined
 import { apiGet } from '@/shared/api/endpoints'
 import type { UsageRecord, InferenceModelSnapshot } from '@/shared/types'
 import { useAsyncData } from '@/shared/composables/useAsyncData'
+import { formatDateTime } from '@/shared/utils/format'
 import StatCards, { type StatCardItem } from '@/shared/components/StatCards.vue'
 
 interface ModelSnapshotRow extends InferenceModelSnapshot {
@@ -177,7 +178,9 @@ onMounted(() => reload())
           </a-table-column>
           <a-table-column key="latencyMs" title="延迟(ms)" data-index="latencyMs" :width="100" />
           <a-table-column key="createdAt" title="时间" data-index="createdAt" :width="180">
-            <template #default="{ record }">{{ record.createdAt || '—' }}</template>
+            <template #default="{ record }">
+              <span :title="record.createdAt">{{ formatDateTime(record.createdAt) }}</span>
+            </template>
           </a-table-column>
         </a-table>
       </section>

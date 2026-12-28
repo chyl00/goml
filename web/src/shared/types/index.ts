@@ -92,8 +92,14 @@ export interface InferenceService {
   currentReplicas?: number
   message?: string
   submitter?: string
+  modelVersionRef?: string
+  sourceRunId?: string
   previousModelVersion?: string
+  previousModelVersionRef?: string
+  previousSourceRunId?: string
   previousImage?: string
+  trainingImage?: string
+  checkpointSha256?: string
   createdAt?: string
   updatedAt?: string
 }
@@ -184,6 +190,9 @@ export interface AuditLog {
   id?: number
   actor?: string
   action?: string
+  /** 后端 AuditLogResp.resource（路由模式或资源类型） */
+  resource?: string
+  /** 兼容历史字段命名，优先读取 resource */
   resourceType?: string
   resourceId?: string
   detail?: Record<string, unknown> | string
@@ -318,6 +327,7 @@ export interface ModelVersion {
   iteration?: number
   experimenter?: string
   description?: string
+  projectId?: string
   createdAt?: string
 }
 
@@ -369,6 +379,7 @@ export interface ExperimentData {
   trainingJobId?: string
   codeVersion?: string
   description?: string
+  projectId?: string
   createdAt?: string
   modelVersion?: ModelVersion
 }
@@ -596,8 +607,31 @@ export interface User {
   id: number
   username: string
   email?: string
+  phone?: string
+  age?: number | null
+  gender?: 'male' | 'female' | 'other' | 'unknown' | string
+  status?: 'active' | 'disabled' | string
   roles: string[]
   createdAt?: string
+}
+
+export interface CreateUserReq {
+  username: string
+  password: string
+  email?: string
+  phone?: string
+  age?: number | null
+  gender?: 'male' | 'female' | 'other' | 'unknown'
+  status?: 'active' | 'disabled'
+  roles?: string[]
+}
+
+export interface UpdateUserReq {
+  email?: string
+  phone?: string
+  age?: number | null
+  gender?: 'male' | 'female' | 'other' | 'unknown'
+  status?: 'active' | 'disabled'
 }
 
 export interface RoleDef {
@@ -666,6 +700,7 @@ export interface CreateModelVersionReq {
   iteration?: number
   experimenter?: string
   description?: string
+  projectId?: string
 }
 
 export interface CreateExperimentDataReq {
@@ -683,6 +718,7 @@ export interface CreateExperimentDataReq {
   trainingJobId?: string
   codeVersion?: string
   description?: string
+  projectId?: string
 }
 
 export interface CreateExportReq {
@@ -691,6 +727,7 @@ export interface CreateExportReq {
   targetIds: string[]
   format?: string
   destPath?: string
+  projectId?: string
 }
 
 export interface CommitRepoReq {
@@ -852,4 +889,37 @@ export interface ApiResponse<T> {
   code: number
   message?: string
   data: T
+}
+
+// 对齐后端 types.FormOptionsResp：表单枚举/默认值来自服务端配置，动态候选按当前用户可见范围聚合。
+export interface SelectOption {
+  label: string
+  value: string
+  disabled?: boolean
+}
+
+export interface FormOptionsResp {
+  finetuneTypes: string[]
+  apiKeyScopes: string[]
+  exportTypes: string[]
+  exportFormats: string[]
+  defaultTrainingImage: string
+  defaultInferenceImage: string
+  trainingImages: string[]
+  inferenceImages: string[]
+  taskImages: string[]
+  experimentNames: string[]
+  trainingJobIds: string[]
+  modelNames: string[]
+  ablationGroups: string[]
+  experimentBatches: string[]
+  experimenters: string[]
+  metricNames: string[]
+  hyperparameterNames: string[]
+  dataVersions: string[]
+  sourceDatasets: string[]
+  sourceDatasetVersions: string[]
+  codeVersions: string[]
+  submitters: string[]
+  concurrencyGroups: string[]
 }

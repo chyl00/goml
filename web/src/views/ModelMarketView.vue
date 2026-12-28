@@ -731,7 +731,7 @@ const compareRows = computed(() => {
   cursor: pointer;
   padding: 0 var(--space-1);
   font-size: var(--font-size-base);
-  line-height: 1;
+  line-height: 1.2;
 }
 .compare-chip button:hover,
 .compare-remove:hover { color: var(--mcp-danger, #d4380d); }

@@ -10,13 +10,21 @@ import (
 	"fmt"          // 错误包装
 	"strings"      // PG 数组字面量解析
 	"time"         // 重置令牌过期时间
+
+	"github.com/jackc/pgx/v5/pgconn" // PG 唯一约束冲突识别（23505），把并发写冲突映射为业务错误
 )
 
 // ErrUserNotFound 用户不存在（handler 据此返回 401/404）
 var ErrUserNotFound = errors.New("user not found")
 
-// ErrUserExists 用户名已注册（注册冲突，handler 据此返回 409）
+// ErrUserExists 用户名已注册（注册冲突）
 var ErrUserExists = errors.New("user already exists")
+
+// ErrEmailExists 邮箱已注册（唯一性冲突）
+var ErrEmailExists = errors.New("email already exists")
+
+// ErrPhoneExists 手机号已注册（唯一性冲突）
+var ErrPhoneExists = errors.New("phone already exists")
 
 // ErrInvalidToken 重置令牌无效/已用/过期（handler 据此返回 400）
 var ErrInvalidToken = errors.New("invalid reset token")
@@ -35,9 +43,34 @@ type UserRow struct {
 	Username     string   // 用户名（唯一）
 	PasswordHash string   // bcrypt 哈希（handler 层比对）
 	Roles        []string // 角色列表：["submit"] / ["admin"]
-	Email        string   // 邮箱（可空）
+	Email        string   // 邮箱（可空，唯一）
+	Phone        string   // 手机号（可空，唯一）
+	Age          *int     // 年龄 0-150（可空）
+	Gender       string   // male/female/other/unknown
+	Status       string   // active/disabled
 	TokenVersion int      // 令牌版本：改角色/改密自增，旧 JWT 立即失效
 	CreatedAt    string   // 注册时间（RFC3339）
+}
+
+// CreateUserInput 创建用户所需的完整字段（密码哈希由 logic 层生成后传入）。
+type CreateUserInput struct {
+	Username     string
+	PasswordHash string
+	Roles        []string
+	Email        string
+	Phone        string
+	Age          *int
+	Gender       string
+	Status       string
+}
+
+// UpdateUserProfileInput 更新用户资料/状态；nil 字段表示保持原值。
+type UpdateUserProfileInput struct {
+	Email  *string
+	Phone  *string
+	Age    *int
+	Gender *string
+	Status *string
 }
 
 // UserStore 是用户仓储接口（便于测试时 mock）
@@ -46,8 +79,16 @@ type UserStore interface {
 	GetUserByUsername(ctx context.Context, username string) (*UserRow, error)
 	// GetUserByID 按主键查用户：未命中返回 ErrUserNotFound
 	GetUserByID(ctx context.Context, id int64) (*UserRow, error)
-	// CreateUser 注册新用户（bcrypt 哈希由 handler 传入）：用户名重复返回 ErrUserExists
+	// GetUserByEmail 按规范化邮箱查用户：未命中返回 ErrUserNotFound
+	GetUserByEmail(ctx context.Context, email string) (*UserRow, error)
+	// GetUserByPhone 按手机号查用户：未命中返回 ErrUserNotFound
+	GetUserByPhone(ctx context.Context, phone string) (*UserRow, error)
+	// CreateUser 注册新用户（保留兼容签名）：用户名重复返回 ErrUserExists
 	CreateUser(ctx context.Context, username, passwordHash string, roles []string, email string) (int64, error)
+	// CreateUserWithProfile 创建带完整资料字段的用户；用户名/邮箱/手机号重复返回对应哨兵错误
+	CreateUserWithProfile(ctx context.Context, in CreateUserInput) (int64, error)
+	// UpdateUserProfile 更新用户资料/状态；账号不存在返回 ErrUserNotFound，唯一冲突返回对应哨兵错误
+	UpdateUserProfile(ctx context.Context, id int64, in UpdateUserProfileInput) error
 	// ListUsers 分页列出用户（id 升序）：limit<=0 时取默认 50
 	ListUsers(ctx context.Context, limit, offset int) ([]UserRow, error)
 	// UpdateUserRoles 更新用户角色（角色名不做白名单校验，交由 handler 层保证）
@@ -92,35 +133,50 @@ func NewUserStore(db *sql.DB) UserStore {
 	return &pgUserStore{db: db}
 }
 
+// userColumns users 表统一 SELECT 列清单（scanUser 与 ListUsers 扫描顺序必须一致）。
+const userColumns = `id, username, password_hash, roles, COALESCE(email,''), COALESCE(phone,''), age,
+	COALESCE(gender,'unknown'), COALESCE(status,'active'), token_version,
+	to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`
+
 // GetUserByUsername 按 username 查 users 表
 func (s *pgUserStore) GetUserByUsername(ctx context.Context, username string) (*UserRow, error) {
-	row := s.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, roles, COALESCE(email,''), token_version, to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
-		 FROM users WHERE username = $1`,
-		username,
-	)
+	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE username = $1`, username)
 	return scanUser(row)
 }
 
 // GetUserByID 按 id 查 users 表
 func (s *pgUserStore) GetUserByID(ctx context.Context, id int64) (*UserRow, error) {
-	row := s.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, roles, COALESCE(email,''), token_version, to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
-		 FROM users WHERE id = $1`,
-		id,
-	)
+	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE id = $1`, id)
 	return scanUser(row)
 }
 
-// scanUser 统一行扫描（TEXT[] 以字符串返回，解析为 []string；NULL email → ""）
+// GetUserByEmail 按小写邮箱查用户（唯一性业务校验）。
+func (s *pgUserStore) GetUserByEmail(ctx context.Context, email string) (*UserRow, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE lower(email) = lower($1)`, email)
+	return scanUser(row)
+}
+
+// GetUserByPhone 按手机号查用户（唯一性业务校验）。
+func (s *pgUserStore) GetUserByPhone(ctx context.Context, phone string) (*UserRow, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE phone = $1`, phone)
+	return scanUser(row)
+}
+
+// scanUser 统一行扫描（TEXT[] 以字符串返回，解析为 []string；NULL email/phone → ""，NULL age → nil）
 func scanUser(row *sql.Row) (*UserRow, error) {
 	var u UserRow
 	var rolesStr string
-	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &rolesStr, &u.Email, &u.TokenVersion, &u.CreatedAt); err != nil {
+	var age sql.NullInt64
+	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &rolesStr, &u.Email, &u.Phone, &age,
+		&u.Gender, &u.Status, &u.TokenVersion, &u.CreatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrUserNotFound
 		}
 		return nil, fmt.Errorf("query user: %w", err)
+	}
+	if age.Valid {
+		v := int(age.Int64)
+		u.Age = &v
 	}
 	u.Roles = parsePGArray(rolesStr)
 	return &u, nil
@@ -140,26 +196,101 @@ func parsePGArray(s string) []string {
 	return strings.Split(s, ",")
 }
 
-// CreateUser 注册新用户：INSERT ... ON CONFLICT 返回冲突哨兵
+// CreateUser 注册新用户（保留兼容签名，默认性别 unknown、状态 active）：用户名重复返回 ErrUserExists
 func (s *pgUserStore) CreateUser(ctx context.Context, username, passwordHash string, roles []string, email string) (int64, error) {
-	if roles == nil {
-		roles = []string{}
+	return s.CreateUserWithProfile(ctx, CreateUserInput{
+		Username: username, PasswordHash: passwordHash, Roles: roles, Email: email,
+		Gender: "unknown", Status: "active",
+	})
+}
+
+// CreateUserWithProfile 创建带完整资料字段的用户。
+func (s *pgUserStore) CreateUserWithProfile(ctx context.Context, in CreateUserInput) (int64, error) {
+	if in.Roles == nil {
+		in.Roles = []string{}
+	}
+	if in.Gender == "" {
+		in.Gender = "unknown"
+	}
+	if in.Status == "" {
+		in.Status = "active"
+	}
+	var age any
+	if in.Age != nil {
+		age = *in.Age
 	}
 	var id int64
 	err := s.db.QueryRowContext(ctx,
-		`INSERT INTO users (username, password_hash, roles, email)
-		 VALUES ($1, $2, $3, NULLIF($4, ''))
+		`INSERT INTO users (username, password_hash, roles, email, phone, age, gender, status)
+		 VALUES ($1, $2, $3, NULLIF(lower($4), ''), NULLIF($5, ''), $6, $7, $8)
 		 ON CONFLICT (username) DO NOTHING
 		 RETURNING id`,
-		username, passwordHash, roles, email,
+		in.Username, in.PasswordHash, in.Roles, in.Email, in.Phone, age, in.Gender, in.Status,
 	).Scan(&id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, ErrUserExists
 		}
-		return 0, fmt.Errorf("create user %s: %w", username, err)
+		return 0, mapUserUniqueError(fmt.Errorf("create user %s: %w", in.Username, err))
 	}
 	return id, nil
+}
+
+// UpdateUserProfile 更新用户资料/状态（nil 字段保持原值）。
+func (s *pgUserStore) UpdateUserProfile(ctx context.Context, id int64, in UpdateUserProfileInput) error {
+	var email, phone, gender, status any
+	var age any
+	if in.Email != nil {
+		email = strings.ToLower(strings.TrimSpace(*in.Email))
+	}
+	if in.Phone != nil {
+		phone = strings.TrimSpace(*in.Phone)
+	}
+	if in.Age != nil {
+		age = *in.Age
+	}
+	if in.Gender != nil {
+		gender = *in.Gender
+	}
+	if in.Status != nil {
+		status = *in.Status
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE users SET
+			email = CASE WHEN $1::text IS NULL THEN email ELSE NULLIF($1, '') END,
+			phone = CASE WHEN $2::text IS NULL THEN phone ELSE NULLIF($2, '') END,
+			age = CASE WHEN $3::int IS NULL THEN age ELSE $3::int END,
+			gender = COALESCE($4::text, gender),
+			status = COALESCE($5::text, status),
+			token_version = token_version + CASE WHEN $5::text = 'disabled' THEN 1 ELSE 0 END,
+			updated_at = now()
+		 WHERE id = $6`,
+		email, phone, age, gender, status, id,
+	)
+	if err != nil {
+		return mapUserUniqueError(fmt.Errorf("update user %d: %w", id, err))
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrUserNotFound
+	}
+	return nil
+}
+
+// mapUserUniqueError 将 PG 23505 唯一约束冲突映射为业务哨兵错误（并发注册/更新兜底）。
+func mapUserUniqueError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		switch pgErr.ConstraintName {
+		case "idx_users_email_unique", "users_email_key":
+			return ErrEmailExists
+		case "idx_users_phone_unique", "users_phone_key":
+			return ErrPhoneExists
+		case "users_username_key":
+			return ErrUserExists
+		}
+	}
+	return err
 }
 
 // ListUsers 分页列出用户（id 升序）
@@ -171,8 +302,7 @@ func (s *pgUserStore) ListUsers(ctx context.Context, limit, offset int) ([]UserR
 		offset = 0
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, username, password_hash, roles, COALESCE(email,''), token_version, to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
-		 FROM users ORDER BY id LIMIT $1 OFFSET $2`,
+		`SELECT `+userColumns+` FROM users ORDER BY id LIMIT $1 OFFSET $2`,
 		limit, offset,
 	)
 	if err != nil {
@@ -183,8 +313,14 @@ func (s *pgUserStore) ListUsers(ctx context.Context, limit, offset int) ([]UserR
 	for rows.Next() {
 		var u UserRow
 		var rolesStr string
-		if err := rows.Scan(&u.ID, &u.Username, &u.PasswordHash, &rolesStr, &u.Email, &u.TokenVersion, &u.CreatedAt); err != nil {
+		var age sql.NullInt64
+		if err := rows.Scan(&u.ID, &u.Username, &u.PasswordHash, &rolesStr, &u.Email, &u.Phone, &age,
+			&u.Gender, &u.Status, &u.TokenVersion, &u.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan user: %w", err)
+		}
+		if age.Valid {
+			v := int(age.Int64)
+			u.Age = &v
 		}
 		u.Roles = parsePGArray(rolesStr)
 		out = append(out, u)

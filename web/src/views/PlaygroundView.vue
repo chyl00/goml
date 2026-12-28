@@ -684,7 +684,11 @@ onMounted(async () => {
 .skeleton-line.w-90 { width: 90%; }
 @keyframes pulse { from { opacity: 0.55; } to { opacity: 1; } }
 
-.chat-panel { display: flex; flex-direction: column; height: 680px; overflow: hidden; }
+.chat-panel {
+  display: flex;
+  flex-direction: column;
+  height: clamp(480px, calc(100vh - var(--mcp-topbar-h) - 170px), 820px);
+}
 .chat-head {
   display: flex;
   align-items: center;

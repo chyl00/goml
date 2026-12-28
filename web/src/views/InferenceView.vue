@@ -3,7 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { AppstoreOutlined, ExperimentOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { apiDel, apiGet, apiPost } from '@/shared/api/endpoints'
-import type { CanaryStats, InferenceAutoscaling, InferenceService, LLMModel } from '@/shared/types'
+import type { CanaryStats, InferenceAutoscaling, InferenceService, LLMModel, ModelVersion } from '@/shared/types'
+import { invalidateFormOptions, mergeOptions, stringOptions, useFormOptions } from '@/shared/options/formOptions'
 import { useAuthStore } from '@/stores/auth'
 import { useList, useConfirm, withSubmit } from '@/shared/composables/useCrud'
 import { useFormModal, notifyOk } from '@/shared/composables/useFormModal'
@@ -14,6 +15,7 @@ import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
 import StatCards, { type StatCardItem } from '@/shared/components/StatCards.vue'
+import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -29,18 +31,66 @@ const canAdmin = computed(() => auth.hasPermission('inference:admin'))
 const canPlay = computed(() => auth.hasPermission('playground:view'))
 
 const models = ref<LLMModel[]>([])
+const modelVersions = ref<ModelVersion[]>([])
 const modelsLoading = ref(false)
+const { options: formOptions } = useFormOptions()
 
 async function loadModels() {
   modelsLoading.value = true
   try {
-    const res = await apiGet.llmModels()
-    models.value = Array.isArray(res) ? res : []
-  } catch {
-    models.value = []
+    const [mRes, mvRes] = await Promise.allSettled([apiGet.llmModels(), apiGet.modelVersions(200)])
+    if (mRes.status === 'fulfilled') models.value = Array.isArray(mRes.value) ? mRes.value : []
+    if (mvRes.status === 'fulfilled') modelVersions.value = mvRes.value
   } finally {
     modelsLoading.value = false
   }
+  if (modalOpen.value && form.modelName && !form.modelVersionRef) onModelNameChange()
+}
+
+// 模型名候选：LLM 模型目录 + 已注册模型版本（按注册表聚合）。value 为实际模型名/模型 ID。
+const modelNameOptions = computed(() => mergeOptions(
+  models.value.map((m) => ({ value: m.id, label: `${m.id}${m.hasLocal ? '（本地可部署）' : ''}` })),
+  modelVersions.value.map((mv) => ({ value: mv.modelName, label: `${mv.modelName}（已注册版本 ${mv.version}）` })),
+  stringOptions(formOptions.modelNames),
+).filter((opt, idx, arr) => arr.findIndex((x) => x.value === opt.value) === idx))
+const inferenceImageOptions = computed(() => mergeOptions(
+  [{ value: formOptions.defaultInferenceImage, label: `${formOptions.defaultInferenceImage}（默认推理镜像）` }],
+  stringOptions([...formOptions.inferenceImages, ...data.value.map((s: InferenceService) => s.image)]),
+))
+
+function versionsForModel(modelName: string): ModelVersion[] {
+  if (!modelName) return []
+  return modelVersions.value.filter((mv) => mv.modelName === modelName)
+}
+const createVersionOptions = computed(() => {
+  const versions = versionsForModel(form.modelName)
+  const list = versions.map((mv) => ({
+    value: mv.version,
+    label: `${mv.version}（模型版本 ${mv.id}${mv.archiveStatus ? ` · ${mv.archiveStatus}` : ''}）`,
+  }))
+  return list.length ? list : stringOptions(['v1', form.modelVersion], (v) => (v === 'v1' ? 'v1（默认）' : v))
+})
+
+function onModelNameChange() {
+  const versions = versionsForModel(form.modelName)
+  if (versions.length) {
+    form.modelVersion = versions[0].version
+    form.modelVersionRef = versions[0].id
+  } else {
+    form.modelVersion = 'v1'
+    form.modelVersionRef = ''
+  }
+}
+
+function onModelVersionChange() {
+  const matched = versionsForModel(form.modelName).find((mv) => mv.version === form.modelVersion)
+  form.modelVersionRef = matched?.id || ''
+}
+
+function filterLabelOption(input: string, option: { label?: unknown; value?: unknown }): boolean {
+  const q = input.trim().toLowerCase()
+  if (!q) return true
+  return String(option.label ?? '').toLowerCase().includes(q) || String(option.value ?? '').toLowerCase().includes(q)
 }
 
 const defaultAutoFields = () => ({
@@ -67,13 +117,13 @@ function buildAutoscaling(f: AutoFields & { autoscalingEnabled: boolean }): Infe
 // 对齐后端 types.SubmitInferenceServiceReq：id(必填幂等键) / name / modelName(必填) / modelVersion / image(k8s 必填) / replicas / autoscaling / env
 const { modalOpen, submitting: formSubmitting, form, open, submit: submitForm } = useFormModal(
   () => ({
-    id: '', name: '', modelName: '', modelVersion: 'v1', image: 'vllm/vllm-openai:latest',
+    id: '', name: '', modelName: '', modelVersion: 'v1', modelVersionRef: '', image: '',
     replicas: 1, minReplicas: 1, maxReplicas: 1, gpuPerReplica: 1, maxConcurrency: 0,
     autoscalingEnabled: false, ...defaultAutoFields(), env: '',
   }),
   async (f) => {
     if (!f.modelName.trim()) {
-      message.warning('请选择或填写模型名')
+      message.warning('请选择模型')
       return
     }
     const minR = Math.max(1, Math.round(Number(f.minReplicas) || 1))
@@ -81,8 +131,9 @@ const { modalOpen, submitting: formSubmitting, form, open, submit: submitForm } 
     await apiPost.createInference({
       id: f.id || genId('infer'),
       name: f.name,
-      modelName: f.modelName.trim(),
-      modelVersion: f.modelVersion,
+      modelName: f.modelName,
+      modelVersion: f.modelVersion.trim() || 'v1',
+      modelVersionRef: f.modelVersionRef || undefined,
       image: f.image,
       replicas: Math.max(1, Math.round(Number(f.replicas) || 1)),
       minReplicas: minR,
@@ -93,12 +144,15 @@ const { modalOpen, submitting: formSubmitting, form, open, submit: submitForm } 
       env: parseJsonField(f.env) as Record<string, string>,
     })
     notifyOk('推理服务已创建')
+    invalidateFormOptions()
     reload()
   },
 )
 
 function openCreate(prefillModel?: string) {
-  open(prefillModel ? { modelName: prefillModel } : undefined)
+  open(prefillModel ? { modelName: prefillModel, image: formOptions.defaultInferenceImage } : { image: formOptions.defaultInferenceImage })
+  if (prefillModel) onModelNameChange()
+  loadModels()
 }
 
 function consumeQueryModel() {
@@ -140,17 +194,33 @@ const cards = computed<StatCardItem[]>(() => {
 const releaseOpen = ref(false)
 const releaseTarget = ref<InferenceService | null>(null)
 const releaseSubmitting = ref(false)
-const releaseForm = ref({ modelVersion: '', image: '', replicas: 1, maxConcurrency: 0 })
+const releaseForm = ref({ modelVersion: '', modelVersionRef: '', image: '', replicas: 1, maxConcurrency: 0 })
+const releaseVersionOptions = computed(() => {
+  const versions = versionsForModel(releaseTarget.value?.modelName || '')
+  const list = versions.map((mv) => ({
+    value: mv.version,
+    label: `${mv.version}（模型版本 ${mv.id}${mv.archiveStatus ? ` · ${mv.archiveStatus}` : ''}）`,
+  }))
+  return list.length ? list : stringOptions([releaseForm.value.modelVersion, 'v1'], (v) => (v === 'v1' ? 'v1（默认）' : v))
+})
+function onReleaseModelVersionChange() {
+  const matched = versionsForModel(releaseTarget.value?.modelName || '').find((mv) => mv.version === releaseForm.value.modelVersion)
+  releaseForm.value.modelVersionRef = matched?.id || ''
+}
 
 function openRelease(record: InferenceService) {
   releaseTarget.value = record
+  const targetVersion = record.modelVersion || 'v1'
+  const matched = versionsForModel(record.modelName || '').find((mv) => mv.version === targetVersion)
   releaseForm.value = {
-    modelVersion: record.modelVersion || 'v1',
-    image: record.image || '',
+    modelVersion: targetVersion,
+    modelVersionRef: record.modelVersionRef || matched?.id || '',
+    image: record.image || formOptions.defaultInferenceImage,
     replicas: Math.max(1, record.replicas ?? 1),
     maxConcurrency: Math.max(0, record.maxConcurrency ?? 0),
   }
   releaseOpen.value = true
+  loadModels()
 }
 
 async function submitRelease() {
@@ -163,11 +233,13 @@ async function submitRelease() {
   try {
     await apiPost.releaseInference(releaseTarget.value.id, {
       modelVersion: releaseForm.value.modelVersion.trim(),
+      modelVersionRef: releaseForm.value.modelVersionRef || undefined,
       image: releaseForm.value.image.trim() || undefined,
       replicas: Math.max(1, Math.round(Number(releaseForm.value.replicas) || 1)),
       maxConcurrency: Math.max(0, Math.round(Number(releaseForm.value.maxConcurrency) || 0)),
     })
     notifyOk(`推理服务 ${releaseTarget.value.id} 已发布新版本，上一版本已保存用于回滚`)
+    invalidateFormOptions()
     releaseOpen.value = false
     reload()
   } finally {
@@ -332,11 +404,6 @@ function goPlayground(record: InferenceService) {
 function actionKey(id: string, type: string): boolean {
   return rowAction.value === `${type}:${id}`
 }
-
-function filterModelOption(input: string, option?: { value?: unknown }): boolean {
-  const value = String(option?.value ?? '')
-  return value.toLowerCase().includes(input.toLowerCase())
-}
 </script>
 
 <template>
@@ -346,6 +413,7 @@ function filterModelOption(input: string, option?: { value?: unknown }): boolean
     :error="error"
     :pagination="{ pageSize: 20 }"
     row-key="id"
+    description="将模型版本发布为在线推理服务，统一管理副本扩缩、灰度发布与版本回滚。"
     empty-text="暂无推理服务"
     empty-hint="从模型广场选择模型部署，或直接创建第一个推理服务并发布上线"
     :empty-action-text="canWrite ? '创建推理服务' : ''"
@@ -353,9 +421,6 @@ function filterModelOption(input: string, option?: { value?: unknown }): boolean
     @empty-action="openCreate()"
   >
     <template #toolbar>
-      <a-button type="primary" :disabled="!canWrite" @click="openCreate()">
-        <PlusOutlined aria-hidden="true" /> 创建推理服务
-      </a-button>
       <a-button :disabled="!auth.hasPermission('playground:view')" @click="router.push('/model-market')">
         <AppstoreOutlined aria-hidden="true" /> 模型广场
       </a-button>
@@ -363,6 +428,10 @@ function filterModelOption(input: string, option?: { value?: unknown }): boolean
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
       </a-button>
       <span v-if="!canWrite" class="perm-hint">当前账号仅可查看推理服务（缺少 inference:write 权限）</span>
+      <span class="toolbar-spacer" />
+      <a-button type="primary" :disabled="!canWrite" @click="openCreate()">
+        <PlusOutlined aria-hidden="true" /> 创建推理服务
+      </a-button>
     </template>
 
     <template #before-table>
@@ -445,23 +514,42 @@ function filterModelOption(input: string, option?: { value?: unknown }): boolean
           <a-row :gutter="12">
             <a-col :span="12">
               <a-form-item label="模型名" required>
-                <a-select
+                <ResourceSelect
                   v-model:value="form.modelName"
-                  show-search
-                  placeholder="选择或搜索模型"
+                  :options="modelNameOptions"
                   :loading="modelsLoading"
-                  :filter-option="filterModelOption"
-                >
-                  <a-select-option v-for="m in models" :key="m.id" :value="m.id">
-                    {{ m.id }}{{ m.hasLocal ? '（本地可部署）' : '' }}
-                  </a-select-option>
-                </a-select>
-                <div class="field-hint">模型目录来自 /api/v1/llm/models；本地可部署模型更适合创建推理服务。</div>
+                  :allow-clear="false"
+                  placeholder="选择或搜索模型"
+                  @change="onModelNameChange"
+                />
+                <div class="field-hint">候选来自模型目录与模型注册表；选择后自动带出该模型的已注册版本。</div>
               </a-form-item>
             </a-col>
-            <a-col :span="12"><a-form-item label="模型版本"><a-input v-model:value="form.modelVersion" /></a-form-item></a-col>
+            <a-col :span="12">
+              <a-form-item label="模型版本" required>
+                <a-auto-complete
+                  v-model:value="form.modelVersion"
+                  :options="createVersionOptions"
+                  :filter-option="filterLabelOption"
+                  placeholder="选择已注册版本，或输入版本号（如 v1）"
+                  style="width: 100%"
+                  @change="onModelVersionChange"
+                />
+                <div class="field-hint">
+                  {{ form.modelVersionRef ? `已关联模型版本：${form.modelVersionRef}` : '该模型暂无可选注册版本，将按版本号字符串发布' }}
+                </div>
+              </a-form-item>
+            </a-col>
           </a-row>
-          <a-form-item label="镜像（k8s 后端必填）"><a-input v-model:value="form.image" /></a-form-item>
+          <a-form-item label="推理镜像（可选择已有镜像或输入新镜像）">
+            <a-auto-complete
+              v-model:value="form.image"
+              :options="inferenceImageOptions"
+              :filter-option="filterLabelOption"
+              placeholder="选择已有推理镜像，或输入新镜像地址"
+              style="width: 100%"
+            />
+          </a-form-item>
           <a-row :gutter="12">
             <a-col :span="12">
               <a-form-item label="副本数"><a-input-number v-model:value="form.replicas" :min="1" :max="64" class="full-width" /></a-form-item>
@@ -529,10 +617,32 @@ function filterModelOption(input: string, option?: { value?: unknown }): boolean
         />
         <a-form layout="vertical">
           <a-row :gutter="12">
-            <a-col :span="12"><a-form-item label="目标模型版本" required><a-input v-model:value="releaseForm.modelVersion" placeholder="v2" /></a-form-item></a-col>
+            <a-col :span="12">
+              <a-form-item label="目标模型版本" required>
+                <a-auto-complete
+                  v-model:value="releaseForm.modelVersion"
+                  :options="releaseVersionOptions"
+                  :filter-option="filterLabelOption"
+                  placeholder="选择已注册版本，或输入版本号（如 v2）"
+                  style="width: 100%"
+                  @change="onReleaseModelVersionChange"
+                />
+                <div class="field-hint">
+                  {{ releaseForm.modelVersionRef ? `已关联模型版本：${releaseForm.modelVersionRef}` : '未关联注册表版本时按版本号字符串发布' }}
+                </div>
+              </a-form-item>
+            </a-col>
             <a-col :span="12"><a-form-item label="副本数"><a-input-number v-model:value="releaseForm.replicas" :min="1" :max="64" class="full-width" /></a-form-item></a-col>
           </a-row>
-          <a-form-item label="镜像"><a-input v-model:value="releaseForm.image" placeholder="vllm/vllm-openai:latest" /></a-form-item>
+          <a-form-item label="推理镜像（可选择已有镜像或输入新镜像）">
+            <a-auto-complete
+              v-model:value="releaseForm.image"
+              :options="inferenceImageOptions"
+              :filter-option="filterLabelOption"
+              placeholder="选择已有推理镜像，或输入新镜像地址"
+              style="width: 100%"
+            />
+          </a-form-item>
           <a-form-item label="最大并发（0 表示不限）"><a-input-number v-model:value="releaseForm.maxConcurrency" :min="0" class="full-width" /></a-form-item>
         </a-form>
       </a-modal>

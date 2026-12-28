@@ -1,34 +1,68 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { apiGet, apiPost } from '@/shared/api/endpoints'
 import { useList, useConfirm, withSubmit } from '@/shared/composables/useCrud'
 import { useAutoRefresh } from '@/shared/composables/useAutoRefresh'
 import { useLogStream } from '@/shared/composables/useLogStream'
 import { useFormModal } from '@/shared/composables/useFormModal'
+import { useAuthStore } from '@/stores/auth'
+import { mergeOptions, stringOptions, useFormOptions, invalidateFormOptions } from '@/shared/options/formOptions'
 import { isTerminalPhase } from '@/shared/constants/status'
 import { genId } from '@/shared/utils/id'
 import type { Task } from '@/shared/types'
 import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
+import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
 const { loading, data, error, reload } = useList(apiGet.tasks)
 const confirm = useConfirm()
+const auth = useAuthStore()
+const { options: formOptions } = useFormOptions()
 const acting = ref(false)
 
+const currentUser = computed(() => auth.user?.username || '')
+const submitterOptions = computed(() => stringOptions([currentUser.value, ...formOptions.submitters]))
+// 镜像候选：后端配置默认镜像 + 历史训练/推理/任务镜像；仍保留输入框以支持拉取新镜像。
+const imageOptions = computed(() => mergeOptions(
+  [{ value: formOptions.defaultTrainingImage, label: `${formOptions.defaultTrainingImage}（默认训练镜像）` }],
+  stringOptions([...formOptions.taskImages, ...formOptions.trainingImages, ...formOptions.inferenceImages]),
+))
+const concurrencyOptions = computed(() => stringOptions([
+  'default',
+  ...formOptions.concurrencyGroups,
+  ...data.value.map((t: Task) => t.concurrencyGroup),
+]).map((o) => ({ value: o.value, label: o.value })))
+
 const { modalOpen, submitting, form, open, close, submit: submitForm } = useFormModal(
-  () => ({ id: '', image: 'mini-ml-trainer:latest', command: '', submitter: '', timeoutSeconds: 3600, concurrencyGroup: 'default' }),
+  () => ({
+    id: '',
+    image: '',
+    command: '',
+    submitter: '',
+    timeoutSeconds: 3600,
+    concurrencyGroup: 'default',
+  }),
   async (f) => {
     const created = await apiPost.createTask({
       ...f,
       id: f.id || genId('task'),
+      submitter: currentUser.value || f.submitter,
       command: f.command.split(/\s+/).filter(Boolean),
     })
+    invalidateFormOptions()
     await reload()
     close()
     if (created?.id) viewLogs(created.id)
   },
 )
+
+function openTask() {
+  open()
+  if (!form.image) form.image = formOptions.defaultTrainingImage
+  form.submitter = currentUser.value || form.submitter
+}
 
 const {
   logs,
@@ -70,15 +104,21 @@ function viewLogs(id: string) {
     :error="error"
     :pagination="{ pageSize: 20 }"
     row-key="id"
+    description="提交并跟踪通用计算任务的执行状态、优先级与实时日志。"
     empty-text="暂无任务"
     empty-hint="去提交第一个任务，体验通用计算任务调度"
     empty-action-text="提交任务"
     @retry="reload()"
-    @empty-action="open()"
+    @empty-action="openTask"
   >
     <template #toolbar>
-      <a-button type="primary" @click="open()">提交任务</a-button>
-      <a-button @click="reload()">刷新</a-button>
+      <span class="toolbar-spacer" />
+      <a-button :loading="loading" @click="reload()">
+        <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
+      </a-button>
+      <a-button type="primary" @click="openTask">
+        <PlusOutlined aria-hidden="true" /> 提交任务
+      </a-button>
     </template>
     <a-table-column key="id" title="ID" data-index="id" :width="220" ellipsis>
       <template #default="{ record }"><code class="mono">{{ record.id }}</code></template>
@@ -91,8 +131,10 @@ function viewLogs(id: string) {
     <a-table-column key="priority" title="优先级" data-index="priority" :width="80" />
     <a-table-column key="op" title="操作" :width="140" fixed="right">
       <template #default="{ record }">
-        <a-button size="small" @click="viewLogs(record.id)">日志</a-button>
-        <a-button v-if="['Pending','Queued','Running','Blocked'].includes(record.phase)" size="small" danger @click="cancel(record.id)">取消</a-button>
+        <a-space size="small">
+          <a-button size="small" @click="viewLogs(record.id)">日志</a-button>
+          <a-button v-if="['Pending','Queued','Running','Blocked'].includes(record.phase)" size="small" danger @click="cancel(record.id)">取消</a-button>
+        </a-space>
       </template>
     </a-table-column>
 
@@ -100,11 +142,40 @@ function viewLogs(id: string) {
       <FormModal v-model:open="modalOpen" title="提交任务" :confirm-loading="submitting" :width="560" @ok="submitForm">
         <a-form layout="vertical">
           <a-form-item label="任务 ID（可选，留空自动生成）"><a-input v-model:value="form.id" placeholder="auto" /></a-form-item>
-          <a-form-item label="镜像" required><a-input v-model:value="form.image" /></a-form-item>
-          <a-form-item label="启动命令" required><a-input v-model:value="form.command" placeholder="启动命令" /></a-form-item>
-          <a-form-item label="提交人"><a-input v-model:value="form.submitter" placeholder="提交人" /></a-form-item>
+          <a-form-item label="镜像（可搜索选择已有镜像或直接输入）" required>
+            <a-auto-complete
+              v-model:value="form.image"
+              :options="imageOptions"
+              placeholder="选择已有镜像，或输入新的镜像地址"
+              style="width: 100%"
+            />
+            <div class="muted" style="margin-top: 4px">候选来自平台默认镜像与此前训练/推理/任务使用的镜像。</div>
+          </a-form-item>
+          <a-form-item label="启动命令" required>
+            <a-auto-complete
+              v-model:value="form.command"
+              :options="stringOptions(data.map((t: Task) => (t.command || []).join(' '))).map((o) => ({ value: o.value }))"
+              placeholder="如：python train.py --epochs 3"
+              style="width: 100%"
+            />
+          </a-form-item>
+          <a-form-item label="提交人（自动取当前登录用户）">
+            <ResourceSelect
+              :value="currentUser || form.submitter"
+              :options="submitterOptions"
+              placeholder="当前登录用户"
+              disabled
+            />
+          </a-form-item>
           <a-form-item label="超时（秒）"><a-input-number v-model:value="form.timeoutSeconds" :min="1" style="width: 100%" /></a-form-item>
-          <a-form-item label="并发分组"><a-input v-model:value="form.concurrencyGroup" /></a-form-item>
+          <a-form-item label="并发分组（可选择已有分组或直接输入）">
+            <a-auto-complete
+              v-model:value="form.concurrencyGroup"
+              :options="concurrencyOptions"
+              placeholder="default"
+              style="width: 100%"
+            />
+          </a-form-item>
         </a-form>
       </FormModal>
 

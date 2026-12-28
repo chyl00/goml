@@ -61,7 +61,7 @@ export const MENU: MenuPerm[] = [
     key: 'governance', label: '访问治理', icon: 'SafetyOutlined', group: 'governance',
     groupLabel: '访问治理',
     children: [
-      { key: 'api-keys', label: 'API Key', icon: 'KeyOutlined', permission: 'apikeys:view', group: 'governance' },
+      { key: 'api-keys', label: 'API Key', icon: 'LockOutlined', permission: 'apikeys:view', group: 'governance' },
       { key: 'audit', label: '审计日志', icon: 'FileSearchOutlined', permission: 'audit:view', group: 'governance' },
     ],
   },

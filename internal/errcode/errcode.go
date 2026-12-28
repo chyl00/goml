@@ -15,6 +15,8 @@ import (
 type ErrCode int
 
 const (
+	// ErrValidation 用户字段/参数校验失败（请求参数、路径参数、查询参数不合法）
+	ErrValidation ErrCode = 400
 	// ErrInvalidRequest 参数错误（JSON 解析失败/路径参数缺失）
 	ErrInvalidRequest ErrCode = 422
 	// ErrUnauthorized 鉴权失败（token 无效/凭据错误）
@@ -36,6 +38,8 @@ const (
 // httpStatus 把业务 code 映射到 HTTP 状态码（标准映射）
 func (e ErrCode) httpStatus() int {
 	switch e {
+	case ErrValidation:
+		return http.StatusBadRequest
 	case ErrInvalidRequest:
 		return http.StatusUnprocessableEntity
 	case ErrUnauthorized:
@@ -58,6 +62,8 @@ func (e ErrCode) httpStatus() int {
 // defaultMsg 每个错误码的默认 message（handler 可覆盖）
 func (e ErrCode) defaultMsg() string {
 	switch e {
+	case ErrValidation:
+		return "参数校验失败"
 	case ErrInvalidRequest:
 		return "invalid request"
 	case ErrUnauthorized:
@@ -92,5 +98,5 @@ func WriteError(w http.ResponseWriter, code ErrCode, msg ...string) {
 	if len(msg) > 0 && msg[0] != "" {
 		message = msg[0]
 	}
-	httpx.WriteJson(w, code.httpStatus(), types.Envelope{Code: int(code), Message: message})
+	httpx.WriteJson(w, code.httpStatus(), types.Envelope{Code: int(code), Msg: message, Data: nil})
 }

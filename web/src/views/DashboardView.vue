@@ -150,6 +150,14 @@ function formatTime(value?: string): string {
   if (Number.isNaN(d.getTime())) return value
   return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
+
+const CAP_LABELS: Record<string, string> = {
+  chat: '对话', completion: '文本生成', reasoning: '深度推理', embedding: '向量',
+  vision: '视觉理解', code: '代码', tools: '工具调用',
+}
+function capLabel(cap: string): string {
+  return CAP_LABELS[cap] ?? cap
+}
 </script>
 
 <template>
@@ -240,7 +248,7 @@ function formatTime(value?: string): string {
                 <span class="model-mini-desc">{{ m.description || '暂无描述' }}</span>
                 <span class="model-mini-foot">
                   <span v-if="(m.capabilities ?? []).length" class="mini-tags">
-                    <span v-for="cap in (m.capabilities ?? []).slice(0, 2)" :key="cap" class="mini-tag">{{ cap }}</span>
+                    <span v-for="cap in (m.capabilities ?? []).slice(0, 2)" :key="cap" class="mini-tag">{{ capLabel(cap) }}</span>
                   </span>
                   <span class="model-mini-price">{{ pricingText(m) }}</span>
                 </span>

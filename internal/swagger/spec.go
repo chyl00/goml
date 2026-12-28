@@ -253,7 +253,7 @@ func Spec(routes []Route) []byte {
 		Info: map[string]any{
 			"title":       "Mini Compute Platform API",
 			"version":     "1.0.0",
-			"description": "训练任务 / MLflow / 推理网关 / IDE 工作台统一 API。响应统一外壳 {code,message,data}；code=0 成功。",
+			"description": "训练任务 / MLflow / 推理网关 / IDE 工作台统一 API。响应统一外壳 {code,msg,data}；code=0 成功；校验失败 code=400。",
 		},
 		Servers: []map[string]any{
 			{"url": "/", "description": "当前服务"},
@@ -278,11 +278,11 @@ func (d *builder) envelopeSchema(data *schema) schema {
 	return schema{
 		Type: "object",
 		Properties: map[string]*schema{
-			"code":    {Type: "integer"},
-			"message": {Type: "string"},
-			"data":    data,
+			"code": {Type: "integer"},
+			"msg":  {Type: "string"},
+			"data": data,
 		},
-		Required: []string{"code"},
+		Required: []string{"code", "data"},
 	}
 }
 

@@ -18,8 +18,10 @@ func TestWriteUserCreateError(t *testing.T) {
 		status int
 		want   string
 	}{
-		{"invalid", fmt.Errorf("%w: bad username", logic.ErrInvalidArgument), http.StatusUnprocessableEntity, "bad username"},
-		{"taken", logic.ErrUsernameTaken, http.StatusConflict, "username already registered"},
+		{"invalid", fmt.Errorf("%w: bad username", logic.ErrInvalidArgument), http.StatusBadRequest, "bad username"},
+		{"taken", logic.ErrUsernameTaken, http.StatusBadRequest, "用户名已被使用"},
+		{"email taken", logic.ErrEmailTaken, http.StatusBadRequest, "邮箱已被使用"},
+		{"phone taken", logic.ErrPhoneTaken, http.StatusBadRequest, "手机号已被使用"},
 		{"internal", errors.New("db down"), http.StatusInternalServerError, "create user failed"},
 	}
 	for _, tc := range cases {

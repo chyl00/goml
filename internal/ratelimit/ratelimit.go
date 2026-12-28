@@ -56,7 +56,7 @@ func (l *Limiter) Middleware(next http.Handler, rules string) http.Handler {
 		if !l.allow(r.Context(), rule.method+" "+rule.pattern, rule.limit) {
 			w.Header().Set("Retry-After", "1") // 建议 1 秒后重试
 			w.WriteHeader(http.StatusTooManyRequests)
-			w.Write([]byte(`{"code":429,"message":"rate limit exceeded"}`))
+			w.Write([]byte(`{"code":429,"msg":"rate limit exceeded","data":null}`))
 			return
 		}
 		next.ServeHTTP(w, r)

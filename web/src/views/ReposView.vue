@@ -12,6 +12,7 @@ import { useConfirm } from '@/shared/composables/useCrud'
 import { genId } from '@/shared/utils/id'
 import { getErrorMessage } from '@/shared/utils/error'
 import { languageLabel, type CodeLanguageId } from '@/shared/utils/codeFormat'
+import { mergeOptions, stringOptions, useFormOptions } from '@/shared/options/formOptions'
 
 const route = useRoute()
 const router = useRouter()
@@ -40,6 +41,27 @@ const repoLanguageOptions = [
   { value: 'shell', label: 'Shell' },
   { value: 'other', label: '其他' },
 ]
+
+const { options: formOptions } = useFormOptions()
+// GPU / 镜像候选：平台默认镜像 + 已有工作空间/仓库环境配置，同时保留输入能力支持新规格。
+const repoGpuOptions = computed(() => stringOptions([
+  '0',
+  '1x RTX 5090',
+  '1x A100 40G',
+  '1x H100',
+  ...workspaces.value.map((w) => String(parseObject(w.config).gpu || '')),
+  ...repos.value.map((r) => String(parseObject(r.config).gpu || '')),
+]).map((o) => ({ value: o.value })))
+const repoImageOptions = computed(() => mergeOptions(
+  stringOptions([formOptions.defaultTrainingImage, formOptions.defaultInferenceImage]),
+  stringOptions([...formOptions.trainingImages, ...formOptions.inferenceImages]),
+  stringOptions(repos.value.map((r) => String(parseObject(r.config).image || ''))),
+))
+function filterLabelOption(input: string, option: { label?: unknown; value?: unknown }): boolean {
+  const q = input.trim().toLowerCase()
+  if (!q) return true
+  return String(option.label ?? '').toLowerCase().includes(q) || String(option.value ?? '').toLowerCase().includes(q)
+}
 
 async function loadWorkspaces() {
   loading.value = true
@@ -571,7 +593,7 @@ async function submitWorkspace() {
   <section class="page repos-page" aria-labelledby="repos-page-title">
     <div class="page-header repo-top">
       <div class="page-heading">
-        <h2 id="repos-page-title" class="page-title"><CodeOutlined aria-hidden="true" /> 代码仓库</h2>
+        <h1 id="repos-page-title" class="page-title"><CodeOutlined aria-hidden="true" /> 代码仓库</h1>
         <p class="page-sub">每个仓库拥有独立的文件目录、依赖环境、提交历史与实验运行配置，互不影响。</p>
       </div>
       <div class="page-actions top-actions">
@@ -704,11 +726,23 @@ async function submitWorkspace() {
           <a-form-item label="Python 版本">
             <a-select v-model:value="repoModal.pythonVersion" allow-clear placeholder="默认" :options="wsLanguageOptions.map((v) => ({ value: v, label: `Python ${v}` }))" />
           </a-form-item>
-          <a-form-item label="GPU 需求">
-            <a-input v-model:value="repoModal.gpu" placeholder="如 1x RTX 5090 或 0" />
+          <a-form-item label="GPU 需求（可选择常用规格或输入）">
+            <a-auto-complete
+              v-model:value="repoModal.gpu"
+              :options="repoGpuOptions"
+              :filter-option="filterLabelOption"
+              placeholder="如 1x RTX 5090 或 0"
+              style="width: 100%"
+            />
           </a-form-item>
-          <a-form-item label="默认镜像（可选）">
-            <a-input v-model:value="repoModal.image" placeholder="mini-ml-trainer:latest" />
+          <a-form-item label="默认镜像（可选择已有镜像或输入）">
+            <a-auto-complete
+              v-model:value="repoModal.image"
+              :options="repoImageOptions"
+              :filter-option="filterLabelOption"
+              :placeholder="formOptions.defaultTrainingImage"
+              style="width: 100%"
+            />
           </a-form-item>
         </div>
         <a-form-item label="依赖包（每行一个，写入 requirements）">

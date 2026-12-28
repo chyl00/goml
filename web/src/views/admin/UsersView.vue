@@ -1,15 +1,30 @@
 <script setup lang="ts">
 // 用户管理（users:view）：分页用户列表 + 新建用户 + 角色分配（写操作需 users:write）
 import { computed, onMounted, reactive, ref } from 'vue'
+import { PlusOutlined } from '@ant-design/icons-vue'
 import { useRouter } from 'vue-router'
 import message from '@/shared/utils/message'
 import { getErrorMessage } from '@/shared/utils/error'
+import { formatDateTime } from '@/shared/utils/format'
 import PageContainer from '@/shared/components/PageContainer.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import { apiGet, apiPost, apiPut } from '@/shared/api/endpoints'
-import type { User } from '@/shared/types'
+import type { CreateUserReq, UpdateUserReq, User } from '@/shared/types'
 import type { FormInstance, Rule } from 'ant-design-vue/es/form'
 import { useAuthStore } from '@/stores/auth'
+import {
+  GENDER_OPTIONS,
+  USER_STATUS_OPTIONS,
+  ageRules,
+  emailRules,
+  genderLabel,
+  genderRules,
+  passwordRules,
+  phoneRules,
+  userStatusLabel,
+  userStatusRules,
+  usernameRules,
+} from '@/shared/validation/user'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -67,20 +82,25 @@ function onTableChange(p: { current?: number; pageSize?: number }) {
 const createVisible = ref(false)
 const createSubmitting = ref(false)
 const createFormRef = ref<FormInstance>()
-const createForm = reactive({ username: '', password: '', email: '', roles: ['viewer'] as string[] })
+const createForm = reactive({
+  username: '',
+  password: '',
+  email: '',
+  phone: '',
+  age: undefined as number | undefined,
+  gender: 'unknown',
+  status: 'active',
+  roles: ['viewer'] as string[],
+})
 
 const createRules: Record<string, Rule[]> = {
-  username: [
-    { required: true, message: '请输入用户名', trigger: 'blur' },
-    { pattern: /^[a-zA-Z0-9_]{3,32}$/, message: '用户名 3-32 位，仅字母、数字、下划线', trigger: 'blur' },
-  ],
-  password: [
-    { required: true, message: '请输入密码', trigger: 'blur' },
-    { min: 8, message: '密码至少 8 位', trigger: 'blur' },
-  ],
-  email: [
-    { type: 'email', message: '邮箱格式不正确', trigger: 'blur' },
-  ],
+  username: usernameRules(),
+  password: passwordRules(),
+  email: emailRules(),
+  phone: phoneRules(),
+  age: ageRules(),
+  gender: genderRules(),
+  status: userStatusRules(),
   roles: [
     { required: true, type: 'array', min: 1, message: '至少选择一个角色', trigger: 'change' },
   ],
@@ -90,6 +110,10 @@ function openCreate() {
   createForm.username = ''
   createForm.password = ''
   createForm.email = ''
+  createForm.phone = ''
+  createForm.age = undefined
+  createForm.gender = 'unknown'
+  createForm.status = 'active'
   createForm.roles = roles.value.includes('viewer') ? ['viewer'] : (roles.value[0] ? [roles.value[0]] : [])
   createVisible.value = true
   createFormRef.value?.clearValidate()
@@ -103,12 +127,17 @@ async function onCreate() {
   }
   createSubmitting.value = true
   try {
-    await apiPost.createUser({
-      username: createForm.username,
+    const payload: CreateUserReq = {
+      username: createForm.username.trim(),
       password: createForm.password,
-      email: createForm.email || undefined,
+      email: createForm.email.trim() || undefined,
+      phone: createForm.phone.trim() || undefined,
+      age: createForm.age ?? undefined,
+      gender: createForm.gender as CreateUserReq['gender'],
+      status: createForm.status as CreateUserReq['status'],
       roles: createForm.roles,
-    })
+    }
+    await apiPost.createUser(payload)
     message.success('用户已创建')
     createVisible.value = false
     await load()
@@ -116,6 +145,69 @@ async function onCreate() {
     message.error(getErrorMessage(e, '创建失败'))
   } finally {
     createSubmitting.value = false
+  }
+}
+
+// ---- 编辑资料 / 状态 ----
+const editVisible = ref(false)
+const editSubmitting = ref(false)
+const editTarget = ref<User | null>(null)
+const editFormRef = ref<FormInstance>()
+const editForm = reactive({
+  email: '',
+  phone: '',
+  age: undefined as number | undefined,
+  gender: 'unknown',
+  status: 'active',
+})
+const editRules: Record<string, Rule[]> = {
+  email: emailRules(),
+  phone: phoneRules(),
+  age: ageRules(),
+  gender: genderRules(),
+  status: userStatusRules(),
+}
+
+function openEdit(u: User) {
+  editTarget.value = u
+  editForm.email = u.email ?? ''
+  editForm.phone = u.phone ?? ''
+  editForm.age = u.age ?? undefined
+  editForm.gender = u.gender ?? 'unknown'
+  editForm.status = u.status ?? 'active'
+  editVisible.value = true
+  editFormRef.value?.clearValidate()
+}
+
+function onEditModalOpen(v: boolean) {
+  if (!v) editTarget.value = null
+}
+
+async function onSaveEdit() {
+  if (!editTarget.value) return
+  try {
+    await editFormRef.value?.validate()
+  } catch {
+    return
+  }
+  editSubmitting.value = true
+  try {
+    const payload: UpdateUserReq = {
+      email: editForm.email.trim(),
+      phone: editForm.phone.trim(),
+      age: editForm.age ?? undefined,
+      gender: editForm.gender as UpdateUserReq['gender'],
+      status: editForm.status as UpdateUserReq['status'],
+    }
+    await apiPut.updateUser(editTarget.value.id, payload)
+    message.success('用户资料已更新')
+    editVisible.value = false
+    editTarget.value = null
+    await load()
+  } catch (e) {
+    message.error(getErrorMessage(e, '更新失败'))
+  } finally {
+    editSubmitting.value = false
   }
 }
 
@@ -172,12 +264,16 @@ async function onSaveRoles() {
 
 <template>
   <PageContainer :loading="loading">
-    <div class="toolbar toolbar-spread">
-      <div>
-        <h2 class="page-title">用户管理</h2>
-        <p class="page-sub">平台账号与角色分配</p>
+    <div class="page-header">
+      <div class="page-heading">
+        <h1 class="page-title">用户管理</h1>
+        <p class="page-sub">平台账号、角色分配与访问权限管理</p>
       </div>
-      <a-button v-if="canWrite" type="primary" @click="openCreate">新建用户</a-button>
+      <div v-if="canWrite" class="page-actions">
+        <a-button type="primary" @click="openCreate">
+          <PlusOutlined aria-hidden="true" /> 新建用户
+        </a-button>
+      </div>
     </div>
 
     <a-alert v-if="loadError" type="error" show-icon :message="loadError" class="mb-4">
@@ -186,6 +282,7 @@ async function onSaveRoles() {
       </template>
     </a-alert>
 
+    <div class="table-card">
     <a-table
       :data-source="users"
       :pagination="pagination"
@@ -198,18 +295,42 @@ async function onSaveRoles() {
       <a-table-column key="email" title="邮箱" data-index="email">
         <template #default="{ record }">{{ record.email || '—' }}</template>
       </a-table-column>
-      <a-table-column key="roles" title="角色" :width="220">
+      <a-table-column key="phone" title="手机号" data-index="phone">
+        <template #default="{ record }">{{ record.phone || '—' }}</template>
+      </a-table-column>
+      <a-table-column key="age" title="年龄" data-index="age" :width="80">
+        <template #default="{ record }">{{ record.age ?? '—' }}</template>
+      </a-table-column>
+      <a-table-column key="gender" title="性别" data-index="gender" :width="80">
+        <template #default="{ record }">{{ genderLabel(record.gender) }}</template>
+      </a-table-column>
+      <a-table-column key="status" title="状态" data-index="status" :width="90">
         <template #default="{ record }">
-          <a-tag v-for="r in record.roles" :key="r" color="blue">{{ r }}</a-tag>
+          <a-tag :color="record.status === 'disabled' ? 'red' : 'green'">{{ userStatusLabel(record.status) }}</a-tag>
         </template>
       </a-table-column>
-      <a-table-column key="createdAt" title="注册时间" data-index="createdAt" :width="190" />
-      <a-table-column v-if="canWrite" key="action" title="操作" :width="120">
+      <a-table-column key="roles" title="角色" :width="220">
         <template #default="{ record }">
-          <a-button size="small" @click="openRoles(record)">分配角色</a-button>
+          <div class="role-tags">
+            <a-tag v-for="r in record.roles" :key="r" color="blue">{{ r }}</a-tag>
+          </div>
+        </template>
+      </a-table-column>
+      <a-table-column key="createdAt" title="注册时间" data-index="createdAt" :width="180">
+        <template #default="{ record }">
+          <span :title="record.createdAt">{{ formatDateTime(record.createdAt) }}</span>
+        </template>
+      </a-table-column>
+      <a-table-column v-if="canWrite" key="action" title="操作" :width="200">
+        <template #default="{ record }">
+          <a-space>
+            <a-button size="small" @click="openEdit(record)">编辑</a-button>
+            <a-button size="small" @click="openRoles(record)">分配角色</a-button>
+          </a-space>
         </template>
       </a-table-column>
     </a-table>
+    </div>
 
     <!-- 新建用户 -->
     <FormModal
@@ -221,19 +342,63 @@ async function onSaveRoles() {
     >
       <a-form ref="createFormRef" :model="createForm" :rules="createRules" layout="vertical">
         <a-form-item label="用户名" name="username">
-          <a-input v-model:value="createForm.username" placeholder="3-32 位，字母/数字/下划线" autocomplete="off" />
+          <a-input v-model:value="createForm.username" placeholder="4-20 位，字母/数字/下划线，不能纯数字" autocomplete="off" :maxlength="20" />
         </a-form-item>
         <a-form-item label="密码" name="password">
-          <a-input-password v-model:value="createForm.password" placeholder="至少 8 位" autocomplete="new-password" />
+          <a-input-password v-model:value="createForm.password" placeholder="6-30 位密码" autocomplete="new-password" :maxlength="30" />
         </a-form-item>
         <a-form-item label="邮箱（可选）" name="email">
           <a-input v-model:value="createForm.email" placeholder="用于找回密码" autocomplete="off" />
         </a-form-item>
+        <a-form-item label="手机号（可选）" name="phone">
+          <a-input v-model:value="createForm.phone" placeholder="11 位大陆手机号" autocomplete="off" :maxlength="11" />
+        </a-form-item>
+        <div class="user-form-grid">
+          <a-form-item label="年龄（可选）" name="age">
+            <a-input-number v-model:value="createForm.age" :min="0" :max="150" :precision="0" placeholder="0-150" style="width: 100%" />
+          </a-form-item>
+          <a-form-item label="性别" name="gender">
+            <a-select v-model:value="createForm.gender" :options="GENDER_OPTIONS" />
+          </a-form-item>
+          <a-form-item label="状态" name="status">
+            <a-select v-model:value="createForm.status" :options="USER_STATUS_OPTIONS" />
+          </a-form-item>
+        </div>
         <a-form-item label="角色" name="roles">
           <a-checkbox-group v-model:value="createForm.roles">
             <a-checkbox v-for="r in roles" :key="r" :value="r">{{ r }}</a-checkbox>
           </a-checkbox-group>
         </a-form-item>
+      </a-form>
+    </FormModal>
+
+    <!-- 编辑用户资料/状态 -->
+    <FormModal
+      v-model:open="editVisible"
+      :title="`编辑用户：${editTarget?.username ?? ''}`"
+      :confirm-loading="editSubmitting"
+      ok-text="保存"
+      @update:open="onEditModalOpen"
+      @ok="onSaveEdit"
+    >
+      <a-form ref="editFormRef" :model="editForm" :rules="editRules" layout="vertical">
+        <a-form-item label="邮箱（可选）" name="email">
+          <a-input v-model:value="editForm.email" placeholder="留空表示清空邮箱" autocomplete="off" />
+        </a-form-item>
+        <a-form-item label="手机号（可选）" name="phone">
+          <a-input v-model:value="editForm.phone" placeholder="留空表示清空手机号" autocomplete="off" :maxlength="11" />
+        </a-form-item>
+        <div class="user-form-grid">
+          <a-form-item label="年龄（可选）" name="age">
+            <a-input-number v-model:value="editForm.age" :min="0" :max="150" :precision="0" placeholder="0-150" style="width: 100%" />
+          </a-form-item>
+          <a-form-item label="性别" name="gender">
+            <a-select v-model:value="editForm.gender" :options="GENDER_OPTIONS" />
+          </a-form-item>
+          <a-form-item label="状态" name="status">
+            <a-select v-model:value="editForm.status" :options="USER_STATUS_OPTIONS" />
+          </a-form-item>
+        </div>
       </a-form>
     </FormModal>
 
@@ -263,3 +428,15 @@ async function onSaveRoles() {
     </FormModal>
   </PageContainer>
 </template>
+
+<style scoped>
+.role-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.user-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 560px) {
+  .user-form-grid { grid-template-columns: 1fr; gap: 0; }
+}
+</style>

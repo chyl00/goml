@@ -1,4 +1,4 @@
-// API 客户端：统一 envelope（{code,message,data}）解析、Bearer 认证、401 自动登出、请求超时保护。
+// API 客户端：统一 envelope（{code,msg,data}，兼容旧版 message 字段）解析、Bearer 认证、401 自动登出、请求超时保护。
 // 与后端契约严格一致：code=0 成功；非 0 抛出 ApiError（code + message）。
 export const TOKEN_KEY = 'mcp_token'
 export const REQUEST_TIMEOUT_MS = 20_000
@@ -93,9 +93,10 @@ export async function downloadFile(path: string, fallbackName = 'download'): Pro
     let code = res.status
     let msg = `下载失败（HTTP ${res.status}）`
     try {
-      const json = await res.json() as { code?: number; message?: string }
+      const json = await res.json() as { code?: number; msg?: string; message?: string }
       if (typeof json.code === 'number') code = json.code
-      if (json.message) msg = json.message
+      const message = json.msg ?? json.message
+      if (message) msg = message
     } catch {
       // 非 JSON 错误响应沿用 HTTP 状态描述
     }
@@ -133,7 +134,7 @@ export async function request<T = unknown>(method: string, path: string, body?: 
 
   if (res.status === 401) throwUnauthorized()
 
-  let json: { code: number; message?: string; data?: T }
+  let json: { code: number; msg?: string; message?: string; data?: T }
   try {
     json = await res.json()
   } catch {
@@ -141,9 +142,10 @@ export async function request<T = unknown>(method: string, path: string, body?: 
   }
 
   if (json.code !== 0) {
-    const msg = json.code === 403 && /insufficient|forbidden/i.test(json.message ?? '')
+    const rawMsg = json.msg ?? json.message ?? ''
+    const msg = json.code === 403 && /insufficient|forbidden/i.test(rawMsg)
       ? '无权限执行该操作'
-      : (json.message ?? '请求失败')
+      : (rawMsg || '请求失败')
     throw new ApiError(json.code, msg)
   }
   return json.data as T
@@ -177,11 +179,12 @@ export async function uploadFile<T = unknown>(
     throw new ApiError(-1, '网络异常，请检查服务是否可用')
   }
   if (res.status === 401) throwUnauthorized()
-  const json = (await res.json()) as { code: number; message?: string; data?: T }
+  const json = (await res.json()) as { code: number; msg?: string; message?: string; data?: T }
   if (json.code !== 0) {
-    const msg = json.code === 403 && /insufficient|forbidden/i.test(json.message ?? '')
+    const rawMsg = json.msg ?? json.message ?? ''
+    const msg = json.code === 403 && /insufficient|forbidden/i.test(rawMsg)
       ? '无权限执行该操作'
-      : (json.message ?? '上传失败')
+      : (rawMsg || '上传失败')
     throw new ApiError(json.code, msg)
   }
   return json.data as T

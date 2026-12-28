@@ -58,6 +58,12 @@ describe('api client', () => {
     await expect(api.get('/x')).rejects.toMatchObject({ code: 404, message: '任务不存在' })
   })
 
+  it('优先解析后端统一 msg 字段（data:null 错误响应）', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ code: 400, msg: '用户名已被使用', data: null }, 400)))
+    const { api } = await import('./client')
+    await expect(api.get('/x')).rejects.toMatchObject({ code: 400, message: '用户名已被使用' })
+  })
+
   it('401 清 token 并抛登录过期', async () => {
     store.set(TOKEN_KEY, 'old')
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ code: 401, message: 'expired' }, 401)))

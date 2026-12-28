@@ -16,6 +16,7 @@ var RoutePermissions = map[string][]string{
 	"POST /api/v1/tasks/:id/cancel": {"tasks:write"},
 	"GET /api/v1/tasks/:id/logs":    {"tasks:view"},
 	"GET /api/v1/stats":             {"dashboard:view"},
+	"GET /api/v1/form-options":      {"*"},
 	// ---- Cron 定时任务 ----
 	"POST /api/v1/cron":       {"tasks:write"},
 	"GET /api/v1/cron":        {"tasks:view"},
@@ -170,6 +171,7 @@ var RoutePermissions = map[string][]string{
 	"GET /api/v1/auth/me":         {"*"},
 	"GET /api/v1/users":           {"users:view"},
 	"POST /api/v1/users":          {"users:write"},
+	"PUT /api/v1/users/:id":       {"users:write"},
 	"PUT /api/v1/users/:id/roles": {"users:write"},
 	"GET /api/v1/roles":           {"roles:view", "users:view"},
 	"GET /api/v1/permissions":     {"roles:view", "roles:write"},

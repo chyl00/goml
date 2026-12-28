@@ -8,14 +8,13 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/zeromicro/go-zero/rest/httpx" // go-zero HTTP 工具
-
 	"base/internal/auth"      // JWT 签发/验签服务
 	"base/internal/constants" // DevToken 等集中常量
 	"base/internal/errcode"   // 统一错误码枚举与响应
 	"base/internal/logic"     // 用户业务逻辑
 	"base/internal/svc"       // 依赖容器
 	"base/internal/types"     // HTTP 契约
+	"base/internal/validation"
 )
 
 // LoginHandler POST /api/v1/auth/login —— 用户登录，签发 JWT
@@ -24,8 +23,8 @@ import (
 func LoginHandler(svcCtx *svc.ServiceContext, authSvc *auth.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.LoginReq
-		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+		if err := parseRequest(r, &req); err != nil {
+			writeRequestError(w, err)
 			return
 		}
 
@@ -47,6 +46,10 @@ func LoginHandler(svcCtx *svc.ServiceContext, authSvc *auth.Service) http.Handle
 		if err != nil {
 			if errors.Is(err, logic.ErrInvalidCredentials) {
 				errcode.WriteError(w, errcode.ErrUnauthorized, "invalid credentials")
+				return
+			}
+			if errors.Is(err, logic.ErrUserDisabled) {
+				errcode.WriteError(w, errcode.ErrForbidden, "账号已被禁用，请联系管理员")
 				return
 			}
 			errcode.WriteError(w, errcode.ErrInternal, "user lookup failed")
@@ -103,11 +106,14 @@ func RegisterHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			return
 		}
 		var req types.RegisterReq
-		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+		if err := parseRequest(r, &req); err != nil {
+			writeRequestError(w, err)
 			return
 		}
-		id, err := ul.Register(req.Username, req.Password, req.Email)
+		id, err := ul.RegisterWithProfile(logic.UserProfileParams{
+			Username: req.Username, Password: req.Password, Email: req.Email,
+			Phone: req.Phone, Age: req.Age, Gender: req.Gender,
+		})
 		if err != nil {
 			writeUserCreateError(w, err)
 			return
@@ -121,8 +127,8 @@ func RegisterHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 func ForgotHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.ForgotReq
-		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteOK(w, http.StatusOK, types.ForgotResp{})
+		if err := parseRequest(r, &req); err != nil {
+			writeRequestError(w, err)
 			return
 		}
 		token, err := logic.NewUserLogic(r.Context(), svcCtx).ForgotPassword(req.Username)
@@ -143,17 +149,20 @@ func ResetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			return
 		}
 		var req types.ResetReq
-		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+		if err := parseRequest(r, &req); err != nil {
+			writeRequestError(w, err)
 			return
 		}
 		err := ul.ResetPassword(req.Token, req.Password)
 		if err != nil {
+			var ve *validation.Error
 			switch {
+			case errors.As(err, &ve):
+				errcode.WriteError(w, errcode.ErrValidation, ve.Message)
 			case errors.Is(err, logic.ErrInvalidArgument):
-				errcode.WriteError(w, errcode.ErrInvalidRequest, logic.ErrInvalidPassword.Error())
+				errcode.WriteError(w, errcode.ErrValidation, "密码长度需为 6-30 位")
 			case errors.Is(err, logic.ErrInvalidResetToken):
-				errcode.WriteError(w, errcode.ErrInvalidRequest, "reset token invalid or expired")
+				errcode.WriteError(w, errcode.ErrValidation, "重置令牌无效或已过期")
 			case errors.Is(err, logic.ErrUserNotFound):
 				errcode.WriteError(w, errcode.ErrNotFound, "user not found")
 			default:

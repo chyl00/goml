@@ -1,17 +1,24 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { DownloadOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import message from '@/shared/utils/message'
 import { apiGet, apiPost } from '@/shared/api/endpoints'
 import { useList } from '@/shared/composables/useCrud'
 import { notifyOk, useFormModal } from '@/shared/composables/useFormModal'
-import { formatJsonCell } from '@/shared/utils/format'
+import { formatDateTime, formatJsonCell } from '@/shared/utils/format'
+import { archiveStatusLabel } from '@/shared/constants/status'
 import { parseJsonField } from '@/shared/utils/json'
 import { getErrorMessage } from '@/shared/utils/error'
+import { invalidateFormOptions, mergeOptions, stringOptions, useFormOptions } from '@/shared/options/formOptions'
 import type {
-  CreateExperimentDataReq, ExperimentData, ExperimentLineageEdge, ExperimentLineageResp,
+  CreateExperimentDataReq, Dataset, DatasetVersion, ExperimentData, ExperimentLineageEdge, ExperimentLineageResp,
+  ModelVersion, Project, TrainingJob,
 } from '@/shared/types'
 import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
+import ResourceSelect from '@/shared/components/ResourceSelect.vue'
+
+const { options: formOptions } = useFormOptions()
 
 const emptyFilters = () => ({
   keyword: '', dataVersion: '', sourceDataset: '', modelVersionId: '', modelName: '',
@@ -34,6 +41,143 @@ const rowSelection = computed(() => ({
   onChange: (keys: (string | number)[]) => { selectedRowKeys.value = keys.map(String) },
 }))
 
+function jsonKeys(value: unknown): string[] {
+  if (!value) return []
+  let obj: unknown = value
+  if (typeof value === 'string') {
+    try { obj = JSON.parse(value) } catch { return [] }
+  }
+  return obj && typeof obj === 'object' && !Array.isArray(obj) ? Object.keys(obj as Record<string, unknown>) : []
+}
+
+// 候选资源统一来自后端列表接口（按可见范围），供筛选与创建表单下拉/级联使用。
+const projects = ref<Project[]>([])
+const datasets = ref<Dataset[]>([])
+const modelVersions = ref<ModelVersion[]>([])
+const trainings = ref<TrainingJob[]>([])
+const datasetVersions = ref<DatasetVersion[]>([])
+const candidatesLoading = ref(false)
+const versionLoading = ref(false)
+
+async function loadCandidates() {
+  candidatesLoading.value = true
+  try {
+    const [pRes, dRes, mvRes, tRes] = await Promise.allSettled([
+      apiGet.projects(200),
+      apiGet.datasets(200),
+      apiGet.modelVersions(200),
+      apiGet.trainings(200),
+    ])
+    if (pRes.status === 'fulfilled') projects.value = pRes.value
+    if (dRes.status === 'fulfilled') datasets.value = dRes.value
+    if (mvRes.status === 'fulfilled') modelVersions.value = mvRes.value
+    if (tRes.status === 'fulfilled') trainings.value = tRes.value
+  } finally {
+    candidatesLoading.value = false
+  }
+}
+
+const filterDataVersionOptions = computed(() => stringOptions([...formOptions.dataVersions, ...data.value.map((x) => x.dataVersion)]))
+const filterSourceDatasetOptions = computed(() => stringOptions([
+  ...formOptions.sourceDatasets,
+  ...data.value.map((x) => x.sourceDataset),
+  ...datasets.value.flatMap((d) => [d.id, d.name]),
+]))
+const filterModelVersionOptions = computed(() => mergeOptions(
+  modelVersions.value.map((mv) => ({ value: mv.id, label: `${mv.modelName} ${mv.version}（${mv.id}）` })),
+  data.value.filter((x) => x.modelVersionId).map((x) => ({
+    value: x.modelVersionId || '',
+    label: x.modelVersion ? `${x.modelVersion.modelName} ${x.modelVersion.version}（${x.modelVersionId}）` : x.modelVersionId || '',
+  })),
+))
+const filterModelNameOptions = computed(() => stringOptions([
+  ...formOptions.modelNames,
+  ...data.value.map((x) => x.modelVersion?.modelName),
+  ...modelVersions.value.map((x) => x.modelName),
+]))
+const filterBatchOptions = computed(() => stringOptions([...formOptions.experimentBatches, ...data.value.map((x) => x.experimentBatch)]))
+const filterExperimenterOptions = computed(() => stringOptions([...formOptions.experimenters, ...data.value.map((x) => x.experimenter)]))
+const filterHyperparamOptions = computed(() => stringOptions([
+  ...formOptions.hyperparameterNames,
+  ...data.value.flatMap((x) => jsonKeys(x.hyperparams)),
+]))
+const filterMetricOptions = computed(() => stringOptions([
+  ...formOptions.metricNames,
+  ...data.value.flatMap((x) => jsonKeys(x.metrics)),
+]))
+
+const projectOptions = computed(() => projects.value.map((p) => ({
+  value: p.id,
+  label: p.name ? `${p.name}（${p.id}）` : p.id,
+})))
+const sourceDatasetOptions = computed(() => mergeOptions(
+  datasets.value.map((d) => ({ value: d.id, label: `${d.name}（${d.id} · 最新 ${d.latestVersion || '未上传'}）` })),
+  stringOptions([...formOptions.sourceDatasets, ...data.value.map((x) => x.sourceDataset)]),
+))
+const sourceDatasetVersionOptions = computed(() => {
+  const matched = datasets.value.find((d) => d.id === form.sourceDataset)
+  if (matched) return datasetVersions.value.map((v) => ({
+    value: v.version,
+    label: `${v.version}（${v.rowCount} 行 · ${v.status}）`,
+  }))
+  return stringOptions([...formOptions.sourceDatasetVersions, ...data.value.map((x) => x.sourceDatasetVersion), form.sourceDatasetVersion])
+})
+const formModelVersionOptions = computed(() => mergeOptions(
+  modelVersions.value.map((mv) => ({
+    value: mv.id,
+    label: `${mv.modelName} ${mv.version}（${mv.id}）`,
+  })),
+  stringOptions([form.modelVersionId]),
+))
+const formExperimenterOptions = computed(() => stringOptions([
+  ...formOptions.experimenters,
+  ...data.value.map((x) => x.experimenter),
+]))
+const formBatchOptions = computed(() => stringOptions([
+  ...formOptions.experimentBatches,
+  ...data.value.map((x) => x.experimentBatch),
+]))
+const trainingJobOptions = computed(() => mergeOptions(
+  trainings.value.map((t) => ({ value: t.id, label: `${t.id}${t.name ? ` · ${t.name}` : ''}${t.phase ? `（${t.phase}）` : ''}` })),
+  stringOptions(formOptions.trainingJobIds),
+))
+const codeVersionOptions = computed(() => stringOptions([
+  ...formOptions.codeVersions,
+  ...data.value.map((x) => x.codeVersion),
+]))
+const weightPathOptions = computed(() => stringOptions([
+  ...modelVersions.value.map((x) => x.weightPath),
+  ...data.value.map((x) => x.weightPath),
+  ...trainings.value.map((t) => t.checkpointS3Uri),
+]))
+
+function filterLabelOption(input: string, option: { label?: unknown; value?: unknown }): boolean {
+  const q = input.trim().toLowerCase()
+  if (!q) return true
+  return String(option.label ?? '').toLowerCase().includes(q) || String(option.value ?? '').toLowerCase().includes(q)
+}
+
+async function onSourceDatasetChange(value: unknown) {
+  form.sourceDataset = typeof value === 'string' ? value : ''
+  form.sourceDatasetVersion = ''
+  datasetVersions.value = []
+  const dataset = datasets.value.find((d) => d.id === form.sourceDataset)
+  if (!dataset) return
+  versionLoading.value = true
+  try {
+    datasetVersions.value = await apiGet.datasetVersions(dataset.id, 50)
+  } catch {
+    datasetVersions.value = []
+  } finally {
+    versionLoading.value = false
+  }
+}
+
+function openExperimentData() {
+  open()
+  loadCandidates()
+}
+
 function jsonOrUndefined(text: string): Record<string, unknown> | undefined {
   return text.trim() ? parseJsonField(text) as Record<string, unknown> : undefined
 }
@@ -44,7 +188,7 @@ const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
     id: '', dataVersion: '', sourceDataset: '', sourceDatasetVersion: '',
     modelVersionId: '', weightPath: '', hyperparams: '', trainingEnv: '',
     experimenter: '', metrics: '', experimentBatch: '', trainingJobId: '',
-    codeVersion: '', description: '',
+    codeVersion: '', description: '', projectId: '',
   }),
   async (f) => {
     const payload: CreateExperimentDataReq = {
@@ -52,19 +196,21 @@ const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
       dataVersion: f.dataVersion.trim() || undefined,
       sourceDataset: f.sourceDataset.trim() || undefined,
       sourceDatasetVersion: f.sourceDatasetVersion.trim() || undefined,
-      modelVersionId: f.modelVersionId.trim() || undefined,
+      modelVersionId: f.modelVersionId || undefined,
       weightPath: f.weightPath.trim() || undefined,
       hyperparams: jsonOrUndefined(f.hyperparams),
       trainingEnv: jsonOrUndefined(f.trainingEnv),
       experimenter: f.experimenter.trim() || undefined,
       metrics: jsonOrUndefined(f.metrics),
       experimentBatch: f.experimentBatch.trim() || undefined,
-      trainingJobId: f.trainingJobId.trim() || undefined,
+      trainingJobId: f.trainingJobId || undefined,
       codeVersion: f.codeVersion.trim() || undefined,
       description: f.description.trim() || undefined,
+      projectId: f.projectId || undefined,
     }
     const ed = await apiPost.createExperimentData(payload)
     notifyOk(`已创建实验数据版本 ${ed.dataVersion}`)
+    invalidateFormOptions()
     await reload({ limit: 200, silent: true })
   },
 )
@@ -119,7 +265,10 @@ async function exportData(ids: string[]) {
   }
 }
 
-onMounted(() => reload({ limit: 200 }))
+onMounted(() => {
+  reload({ limit: 200 })
+  loadCandidates()
+})
 </script>
 
 <template>
@@ -130,35 +279,55 @@ onMounted(() => reload({ limit: 200 }))
     :pagination="{ pageSize: 20, showSizeChanger: true }"
     row-key="id"
     :row-selection="rowSelection"
+    description="按数据集、模型版本与超参数检索实验记录，查看指标并追踪全链路数据血缘。"
     empty-text="暂无实验数据"
     empty-hint="登记第一条实验数据，建立可追溯的实验血缘"
     empty-action-text="创建实验数据"
     @retry="search"
-    @empty-action="open()"
+    @empty-action="openExperimentData"
   >
     <template #toolbar>
-      <a-button type="primary" @click="open()">创建实验数据</a-button>
-      <a-button :loading="exporting" :disabled="!selectedRowKeys.length" @click="exportData(selectedRowKeys)">批量导出</a-button>
-      <a-button @click="search">刷新</a-button>
+      <a-button :loading="exporting" :disabled="!selectedRowKeys.length" @click="exportData(selectedRowKeys)">
+        <DownloadOutlined v-if="!exporting" aria-hidden="true" /> 批量导出
+      </a-button>
+      <a-button :loading="loading" @click="search">
+        <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
+      </a-button>
+      <span class="toolbar-spacer" />
+      <a-button type="primary" @click="openExperimentData">
+        <PlusOutlined aria-hidden="true" /> 创建实验数据
+      </a-button>
     </template>
 
     <template #before-table>
       <a-form layout="inline" class="filter-bar">
         <a-form-item label="关键字"><a-input v-model:value="filters.keyword" allow-clear placeholder="版本/数据集/说明" style="width: 140px" @press-enter="search" /></a-form-item>
-        <a-form-item label="数据版本"><a-input v-model:value="filters.dataVersion" allow-clear style="width: 100px" @press-enter="search" /></a-form-item>
-        <a-form-item label="来源数据集"><a-input v-model:value="filters.sourceDataset" allow-clear style="width: 120px" @press-enter="search" /></a-form-item>
-        <a-form-item label="模型版本 ID"><a-input v-model:value="filters.modelVersionId" allow-clear style="width: 130px" @press-enter="search" /></a-form-item>
-        <a-form-item label="模型名"><a-input v-model:value="filters.modelName" allow-clear style="width: 110px" @press-enter="search" /></a-form-item>
-        <a-form-item label="批次"><a-input v-model:value="filters.experimentBatch" allow-clear style="width: 100px" @press-enter="search" /></a-form-item>
-        <a-form-item label="实验人"><a-input v-model:value="filters.experimenter" allow-clear style="width: 90px" @press-enter="search" /></a-form-item>
+        <a-form-item label="数据版本">
+          <ResourceSelect v-model:value="filters.dataVersion" :options="filterDataVersionOptions" placeholder="全部版本" style="width: 120px" />
+        </a-form-item>
+        <a-form-item label="来源数据集">
+          <ResourceSelect v-model:value="filters.sourceDataset" :options="filterSourceDatasetOptions" placeholder="全部数据集" style="width: 150px" />
+        </a-form-item>
+        <a-form-item label="模型版本">
+          <ResourceSelect v-model:value="filters.modelVersionId" :options="filterModelVersionOptions" :loading="candidatesLoading" placeholder="全部模型版本" style="width: 190px" />
+        </a-form-item>
+        <a-form-item label="模型名">
+          <ResourceSelect v-model:value="filters.modelName" :options="filterModelNameOptions" placeholder="全部模型" style="width: 130px" />
+        </a-form-item>
+        <a-form-item label="批次">
+          <ResourceSelect v-model:value="filters.experimentBatch" :options="filterBatchOptions" placeholder="全部批次" style="width: 130px" />
+        </a-form-item>
+        <a-form-item label="实验人">
+          <ResourceSelect v-model:value="filters.experimenter" :options="filterExperimenterOptions" placeholder="全部实验人" style="width: 120px" />
+        </a-form-item>
         <a-form-item label="超参数范围">
-          <a-input v-model:value="filters.hyperparamName" allow-clear placeholder="参数名" style="width: 100px" />
+          <ResourceSelect v-model:value="filters.hyperparamName" aria-label="超参数名" :options="filterHyperparamOptions" placeholder="参数名" style="width: 120px" />
           <a-input v-model:value="filters.hyperparamMin" allow-clear placeholder="最小" style="width: 68px" />
           <span style="margin: 0 var(--space-1)">~</span>
           <a-input v-model:value="filters.hyperparamMax" allow-clear placeholder="最大" style="width: 68px" />
         </a-form-item>
         <a-form-item label="指标范围">
-          <a-input v-model:value="filters.metricName" allow-clear placeholder="指标名" style="width: 100px" />
+          <ResourceSelect v-model:value="filters.metricName" aria-label="指标名" :options="filterMetricOptions" placeholder="指标名" style="width: 120px" />
           <a-input v-model:value="filters.metricMin" allow-clear placeholder="最小" style="width: 68px" />
           <span style="margin: 0 var(--space-1)">~</span>
           <a-input v-model:value="filters.metricMax" allow-clear placeholder="最大" style="width: 68px" />
@@ -203,7 +372,11 @@ onMounted(() => reload({ limit: 200 }))
     <a-table-column key="weightPath" title="权重路径" data-index="weightPath" ellipsis>
       <template #default="{ record }">{{ record.weightPath || '-' }}</template>
     </a-table-column>
-    <a-table-column key="createdAt" title="创建时间" data-index="createdAt" :width="170" />
+    <a-table-column key="createdAt" title="创建时间" data-index="createdAt" :width="170">
+      <template #default="{ record }">
+        <span :title="record.createdAt">{{ formatDateTime(record.createdAt) }}</span>
+      </template>
+    </a-table-column>
     <a-table-column key="actions" title="操作" :width="140" fixed="right">
       <template #default="{ record }">
         <a-space size="small">
@@ -214,32 +387,120 @@ onMounted(() => reload({ limit: 200 }))
     </a-table-column>
 
     <template #extra>
-      <FormModal v-model:open="modalOpen" title="创建实验数据" :confirm-loading="submitting" :width="680" @ok="submitForm">
+      <FormModal v-model:open="modalOpen" title="创建实验数据" :confirm-loading="submitting" :width="800" @ok="submitForm">
         <a-form layout="vertical">
           <a-alert
             type="info"
             show-icon
-            message="ID 与数据版本可留空自动生成；填写关联模型版本 ID 后，权重路径/超参数/批次等留空项会自动从模型版本补齐，并写入全链路关系映射。"
+            message="ID 与数据版本可留空自动生成；选择关联模型版本后，权重路径/超参数/批次等留空项会自动从模型版本补齐，并写入全链路关系映射。"
             style="margin-bottom: var(--space-3)"
           />
           <a-row :gutter="12">
             <a-col :span="8"><a-form-item label="数据 ID（可选）"><a-input v-model:value="form.id" placeholder="自动" /></a-form-item></a-col>
             <a-col :span="8"><a-form-item label="数据版本（可选）"><a-input v-model:value="form.dataVersion" placeholder="自动 dv-N" /></a-form-item></a-col>
-            <a-col :span="8"><a-form-item label="实验人"><a-input v-model:value="form.experimenter" /></a-form-item></a-col>
+            <a-col :span="8">
+              <a-form-item label="实验人">
+                <a-auto-complete
+                  v-model:value="form.experimenter"
+                  :options="formExperimenterOptions"
+                  :filter-option="filterLabelOption"
+                  placeholder="选择已有实验人，或输入新名称"
+                  style="width: 100%"
+                />
+              </a-form-item>
+            </a-col>
           </a-row>
           <a-row :gutter="12">
-            <a-col :span="12"><a-form-item label="来源数据集"><a-input v-model:value="form.sourceDataset" placeholder="如 gpr-degraded-v2" /></a-form-item></a-col>
-            <a-col :span="12"><a-form-item label="来源数据集版本"><a-input v-model:value="form.sourceDatasetVersion" placeholder="如 v2.1" /></a-form-item></a-col>
+            <a-col :span="12">
+              <a-form-item label="来源数据集（可搜索选择已注册数据集或输入）">
+                <a-auto-complete
+                  v-model:value="form.sourceDataset"
+                  :options="sourceDatasetOptions"
+                  :filter-option="filterLabelOption"
+                  :loading="candidatesLoading"
+                  placeholder="选择数据集，或输入外部数据集名称"
+                  style="width: 100%"
+                  @change="onSourceDatasetChange"
+                />
+              </a-form-item>
+            </a-col>
+            <a-col :span="12">
+              <a-form-item label="来源数据集版本">
+                <a-auto-complete
+                  v-model:value="form.sourceDatasetVersion"
+                  :options="sourceDatasetVersionOptions"
+                  :filter-option="filterLabelOption"
+                  :loading="versionLoading"
+                  :placeholder="datasets.some((d) => d.id === form.sourceDataset) ? '选择该数据集的上传版本' : '输入或选择版本（如 v2.1）'"
+                  style="width: 100%"
+                />
+              </a-form-item>
+            </a-col>
           </a-row>
           <a-row :gutter="12">
-            <a-col :span="12"><a-form-item label="关联模型版本 ID"><a-input v-model:value="form.modelVersionId" placeholder="如 mv-..." /></a-form-item></a-col>
-            <a-col :span="12"><a-form-item label="实验批次"><a-input v-model:value="form.experimentBatch" /></a-form-item></a-col>
+            <a-col :span="12">
+              <a-form-item label="关联模型版本">
+                <ResourceSelect
+                  v-model:value="form.modelVersionId"
+                  :options="formModelVersionOptions"
+                  :loading="candidatesLoading"
+                  placeholder="选择已注册模型版本（可选，自动继承元数据）"
+                />
+              </a-form-item>
+            </a-col>
+            <a-col :span="12">
+              <a-form-item label="实验批次">
+                <a-auto-complete
+                  v-model:value="form.experimentBatch"
+                  :options="formBatchOptions"
+                  :filter-option="filterLabelOption"
+                  placeholder="选择已有批次，或输入新批次"
+                  style="width: 100%"
+                />
+              </a-form-item>
+            </a-col>
           </a-row>
           <a-row :gutter="12">
-            <a-col :span="12"><a-form-item label="训练任务 ID"><a-input v-model:value="form.trainingJobId" /></a-form-item></a-col>
-            <a-col :span="12"><a-form-item label="代码版本（commit/tag）"><a-input v-model:value="form.codeVersion" /></a-form-item></a-col>
+            <a-col :span="12">
+              <a-form-item label="训练任务">
+                <ResourceSelect
+                  v-model:value="form.trainingJobId"
+                  :options="trainingJobOptions"
+                  :loading="candidatesLoading"
+                  placeholder="选择训练任务（可选）"
+                />
+              </a-form-item>
+            </a-col>
+            <a-col :span="12">
+              <a-form-item label="代码版本（commit / tag）">
+                <a-auto-complete
+                  v-model:value="form.codeVersion"
+                  :options="codeVersionOptions"
+                  :filter-option="filterLabelOption"
+                  placeholder="选择历史代码版本，或输入 commit/tag"
+                  style="width: 100%"
+                />
+              </a-form-item>
+            </a-col>
           </a-row>
-          <a-form-item label="权重路径（留空继承关联模型版本权重）"><a-input v-model:value="form.weightPath" /></a-form-item>
+          <a-row :gutter="12">
+            <a-col :span="12">
+              <a-form-item label="所属项目（可选）">
+                <ResourceSelect v-model:value="form.projectId" :options="projectOptions" placeholder="留空 = 未绑定项目" />
+              </a-form-item>
+            </a-col>
+            <a-col :span="12">
+              <a-form-item label="权重路径（留空继承关联模型版本权重）">
+                <a-auto-complete
+                  v-model:value="form.weightPath"
+                  :options="weightPathOptions"
+                  :filter-option="filterLabelOption"
+                  placeholder="选择历史权重路径，或输入新路径"
+                  style="width: 100%"
+                />
+              </a-form-item>
+            </a-col>
+          </a-row>
           <a-row :gutter="12">
             <a-col :span="12"><a-form-item label="超参数（JSON，留空继承模型版本）"><a-textarea v-model:value="form.hyperparams" :rows="2" /></a-form-item></a-col>
             <a-col :span="12"><a-form-item label="实验指标（JSON）"><a-textarea v-model:value="form.metrics" :rows="2" placeholder='{"psnr":31.2}' /></a-form-item></a-col>
@@ -281,7 +542,7 @@ onMounted(() => reload({ limit: 200 }))
                   {{ lineage.modelVersion.ablationGroup || '-' }} / {{ lineage.modelVersion.experimentBatch || '-' }}
                 </a-descriptions-item>
                 <a-descriptions-item label="权重归档">
-                  <a-tag>{{ lineage.modelVersion.archiveStatus || '-' }}</a-tag>
+                  <a-tag>{{ archiveStatusLabel(lineage.modelVersion.archiveStatus) }}</a-tag>
                   {{ lineage.modelVersion.weightArchivePath || lineage.modelVersion.weightPath || '-' }}
                 </a-descriptions-item>
                 <a-descriptions-item label="超参数" :span="2">{{ formatJsonCell(lineage.modelVersion.hyperparams, '-') }}</a-descriptions-item>

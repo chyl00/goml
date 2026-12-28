@@ -93,7 +93,7 @@ export const router = createRouter({
 // 导航完成：同步浏览器标题（SEO / 屏幕阅读器页面识别）
 router.afterEach((to) => {
   const title = to.meta.title ? `${to.meta.title} · ` : ''
-  document.title = `${title} Mini Compute Platform`
+  document.title = `${title}Mini ML Platform`
 })
 
 // 全局前置守卫：认证 + 动态 RBAC 权限拦截

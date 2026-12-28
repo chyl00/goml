@@ -34,6 +34,7 @@ var Catalog = []Route{
 
 	// ---- 统计 ----
 	{Method: "GET", Path: "/api/v1/stats", Summary: "平台统计（各 phase 计数 + 并发分组）", Resp: tp((*types.StatsResp)(nil)), Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/form-options", Summary: "表单全局选项目录（枚举/默认镜像/可见资源候选维度）", Resp: tp((*types.FormOptionsResp)(nil)), Role: "viewer"},
 
 	// ---- Cron 定时任务 ----
 	{Method: "POST", Path: "/api/v1/cron", Summary: "创建定时任务", Req: tp((*types.CronJobReq)(nil)), Resp: tp((*types.CronJobResp)(nil)), Role: "submit"},
@@ -195,8 +196,9 @@ var Catalog = []Route{
 
 	// ---- 鉴权扩展 ----
 	{Method: "GET", Path: "/api/v1/auth/me", Summary: "当前用户信息", Resp: tp((*types.MeResp)(nil)), Role: "viewer"},
-	{Method: "GET", Path: "/api/v1/users", Summary: "列出用户", Resp: tp((*types.UserListResp)(nil)), Role: "admin"},
+	{Method: "GET", Path: "/api/v1/users", Summary: "列出用户", Req: tp((*types.UserListReq)(nil)), Resp: tp((*types.UserListResp)(nil)), Role: "admin"},
 	{Method: "POST", Path: "/api/v1/users", Summary: "创建用户", Req: tp((*types.CreateUserReq)(nil)), Resp: tp((*types.RegisterResp)(nil)), Role: "admin"},
+	{Method: "PUT", Path: "/api/v1/users/:id", Summary: "更新用户资料与状态", Req: tp((*types.UpdateUserReq)(nil)), Role: "admin"},
 	{Method: "PUT", Path: "/api/v1/users/:id/roles", Summary: "更新用户角色", Req: tp((*types.UpdateRolesReq)(nil)), Role: "admin"},
 	{Method: "GET", Path: "/api/v1/roles", Summary: "列出角色（含权限码）", Resp: tp((*types.RoleRowResp)(nil)), Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/permissions", Summary: "列出权限目录", Resp: tp((*types.PermissionDef)(nil)), Role: "admin"},

@@ -73,15 +73,85 @@ func (f *p0RBACStore) GetRolePermissions(_ context.Context, roles []string) ([]s
 }
 
 func (f *p0RBACStore) CreateUser(_ context.Context, username, _ string, roles []string, email string) (int64, error) {
+	return f.CreateUserWithProfile(context.Background(), store.CreateUserInput{
+		Username: username, Roles: roles, Email: email, Gender: "unknown", Status: "active",
+	})
+}
+
+func (f *p0RBACStore) CreateUserWithProfile(_ context.Context, in store.CreateUserInput) (int64, error) {
 	for _, u := range f.users {
-		if u.Username == username {
+		if u.Username == in.Username {
 			return 0, store.ErrUserExists
+		}
+		if in.Email != "" && u.Email == in.Email {
+			return 0, store.ErrEmailExists
+		}
+		if in.Phone != "" && u.Phone == in.Phone {
+			return 0, store.ErrPhoneExists
 		}
 	}
 	f.nextID++
 	id := f.nextID
-	f.users[id] = &store.UserRow{ID: id, Username: username, Roles: append([]string(nil), roles...), Email: email}
+	f.users[id] = &store.UserRow{
+		ID: id, Username: in.Username, Roles: append([]string(nil), in.Roles...), Email: in.Email,
+		Phone: in.Phone, Age: in.Age, Gender: in.Gender, Status: in.Status,
+	}
 	return id, nil
+}
+
+func (f *p0RBACStore) GetUserByEmail(_ context.Context, email string) (*store.UserRow, error) {
+	for _, u := range f.users {
+		if u.Email != "" && u.Email == email {
+			cp := *u
+			return &cp, nil
+		}
+	}
+	return nil, store.ErrUserNotFound
+}
+
+func (f *p0RBACStore) GetUserByPhone(_ context.Context, phone string) (*store.UserRow, error) {
+	for _, u := range f.users {
+		if u.Phone != "" && u.Phone == phone {
+			cp := *u
+			return &cp, nil
+		}
+	}
+	return nil, store.ErrUserNotFound
+}
+
+func (f *p0RBACStore) UpdateUserProfile(_ context.Context, id int64, in store.UpdateUserProfileInput) error {
+	u, ok := f.users[id]
+	if !ok {
+		return store.ErrUserNotFound
+	}
+	for _, other := range f.users {
+		if other.ID == id {
+			continue
+		}
+		if in.Email != nil && *in.Email != "" && other.Email == *in.Email {
+			return store.ErrEmailExists
+		}
+		if in.Phone != nil && *in.Phone != "" && other.Phone == *in.Phone {
+			return store.ErrPhoneExists
+		}
+	}
+	if in.Email != nil {
+		u.Email = *in.Email
+	}
+	if in.Phone != nil {
+		u.Phone = *in.Phone
+	}
+	if in.Age != nil {
+		v := *in.Age
+		u.Age = &v
+	}
+	if in.Gender != nil {
+		u.Gender = *in.Gender
+	}
+	if in.Status != nil {
+		u.Status = *in.Status
+	}
+	return nil
 }
 
 func (f *p0RBACStore) GetUserByID(_ context.Context, id int64) (*store.UserRow, error) {
@@ -92,6 +162,17 @@ func (f *p0RBACStore) GetUserByID(_ context.Context, id int64) (*store.UserRow, 
 	cp := *u
 	cp.Roles = append([]string(nil), u.Roles...)
 	return &cp, nil
+}
+
+func (f *p0RBACStore) GetUserByUsername(_ context.Context, username string) (*store.UserRow, error) {
+	for _, u := range f.users {
+		if u.Username == username {
+			cp := *u
+			cp.Roles = append([]string(nil), u.Roles...)
+			return &cp, nil
+		}
+	}
+	return nil, store.ErrUserNotFound
 }
 
 func (f *p0RBACStore) UpdateUserRoles(_ context.Context, id int64, roles []string) error {

@@ -6,6 +6,7 @@ import message from '@/shared/utils/message'
 import type { FormInstance, Rule } from 'ant-design-vue/es/form'
 import { useAuthStore } from '@/stores/auth'
 import { MENU, firstAccessiblePath } from '@/shared/auth/permission'
+import { passwordRules, usernameRules } from '@/shared/validation/user'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -15,16 +16,10 @@ const formRef = ref<FormInstance>()
 const submitting = ref(false)
 const form = reactive({ username: '', password: '' })
 
-// 表单校验规则
+// 表单校验规则（与后端 internal/validation/user.go 同口径；后端仍为最终边界）
 const rules: Record<string, Rule[]> = {
-  username: [
-    { required: true, message: '请输入用户名', trigger: 'blur' },
-    { min: 3, max: 32, message: '用户名 3-32 位', trigger: 'blur' },
-  ],
-  password: [
-    { required: true, message: '请输入密码', trigger: 'blur' },
-    { min: 8, message: '密码至少 8 位', trigger: 'blur' },
-  ],
+  username: usernameRules(),
+  password: passwordRules(),
 }
 
 onMounted(() => {
@@ -65,14 +60,14 @@ async function onSubmit() {
 <template>
   <div class="auth-heading">
     <h2>欢迎回来</h2>
-    <p>登录后继续管理算力任务、推理服务与模型版本</p>
+    <p>登录后继续管理模型、训练任务、在线推理与平台治理</p>
   </div>
   <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" @finish="onSubmit">
     <a-form-item label="用户名" name="username">
-      <a-input v-model:value="form.username" size="large" placeholder="请输入用户名" autocomplete="username" />
+      <a-input v-model:value="form.username" size="large" placeholder="4-20 位字母/数字/下划线，非纯数字" autocomplete="username" />
     </a-form-item>
     <a-form-item label="密码" name="password">
-      <a-input-password v-model:value="form.password" size="large" placeholder="请输入密码" autocomplete="current-password" />
+      <a-input-password v-model:value="form.password" size="large" placeholder="6-30 位密码" autocomplete="current-password" />
     </a-form-item>
     <a-form-item>
       <a-button type="primary" size="large" block html-type="submit" :loading="submitting">登 录</a-button>

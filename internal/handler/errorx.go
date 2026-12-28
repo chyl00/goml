@@ -4,11 +4,13 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 
 	"base/internal/errcode"
 	"base/internal/logic"
 	"base/internal/mlflow"
 	"base/internal/store"
+	"base/internal/validation"
 )
 
 // WriteLogicError 统一映射 logic 层哨兵错误到 HTTP 错误码（handler 层唯一入口）：
@@ -50,15 +52,28 @@ func WriteLogicError(w http.ResponseWriter, err error, defaultMsg, source string
 	}
 }
 
+func cleanLogicErrorMessage(err, sentinel error) string {
+	return strings.TrimPrefix(err.Error(), sentinel.Error()+": ")
+}
+
 // writeUserCreateError 统一注册/管理员创建用户接口的错误码映射，避免 auth/user 两处漂移。
+// 用户字段校验与唯一性冲突统一返回 code=400 + msg + data=null。
 func writeUserCreateError(w http.ResponseWriter, err error) {
+	var ve *validation.Error
 	switch {
+	case errors.As(err, &ve):
+		errcode.WriteError(w, errcode.ErrValidation, ve.Message)
 	case errors.Is(err, logic.ErrForbidden):
 		errcode.WriteError(w, errcode.ErrForbidden, err.Error())
 	case errors.Is(err, logic.ErrInvalidArgument):
-		errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+		msg := strings.TrimPrefix(err.Error(), logic.ErrInvalidArgument.Error()+": ")
+		errcode.WriteError(w, errcode.ErrValidation, msg)
 	case errors.Is(err, logic.ErrUsernameTaken):
-		errcode.WriteError(w, errcode.ErrConflict, "username already registered")
+		errcode.WriteError(w, errcode.ErrValidation, "用户名已被使用")
+	case errors.Is(err, logic.ErrEmailTaken):
+		errcode.WriteError(w, errcode.ErrValidation, "邮箱已被使用")
+	case errors.Is(err, logic.ErrPhoneTaken):
+		errcode.WriteError(w, errcode.ErrValidation, "手机号已被使用")
 	default:
 		errcode.WriteError(w, errcode.ErrInternal, "create user failed")
 	}

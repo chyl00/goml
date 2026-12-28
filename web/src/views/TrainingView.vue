@@ -1,33 +1,92 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { apiGet, apiPost } from '@/shared/api/endpoints'
 import { useList, useConfirm, withSubmit } from '@/shared/composables/useCrud'
 import { useAutoRefresh } from '@/shared/composables/useAutoRefresh'
 import { useLogStream } from '@/shared/composables/useLogStream'
 import { useFormModal } from '@/shared/composables/useFormModal'
 import { isTerminalPhase } from '@/shared/constants/status'
+import { invalidateFormOptions, mergeOptions, stringOptions, useFormOptions } from '@/shared/options/formOptions'
 import { genId } from '@/shared/utils/id'
-import type { RunMetricPoint, TrainingJob } from '@/shared/types'
+import type { Dataset, LLMModel, RunMetricPoint, TrainingJob } from '@/shared/types'
 import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
+import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
 const { loading, data, error, reload } = useList(apiGet.trainings)
 const confirm = useConfirm()
 const acting = ref(false)
 const cloningFrom = ref<string | null>(null)
+const { options: formOptions } = useFormOptions()
 
-const finetuneOptions = [
-  { label: 'LoRA（参数高效微调）', value: 'lora' },
-  { label: 'QLoRA（4bit 量化 LoRA）', value: 'qlora' },
-  { label: 'SFT（全参数监督微调）', value: 'sft' },
-  { label: 'Full（全量继续预训练）', value: 'full' },
-  { label: 'RLHF（人类反馈强化学习）', value: 'rlhf' },
-]
+const finetuneLabels: Record<string, string> = {
+  lora: 'LoRA（参数高效微调）',
+  qlora: 'QLoRA（4bit 量化 LoRA）',
+  sft: 'SFT（全参数监督微调）',
+  full: 'Full（全量继续预训练）',
+  rlhf: 'RLHF（人类反馈强化学习）',
+}
+const finetuneOptions = computed(() => formOptions.finetuneTypes.map((value) => ({
+  value,
+  label: finetuneLabels[value] || value,
+})))
+
+// 下拉候选全部来自后端已有资源：LLM 模型目录、模型版本/训练/实验聚合选项与数据集列表。
+const llmModels = ref<LLMModel[]>([])
+const datasets = ref<Dataset[]>([])
+const candidatesLoading = ref(false)
+async function loadCandidates() {
+  candidatesLoading.value = true
+  try {
+    const [mRes, dRes] = await Promise.allSettled([apiGet.llmModels(), apiGet.datasets(200)])
+    if (mRes.status === 'fulfilled') llmModels.value = mRes.value
+    if (dRes.status === 'fulfilled') datasets.value = dRes.value
+  } finally {
+    candidatesLoading.value = false
+  }
+}
+
+function configValue(config: string | undefined, key: string): string {
+  const m = new RegExp(`^\\s*${key}:\\s*(.+?)\\s*$`, 'm').exec(config || '')
+  return m ? m[1].replace(/^["']|["']$/g, '') : ''
+}
+const modelNameOptions = computed(() => stringOptions([
+  ...llmModels.value.map((m) => m.id),
+  ...formOptions.modelNames,
+  ...data.value.map((t: TrainingJob) => t.modelName),
+]))
+const experimentOptions = computed(() => stringOptions([
+  ...formOptions.experimentNames,
+  ...data.value.map((t: TrainingJob) => t.experimentName),
+]))
+const imageOptions = computed(() => mergeOptions(
+  [{ value: formOptions.defaultTrainingImage, label: `${formOptions.defaultTrainingImage}（默认训练镜像）` }],
+  stringOptions([...formOptions.trainingImages, ...data.value.map((t: TrainingJob) => t.image)]),
+))
+const baseModelOptions = computed(() => stringOptions([
+  ...llmModels.value.map((m) => m.id),
+  ...formOptions.modelNames,
+  ...data.value.map((t: TrainingJob) => configValue(t.config, 'base_model')),
+]))
+const datasetOptions = computed(() => datasets.value.map((ds) => ({
+  value: ds.id,
+  label: `${ds.name}（${ds.id} · 最新 ${ds.latestVersion || '未上传'}）`,
+})))
+const checkpointOptions = computed(() => stringOptions([
+  ...data.value.map((t: TrainingJob) => t.checkpointS3Uri),
+]))
+
+function filterLabelOption(input: string, option: { label?: unknown; value?: unknown }): boolean {
+  const q = input.trim().toLowerCase()
+  if (!q) return true
+  return String(option.label ?? '').toLowerCase().includes(q) || String(option.value ?? '').toLowerCase().includes(q)
+}
 
 // 对齐后端 types.SubmitTrainingReq：id(必填幂等键) / name / modelName / image / workers / gpuPerWorker / config / resume / spot / checkpointS3Uri
 const defaultTrainingForm = () => ({
-  id: '', name: '', modelName: '', experimentName: '', image: 'mini-ml-trainer:latest',
+  id: '', name: '', modelName: '', experimentName: '', image: '',
   workers: 1, gpuPerWorker: 0, config: '', timeoutSeconds: 3600,
   finetuneType: 'lora', baseModel: '', datasetId: '', lr: 0.0002, epochs: 3, batchSize: 8,
   loraRank: 16, loraAlpha: 32, resume: false, spot: false, checkpointS3Uri: '',
@@ -87,6 +146,7 @@ const { modalOpen, submitting, form, open, close, submit: submitForm } = useForm
         resume: f.resume, spot: f.spot, checkpointS3Uri: f.checkpointS3Uri,
       })
     await reload()
+    invalidateFormOptions()
     close()
     if (created?.id) viewLogs(created.id, 0, created.workers || f.workers)
   },
@@ -106,7 +166,10 @@ const currentLogId = ref('')
 const logRank = ref(0)
 const logWorkerCount = ref(1)
 
-onMounted(reload)
+onMounted(() => {
+  reload()
+  loadCandidates()
+})
 // 有非终态训练作业时每 4s 静默刷新状态（Pending→Running→Succeeded/Failed），全部终态自动停
 useAutoRefresh(
   data,
@@ -118,6 +181,8 @@ useAutoRefresh(
 function openModal() {
   cloningFrom.value = null
   open()
+  if (!form.image) form.image = formOptions.defaultTrainingImage
+  loadCandidates()
 }
 
 function openCloneModal(record: TrainingJob) {
@@ -127,7 +192,7 @@ function openCloneModal(record: TrainingJob) {
     name: record.name ? `${record.name}-clone` : `${record.id}-clone`,
     modelName: record.modelName || '',
     experimentName: record.experimentName || '',
-    image: record.image || 'mini-ml-trainer:latest',
+    image: record.image || formOptions.defaultTrainingImage,
     workers: record.workers || 1,
     gpuPerWorker: record.gpuPerWorker || 0,
     config: record.config || '',
@@ -250,6 +315,7 @@ async function openMonitor(record: TrainingJob) {
     :error="error"
     :pagination="{ pageSize: 20 }"
     row-key="id"
+    description="托管训练作业，支持 LoRA / QLoRA / SFT 微调、实时日志、MLflow 指标监控与断点续训。"
     empty-text="暂无训练作业"
     empty-hint="去创建第一个训练作业，支持 DDP Gang 与断点续训"
     empty-action-text="创建训练作业"
@@ -257,8 +323,13 @@ async function openMonitor(record: TrainingJob) {
     @empty-action="openModal"
   >
     <template #toolbar>
-      <a-button type="primary" @click="openModal">创建训练作业</a-button>
-      <a-button @click="reload()">刷新</a-button>
+      <span class="toolbar-spacer" />
+      <a-button :loading="loading" @click="reload()">
+        <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
+      </a-button>
+      <a-button type="primary" @click="openModal">
+        <PlusOutlined aria-hidden="true" /> 创建训练作业
+      </a-button>
     </template>
     <a-table-column key="id" title="作业 ID" data-index="id" :width="220" ellipsis>
       <template #default="{ record }"><code class="mono">{{ record.id }}</code></template>
@@ -303,10 +374,38 @@ async function openMonitor(record: TrainingJob) {
             <a-col :span="12"><a-form-item label="作业名称" required><a-input v-model:value="form.name" /></a-form-item></a-col>
           </a-row>
           <a-row :gutter="12">
-            <a-col :span="12"><a-form-item label="模型名"><a-input v-model:value="form.modelName" placeholder="模型名" /></a-form-item></a-col>
-            <a-col :span="12"><a-form-item label="MLflow 实验名"><a-input v-model:value="form.experimentName" placeholder="默认 default" /></a-form-item></a-col>
+            <a-col :span="12">
+              <a-form-item label="模型名（可搜索选择已有模型或输入新名称）">
+                <a-auto-complete
+                  v-model:value="form.modelName"
+                  :options="modelNameOptions"
+                  :filter-option="filterLabelOption"
+                  placeholder="选择已有模型，或输入新的模型名"
+                  style="width: 100%"
+                />
+              </a-form-item>
+            </a-col>
+            <a-col :span="12">
+              <a-form-item label="MLflow 实验名（可搜索选择或输入新名称）">
+                <a-auto-complete
+                  v-model:value="form.experimentName"
+                  :options="experimentOptions"
+                  :filter-option="filterLabelOption"
+                  placeholder="选择已有实验，或输入新实验名"
+                  style="width: 100%"
+                />
+              </a-form-item>
+            </a-col>
           </a-row>
-          <a-form-item label="镜像"><a-input v-model:value="form.image" /></a-form-item>
+          <a-form-item label="训练镜像（可选择已有镜像或输入新镜像）">
+            <a-auto-complete
+              v-model:value="form.image"
+              :options="imageOptions"
+              :filter-option="filterLabelOption"
+              placeholder="选择已有训练镜像，或输入新镜像地址"
+              style="width: 100%"
+            />
+          </a-form-item>
           <a-row :gutter="12">
             <a-col :span="8"><a-form-item label="Worker 数"><a-input-number v-model:value="form.workers" :min="1" style="width: 100%" /></a-form-item></a-col>
             <a-col :span="8"><a-form-item label="每 Worker GPU"><a-input-number v-model:value="form.gpuPerWorker" :min="0" style="width: 100%" /></a-form-item></a-col>
@@ -316,13 +415,35 @@ async function openMonitor(record: TrainingJob) {
           <a-row :gutter="12">
             <a-col :span="12">
               <a-form-item label="微调类型">
-                <a-select v-model:value="form.finetuneType" :options="finetuneOptions" />
+                <ResourceSelect v-model:value="form.finetuneType" :options="finetuneOptions" :allow-clear="false" />
               </a-form-item>
             </a-col>
-            <a-col :span="12"><a-form-item label="基座模型"><a-input v-model:value="form.baseModel" placeholder="例如 Qwen/Qwen2.5-7B-Instruct" /></a-form-item></a-col>
+            <a-col :span="12">
+              <a-form-item label="基座模型（可搜索选择已有模型或输入 HF 模型名）">
+                <a-auto-complete
+                  v-model:value="form.baseModel"
+                  :options="baseModelOptions"
+                  :filter-option="filterLabelOption"
+                  placeholder="如 Qwen/Qwen2.5-7B-Instruct"
+                  style="width: 100%"
+                />
+              </a-form-item>
+            </a-col>
           </a-row>
           <a-row :gutter="12">
-            <a-col :span="12"><a-form-item label="数据集 ID / 路径"><a-input v-model:value="form.datasetId" placeholder="dataset-id 或 s3://bucket/dataset" /></a-form-item></a-col>
+            <a-col :span="12">
+              <a-form-item label="数据集（可搜索选择已注册数据集或输入路径）">
+                <a-auto-complete
+                  v-model:value="form.datasetId"
+                  :options="datasetOptions"
+                  :filter-option="filterLabelOption"
+                  :loading="candidatesLoading"
+                  placeholder="选择数据集，或输入 s3://bucket/dataset"
+                  style="width: 100%"
+                />
+                <div class="field-hint" style="margin-top: 4px">数据集来自「数据集管理」已注册资源；下拉标签含最新版本。</div>
+              </a-form-item>
+            </a-col>
             <a-col :span="12"><a-form-item label="每卡/超参 batch size"><a-input-number v-model:value="form.batchSize" :min="1" style="width: 100%" /></a-form-item></a-col>
           </a-row>
           <a-row :gutter="12">
@@ -360,7 +481,17 @@ async function openMonitor(record: TrainingJob) {
                 <a-switch v-model:checked="form.spot" checked-children="开启" un-checked-children="关闭" />
               </a-form-item>
             </a-col>
-            <a-col :span="8"><a-form-item label="Checkpoint S3 URI"><a-input v-model:value="form.checkpointS3Uri" placeholder="s3://bucket/ckpt" /></a-form-item></a-col>
+            <a-col :span="8">
+              <a-form-item label="Checkpoint S3 URI（可选择历史路径或输入）">
+                <a-auto-complete
+                  v-model:value="form.checkpointS3Uri"
+                  :options="checkpointOptions"
+                  :filter-option="filterLabelOption"
+                  placeholder="s3://bucket/ckpt"
+                  style="width: 100%"
+                />
+              </a-form-item>
+            </a-col>
           </a-row>
           <a-form-item label="训练配置 YAML（留空提交时按上方微调配置自动生成）">
             <a-textarea v-model:value="form.config" :rows="6" placeholder="finetune_type: lora&#10;base_model: Qwen/Qwen2.5-7B-Instruct&#10;lr: 0.0002" />

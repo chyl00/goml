@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 角色权限管理（roles:view）：角色 CRUD + 权限目录分组分配（写操作需 roles:write）
 import { computed, onMounted, reactive, ref } from 'vue'
+import { PlusOutlined } from '@ant-design/icons-vue'
 import message from '@/shared/utils/message'
 import { getErrorMessage } from '@/shared/utils/error'
 import PageContainer from '@/shared/components/PageContainer.vue'
@@ -181,12 +182,16 @@ async function onDelete(r: RoleDef) {
 
 <template>
   <PageContainer :loading="loading">
-    <div class="toolbar toolbar-spread">
-      <div>
-        <h2 class="page-title">角色权限</h2>
+    <div class="page-header">
+      <div class="page-heading">
+        <h1 class="page-title">角色权限</h1>
         <p class="page-sub">按角色配置功能权限，变更后即时影响动态菜单与接口访问控制</p>
       </div>
-      <a-button v-if="canWrite" type="primary" @click="openCreate">新建角色</a-button>
+      <div v-if="canWrite" class="page-actions">
+        <a-button type="primary" @click="openCreate">
+          <PlusOutlined aria-hidden="true" /> 新建角色
+        </a-button>
+      </div>
     </div>
 
     <a-alert v-if="loadError" type="error" show-icon :message="loadError" class="mb-4">
@@ -195,6 +200,7 @@ async function onDelete(r: RoleDef) {
       </template>
     </a-alert>
 
+    <div class="table-card">
     <a-table :data-source="roles" :pagination="false" :scroll="{ x: 'max-content' }" row-key="name">
       <a-table-column key="name" title="角色" :width="180">
         <template #default="{ record }">
@@ -231,6 +237,7 @@ async function onDelete(r: RoleDef) {
         </template>
       </a-table-column>
     </a-table>
+    </div>
 
     <FormModal
       v-model:open="modalOpen"

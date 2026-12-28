@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 页面容器：统一加载态与内容区留白（面包屑已由 MainLayout 全局渲染，避免重复）。
+// 页面容器：统一加载态与内容区留白（面包屑已由 MainLayout 顶栏渲染，避免重复占位）。
 defineProps<{
   loading?: boolean
 }>()
@@ -22,7 +22,7 @@ defineProps<{
 }
 .page-body {
   flex: 1;
-  padding: var(--space-4) var(--space-6) var(--space-6);
+  padding: var(--space-5) var(--space-7) var(--space-8);
   min-height: 0;
   width: 100%;
   max-width: 1600px;
@@ -30,9 +30,9 @@ defineProps<{
 }
 
 @media (max-width: 1024px) {
-  .page-body { padding: var(--space-4) var(--space-5) var(--space-6); }
+  .page-body { padding: 18px 20px 28px; }
 }
 @media (max-width: 768px) {
-  .page-body { padding: var(--space-3); }
+  .page-body { padding: 14px 14px 24px; }
 }
 </style>

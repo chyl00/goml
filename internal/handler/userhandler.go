@@ -6,26 +6,29 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"strconv"
 
-	"github.com/zeromicro/go-zero/rest/httpx" // go-zero HTTP 工具
+	"github.com/zeromicro/go-zero/rest/httpx"
 	"github.com/zeromicro/go-zero/rest/pathvar"
 
-	"base/internal/errcode" // 统一错误码枚举与响应
-	"base/internal/logic"   // 用户业务逻辑
-	"base/internal/svc"     // 依赖容器
-	"base/internal/types"   // HTTP 契约
+	"base/internal/errcode"
+	"base/internal/logic"
+	"base/internal/svc"
+	"base/internal/types"
+	"base/internal/validation"
 )
 
 // KnownRoles 内置角色名称（保留导出兼容；实际校验以 roles 表为准）。
 var KnownRoles = logic.KnownRoles
 
-// UserListHandler GET /api/v1/users —— 用户列表（分页：limit/offset，默认 50；total 为真实总数）
+// UserListHandler GET /api/v1/users —— 用户列表（limit/offset 通过 httpx.Parse + 全局验证器校验）
 func UserListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-		items, total, err := logic.NewUserLogic(r.Context(), svcCtx).ListUsers(limit, offset)
+		var req types.UserListReq
+		if err := parseRequest(r, &req); err != nil {
+			writeRequestError(w, err)
+			return
+		}
+		items, total, err := logic.NewUserLogic(r.Context(), svcCtx).ListUsers(req.Limit, req.Offset)
 		if err != nil {
 			errcode.WriteError(w, errcode.ErrInternal, "list users failed")
 			return
@@ -38,11 +41,14 @@ func UserListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 func UserCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.CreateUserReq
-		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+		if err := parseRequest(r, &req); err != nil {
+			writeRequestError(w, err)
 			return
 		}
-		id, err := logic.NewUserLogic(r.Context(), svcCtx).CreateUser(req.Username, req.Password, req.Email, req.Roles)
+		id, err := logic.NewUserLogic(r.Context(), svcCtx).CreateUserWithProfile(logic.UserProfileParams{
+			Username: req.Username, Password: req.Password, Email: req.Email, Phone: req.Phone,
+			Age: req.Age, Gender: req.Gender, Status: req.Status, Roles: req.Roles,
+		})
 		if err != nil {
 			writeUserCreateError(w, err)
 			return
@@ -51,23 +57,63 @@ func UserCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	}
 }
 
+// UserUpdateHandler PUT /api/v1/users/:id —— 管理员更新用户资料/状态
+func UserUpdateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req types.UpdateUserReq
+		if err := parseRequest(r, &req); err != nil {
+			writeRequestError(w, err)
+			return
+		}
+		if req.ID == "" {
+			req.ID = pathvar.Vars(r)["id"]
+		}
+		err := logic.NewUserLogic(r.Context(), svcCtx).UpdateUserProfile(req.ID, &req)
+		if err != nil {
+			var ve *validation.Error
+			switch {
+			case errors.As(err, &ve):
+				errcode.WriteError(w, errcode.ErrValidation, ve.Message)
+			case errors.Is(err, logic.ErrInvalidArgument):
+				errcode.WriteError(w, errcode.ErrValidation, cleanLogicErrorMessage(err, logic.ErrInvalidArgument))
+			case errors.Is(err, logic.ErrUsernameTaken):
+				errcode.WriteError(w, errcode.ErrValidation, "用户名已被使用")
+			case errors.Is(err, logic.ErrEmailTaken):
+				errcode.WriteError(w, errcode.ErrValidation, "邮箱已被使用")
+			case errors.Is(err, logic.ErrPhoneTaken):
+				errcode.WriteError(w, errcode.ErrValidation, "手机号已被使用")
+			case errors.Is(err, logic.ErrForbidden):
+				errcode.WriteError(w, errcode.ErrForbidden, cleanLogicErrorMessage(err, logic.ErrForbidden))
+			case errors.Is(err, logic.ErrConflict):
+				errcode.WriteError(w, errcode.ErrConflict, cleanLogicErrorMessage(err, logic.ErrConflict))
+			case errors.Is(err, logic.ErrUserNotFound):
+				errcode.WriteError(w, errcode.ErrNotFound, "user not found")
+			default:
+				errcode.WriteError(w, errcode.ErrInternal, "update user failed")
+			}
+			return
+		}
+		errcode.WriteOK(w, http.StatusOK, map[string]any{"ok": true})
+	}
+}
+
 // UserRolesHandler PUT /api/v1/users/:id/roles —— 更新用户角色
 func UserRolesHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.UpdateRolesReq
-		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid request")
+		if err := parseRequest(r, &req); err != nil {
+			writeRequestError(w, err)
 			return
 		}
 		err := logic.NewUserLogic(r.Context(), svcCtx).UpdateUserRoles(req.ID, req.Roles)
 		if err != nil {
 			switch {
 			case errors.Is(err, logic.ErrForbidden):
-				errcode.WriteError(w, errcode.ErrForbidden, err.Error())
+				errcode.WriteError(w, errcode.ErrForbidden, cleanLogicErrorMessage(err, logic.ErrForbidden))
 			case errors.Is(err, logic.ErrConflict):
-				errcode.WriteError(w, errcode.ErrConflict, err.Error())
+				errcode.WriteError(w, errcode.ErrConflict, cleanLogicErrorMessage(err, logic.ErrConflict))
 			case errors.Is(err, logic.ErrInvalidArgument):
-				errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+				errcode.WriteError(w, errcode.ErrValidation, cleanLogicErrorMessage(err, logic.ErrInvalidArgument))
 			case errors.Is(err, logic.ErrUserNotFound):
 				errcode.WriteError(w, errcode.ErrNotFound, "user not found")
 			default:

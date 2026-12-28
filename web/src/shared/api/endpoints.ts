@@ -10,6 +10,7 @@ import type {
   CreateExportReq, CreateDatasetReq, CommitRepoReq, CreateExperimentRunReq, AiAssistReq, AiAssistResp, AiAssistConfig,
   InferenceEvaluationResp, CreateInferenceEvaluationReq, CanaryStats, InferenceAutoscaling, RunDetailResp,
   Dataset, DatasetVersion, DatasetPreview,
+  FormOptionsResp,
 } from '@/shared/types'
 
 // buildQuery 把筛选对象编码为 query string（跳过空值与 undefined/null，统一 URL 编码）。
@@ -84,10 +85,11 @@ export const apiGet = {
     api.get<ExperimentRun>(`/repos/${encodeURIComponent(repoId)}/experiment-runs/${encodeURIComponent(runId)}`),
   aiAssistConfig: () => api.get<AiAssistConfig>('/ai/assist/config'),
   projects: (limit = 50) => api.get<Project[]>(`/projects?limit=${limit}`),
-  apiKeys: (limit = 50, project = 'default') =>
-    api.get<ApiKey[]>(`/inference/api-keys?limit=${limit}&project=${encodeURIComponent(project)}`),
+  apiKeys: (limit = 50, project = '') =>
+    api.get<ApiKey[]>(`/inference/api-keys${buildQuery({ limit, project })}`),
   audit: (limit = 50) => api.get<AuditLog[]>(`/audit?limit=${limit}`),
   stats: () => api.get<StatsResp>('/stats'),
+  formOptions: () => api.get<FormOptionsResp>('/form-options'),
   me: () => api.get<MeInfo>('/auth/me'),
   users: (limit = 50, offset = 0) => api.get<{ items: User[]; total: number }>(`/users?limit=${limit}&offset=${offset}`),
   roles: () => api.get<RoleDef[]>('/roles'),
@@ -97,8 +99,14 @@ export const apiGet = {
 export const apiPost = {
   login: (username: string, password: string) =>
     api.post<{ token: string }>('/auth/login', { username, password }),
-  register: (username: string, password: string, email?: string) =>
-    api.post<{ id: number }>('/auth/register', { username, password, email }),
+  register: (b: {
+    username: string
+    password: string
+    email?: string
+    phone?: string
+    age?: number | null
+    gender?: 'male' | 'female' | 'other' | 'unknown'
+  }) => api.post<{ id: number }>('/auth/register', b),
   forgotPassword: (username: string) =>
     api.post<{ token?: string }>('/auth/forgot-password', { username }),
   resetPassword: (token: string, password: string) =>
@@ -118,7 +126,7 @@ export const apiPost = {
     api.put<InferenceService>(`/inference-services/${encodeURIComponent(id)}`, b),
   releaseInference: (
     id: string,
-    b: Partial<Pick<InferenceService, 'modelVersion' | 'image' | 'replicas' | 'maxConcurrency' | 'autoscaling'>> = {},
+    b: Partial<Pick<InferenceService, 'modelVersion' | 'modelVersionRef' | 'sourceRunId' | 'image' | 'replicas' | 'maxConcurrency' | 'autoscaling'>> = {},
   ) => api.post<InferenceService>(`/inference-services/${encodeURIComponent(id)}/release`, b),
   rollbackInference: (id: string) => api.post<InferenceService>(`/inference-services/${encodeURIComponent(id)}/rollback`),
   playground: (b: { model: string; messages: Array<{ role: string; content: string }>; temperature?: number; maxTokens?: number }) => api.post<PlaygroundResp>('/inference/playground', b),
@@ -150,7 +158,7 @@ export const apiPost = {
   createApiKey: (b: Partial<ApiKey>) => api.post<ApiKey>('/inference/api-keys', b),
   rotateApiKey: (id: string, b: { graceSeconds?: number; expiresAt?: string }) =>
     api.post<ApiKey>(`/inference/api-keys/${encodeURIComponent(id)}/rotate`, b),
-  createUser: (b: { username: string; password: string; roles?: string[]; email?: string }) =>
+  createUser: (b: import('@/shared/types').CreateUserReq) =>
     api.post<{ id: number }>('/users', b),
   createRole: (b: { name: string; description?: string; permissions: string[] }) =>
     api.post<{ ok: boolean; name: string }>('/roles', b),
@@ -175,6 +183,8 @@ export const apiPut = {
     api.put<Workspace>(`/workspaces/${encodeURIComponent(id)}`, b),
   updateRepo: (repoId: string, b: Partial<Repo>) =>
     api.put<Repo>(`/repos/${encodeURIComponent(repoId)}`, b),
+  updateUser: (userId: number, b: import('@/shared/types').UpdateUserReq) =>
+    api.put<{ ok: boolean }>(`/users/${userId}`, b),
   updateUserRoles: (userId: number, roles: string[]) =>
     api.put<{ ok: boolean }>(`/users/${userId}/roles`, { roles }),
   updateRole: (name: string, b: { description?: string; permissions?: string[] }) =>

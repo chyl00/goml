@@ -4,9 +4,13 @@ package types // types 层：纯结构体 + tag，不含任何业务逻辑
 
 // RegisterReq POST /api/v1/auth/register —— 用户注册请求
 type RegisterReq struct {
-	Username string `json:"username"`       // 必填：用户名（3-32 位，字母数字下划线）
-	Password string `json:"password"`       // 必填：密码（>=8 位）
-	Email    string `json:"email,optional"` // 可选：邮箱
+	Username string `json:"username,optional"` // 必填：用户名（4-20 位字母数字下划线，不允许纯数字）
+	Password string `json:"password,optional"` // 必填：密码（6-30 位）
+	Email    string `json:"email,optional"`    // 可选：邮箱（唯一）
+	Phone    string `json:"phone,optional"`    // 可选：手机号（唯一）
+	Age      *int   `json:"age,optional"`      // 可选：年龄 0-150
+	Gender   string `json:"gender,optional"`   // 可选：male/female/other/unknown，默认 unknown
+	Status   string `json:"status,optional"`   // 可选：active/disabled，自助注册固定 active
 }
 
 // RegisterResp 注册响应：返回新用户 id
@@ -27,7 +31,7 @@ type MeResp struct {
 
 // ForgotReq POST /api/v1/auth/forgot-password —— 发起密码找回
 type ForgotReq struct {
-	Username string `json:"username"` // 必填：用户名（或注册邮箱）
+	Username string `json:"username,optional"` // 必填：用户名（4-20 位字母数字下划线）
 }
 
 // ForgotResp 找回发起响应：dev 模式直接回传 token（无邮件通道时的降级路径）
@@ -37,8 +41,8 @@ type ForgotResp struct {
 
 // ResetReq POST /api/v1/auth/reset-password —— 凭令牌重置密码
 type ResetReq struct {
-	Token    string `json:"token"`    // 必填：找回令牌
-	Password string `json:"password"` // 必填：新密码（>=8 位）
+	Token    string `json:"token,optional"`    // 必填：找回令牌
+	Password string `json:"password,optional"` // 必填：新密码（6-30 位）
 }
 
 // ---- 用户管理（admin）----
@@ -49,7 +53,17 @@ type UserRowResp struct {
 	Username  string   `json:"username"`
 	Roles     []string `json:"roles"`
 	Email     string   `json:"email"`
+	Phone     string   `json:"phone"`
+	Age       *int     `json:"age"`    // 可为 null
+	Gender    string   `json:"gender"` // male/female/other/unknown
+	Status    string   `json:"status"` // active/disabled
 	CreatedAt string   `json:"createdAt"`
+}
+
+// UserListReq GET /api/v1/users 查询参数（limit/offset 统一由全局验证器校验）
+type UserListReq struct {
+	Limit  int `form:"limit,optional" json:"limit,optional"`
+	Offset int `form:"offset,optional" json:"offset,optional"`
 }
 
 // UserListResp 用户分页列表
@@ -60,16 +74,30 @@ type UserListResp struct {
 
 // CreateUserReq 管理员创建用户
 type CreateUserReq struct {
-	Username string   `json:"username"`       // 必填
-	Password string   `json:"password"`       // 必填（>=8 位）
-	Roles    []string `json:"roles,optional"` // 可选：默认 ["viewer"]
-	Email    string   `json:"email,optional"` // 可选
+	Username string   `json:"username,optional"` // 必填：4-20 位字母数字下划线，不允许纯数字
+	Password string   `json:"password,optional"` // 必填：6-30 位
+	Roles    []string `json:"roles,optional"`    // 可选：默认 ["viewer"]
+	Email    string   `json:"email,optional"`    // 可选：邮箱（唯一）
+	Phone    string   `json:"phone,optional"`    // 可选：手机号（唯一）
+	Age      *int     `json:"age,optional"`      // 可选：0-150
+	Gender   string   `json:"gender,optional"`   // 可选：male/female/other/unknown，默认 unknown
+	Status   string   `json:"status,optional"`   // 可选：active/disabled，默认 active
+}
+
+// UpdateUserReq PUT /api/v1/users/:id —— 管理员更新用户资料/状态（path + body）
+type UpdateUserReq struct {
+	ID     string  `path:"id"`              // path tag：用户 ID
+	Email  *string `json:"email,optional"`  // 可选：邮箱（唯一；空串表示清空）
+	Phone  *string `json:"phone,optional"`  // 可选：手机号（唯一；空串表示清空）
+	Age    *int    `json:"age,optional"`    // 可选：0-150（null/省略表示不修改）
+	Gender *string `json:"gender,optional"` // 可选：male/female/other/unknown
+	Status *string `json:"status,optional"` // 可选：active/disabled
 }
 
 // UpdateRolesReq PUT /api/v1/users/:id/roles —— 更新用户角色（body + path 合并绑定）
 type UpdateRolesReq struct {
-	ID    string   `path:"id"`    // path tag：从 URL 路径提取
-	Roles []string `json:"roles"` // 必填：角色名列表
+	ID    string   `path:"id"`             // path tag：从 URL 路径提取
+	Roles []string `json:"roles,optional"` // 必填：角色名列表（非空由全局验证器校验）
 }
 
 // RoleRowResp 角色注册表行（含内置标记与已分配权限码）

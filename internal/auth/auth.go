@@ -271,5 +271,5 @@ func hasRole(roles []string, target string) bool {
 func writeAuthErr(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(types.Envelope{Code: status, Message: msg})
+	_ = json.NewEncoder(w).Encode(types.Envelope{Code: status, Msg: msg, Data: nil})
 }

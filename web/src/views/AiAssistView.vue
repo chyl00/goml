@@ -9,6 +9,7 @@ import { apiGet, apiPost } from '@/shared/api/endpoints'
 import type { AiAssistConfig, AiAssistReq, AiAssistResp } from '@/shared/types'
 import { getErrorMessage } from '@/shared/utils/error'
 import { detectLanguage } from '@/shared/utils/codeFormat'
+import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 import { splitCodeSegments } from '@/shared/utils/markdownCode'
 
 const config = ref<AiAssistConfig | null>(null)
@@ -43,6 +44,20 @@ const actions = [
 
 const currentAction = computed(() => actions.find((a) => a.value === form.action) || actions[0])
 const modelOptions = computed(() => (config.value?.models ?? []).map((m) => ({ value: m.id, label: m.id })))
+const languageOptions = [
+  { value: 'python', label: 'Python' },
+  { value: 'javascript', label: 'JavaScript' },
+  { value: 'typescript', label: 'TypeScript' },
+  { value: 'go', label: 'Go' },
+  { value: 'shell', label: 'Shell' },
+  { value: 'json', label: 'JSON' },
+  { value: 'yaml', label: 'YAML' },
+  { value: 'markdown', label: 'Markdown' },
+  { value: 'html', label: 'HTML' },
+  { value: 'css', label: 'CSS' },
+  { value: 'sql', label: 'SQL' },
+  { value: 'text', label: 'Plain Text' },
+]
 const webSearchAvailable = computed(() => config.value?.webSearchEnabled !== false)
 
 const segments = computed(() => {
@@ -140,7 +155,7 @@ function metaLine(resp: AiAssistResp): string {
   <section class="page ai-page" aria-labelledby="ai-page-title">
     <div class="page-header ai-top">
       <div class="page-heading">
-        <h2 id="ai-page-title" class="page-title"><RobotOutlined aria-hidden="true" /> AI 辅助编程</h2>
+        <h1 id="ai-page-title" class="page-title"><RobotOutlined aria-hidden="true" /> AI 辅助编程</h1>
         <p class="page-sub">
           接入平台推理网关的大模型（{{ configLoading ? '加载中…' : (config?.models?.length ? `${config.models.length} 个可用模型` : '默认模型') }}），支持联网检索、代码生成、补全、修复与审查。
         </p>
@@ -206,7 +221,7 @@ function metaLine(resp: AiAssistResp): string {
 
           <div class="form-grid">
             <a-form-item label="语言">
-              <a-input v-model:value="form.language" placeholder="python" />
+              <ResourceSelect v-model:value="form.language" :options="languageOptions" :allow-clear="false" placeholder="选择语言" />
             </a-form-item>
             <a-form-item label="文件名（可选，失焦自动识别语言）">
               <a-input v-model:value="form.fileName" placeholder="train.py" @blur="onFileNameBlur" />

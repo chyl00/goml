@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { DownloadOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import message from '@/shared/utils/message'
 import { apiGet, apiPost } from '@/shared/api/endpoints'
 import { useList } from '@/shared/composables/useCrud'
@@ -7,11 +8,16 @@ import { notifyOk, useFormModal } from '@/shared/composables/useFormModal'
 import { formatJsonCell } from '@/shared/utils/format'
 import { parseJsonField } from '@/shared/utils/json'
 import { getErrorMessage } from '@/shared/utils/error'
+import { archiveStatusLabel } from '@/shared/constants/status'
+import { invalidateFormOptions, mergeOptions, stringOptions, useFormOptions } from '@/shared/options/formOptions'
 import type {
-  AblationCompareResp, AblationGroupSummary, CreateModelVersionReq, ModelVersion,
+  AblationCompareResp, AblationGroupSummary, CreateModelVersionReq, ModelVersion, Project, TrainingJob,
 } from '@/shared/types'
 import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
+import ResourceSelect from '@/shared/components/ResourceSelect.vue'
+
+const { options: formOptions } = useFormOptions()
 
 // 筛选条件：所有字段均可选，空值不会发送到后端。
 const emptyFilters = () => ({
@@ -25,6 +31,82 @@ const search = () => reload({ limit: 200 })
 function resetFilters() {
   Object.assign(filters, emptyFilters())
   reload({ limit: 200 })
+}
+
+function jsonKeys(value: unknown): string[] {
+  if (!value) return []
+  let obj: unknown = value
+  if (typeof value === 'string') {
+    try { obj = JSON.parse(value) } catch { return [] }
+  }
+  return obj && typeof obj === 'object' && !Array.isArray(obj) ? Object.keys(obj as Record<string, unknown>) : []
+}
+
+// 筛选候选：后端聚合的可见维度 + 当前已加载数据，支持搜索与清空。
+const filterModelOptions = computed(() => stringOptions([...formOptions.modelNames, ...data.value.map((x) => x.modelName)]))
+const filterGroupOptions = computed(() => stringOptions([...formOptions.ablationGroups, ...data.value.map((x) => x.ablationGroup)]))
+const filterBatchOptions = computed(() => stringOptions([...formOptions.experimentBatches, ...data.value.map((x) => x.experimentBatch)]))
+const filterExperimenterOptions = computed(() => stringOptions([...formOptions.experimenters, ...data.value.map((x) => x.experimenter)]))
+const filterMetricOptions = computed(() => stringOptions([
+  ...formOptions.metricNames,
+  ...data.value.flatMap((x) => jsonKeys(x.metrics)),
+]))
+const exportFormatOptions = computed(() => formOptions.exportFormats.map((f) => ({ value: f, label: f })))
+
+// 注册表单候选：项目/训练任务/权重路径全部来自后端可见资源。
+const projects = ref<Project[]>([])
+const trainings = ref<TrainingJob[]>([])
+const candidatesLoading = ref(false)
+async function loadCandidates() {
+  candidatesLoading.value = true
+  try {
+    const [pRes, tRes] = await Promise.allSettled([apiGet.projects(200), apiGet.trainings(200)])
+    if (pRes.status === 'fulfilled') projects.value = pRes.value
+    if (tRes.status === 'fulfilled') trainings.value = tRes.value
+  } finally {
+    candidatesLoading.value = false
+  }
+}
+const projectOptions = computed(() => projects.value.map((p) => ({
+  value: p.id,
+  label: p.name ? `${p.name}（${p.id}）` : p.id,
+})))
+const trainingJobOptions = computed(() => mergeOptions(
+  trainings.value.map((t) => ({ value: t.id, label: `${t.id}${t.name ? ` · ${t.name}` : ''}${t.phase ? `（${t.phase}）` : ''}` })),
+  stringOptions(formOptions.trainingJobIds),
+))
+const formModelOptions = computed(() => stringOptions([
+  ...formOptions.modelNames,
+  ...data.value.map((x) => x.modelName),
+]))
+const formGroupOptions = computed(() => stringOptions([
+  ...formOptions.ablationGroups,
+  ...data.value.map((x) => x.ablationGroup),
+]))
+const formBatchOptions = computed(() => stringOptions([
+  ...formOptions.experimentBatches,
+  ...data.value.map((x) => x.experimentBatch),
+]))
+const formExperimenterOptions = computed(() => stringOptions([
+  ...formOptions.experimenters,
+  ...data.value.map((x) => x.experimenter),
+]))
+const weightPathOptions = computed(() => stringOptions([
+  ...data.value.map((x) => x.weightPath),
+  ...trainings.value.map((t) => t.checkpointS3Uri),
+]))
+const baselineOptions = computed(() => {
+  const group = form.ablationGroup.trim()
+  if (!group) return []
+  return data.value
+    .filter((x) => x.ablationGroup === group)
+    .map((x) => ({ value: x.id, label: `${x.modelName} ${x.version}（${x.id}）` }))
+})
+
+function filterLabelOption(input: string, option: { label?: unknown; value?: unknown }): boolean {
+  const q = input.trim().toLowerCase()
+  if (!q) return true
+  return String(option.label ?? '').toLowerCase().includes(q) || String(option.value ?? '').toLowerCase().includes(q)
 }
 
 const selectedRowKeys = ref<string[]>([])
@@ -43,29 +125,51 @@ const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
   () => ({
     id: '', modelName: '', version: '', trainingJobId: '', weightPath: '',
     metrics: '', hyperparams: '', ablationGroup: '', ablationVars: '',
-    experimentBatch: '', iteration: undefined as number | undefined, experimenter: '', description: '',
+    baselineVersionId: '', experimentBatch: '', iteration: undefined as number | undefined,
+    experimenter: '', description: '', projectId: '',
   }),
   async (f) => {
     const payload: CreateModelVersionReq = {
       id: f.id.trim() || undefined,
       modelName: f.modelName.trim(),
       version: f.version.trim() || undefined,
-      trainingJobId: f.trainingJobId.trim() || undefined,
+      trainingJobId: f.trainingJobId || undefined,
       weightPath: f.weightPath.trim() || undefined,
       metrics: jsonOrUndefined(f.metrics),
       hyperparams: jsonOrUndefined(f.hyperparams),
       ablationGroup: f.ablationGroup.trim() || undefined,
       ablationVars: jsonOrUndefined(f.ablationVars),
+      baselineVersionId: f.baselineVersionId || undefined,
       experimentBatch: f.experimentBatch.trim() || undefined,
       iteration: f.iteration ?? undefined,
       experimenter: f.experimenter.trim() || undefined,
       description: f.description.trim() || undefined,
+      projectId: f.projectId || undefined,
     }
     const mv = await apiPost.createModelVersion(payload)
     notifyOk(`已注册 ${mv.modelName} ${mv.version}（${mv.archiveStatus || '未归档'}）`)
+    invalidateFormOptions()
     await reload({ limit: 200, silent: true })
   },
 )
+
+watch(() => form.ablationGroup, () => {
+  if (form.baselineVersionId && !baselineOptions.value.some((o) => o.value === form.baselineVersionId)) {
+    form.baselineVersionId = ''
+  }
+})
+
+function onTrainingJobChange(id: string | string[] | undefined) {
+  const job = trainings.value.find((t) => t.id === id)
+  if (!job) return
+  if (!form.modelName.trim() && job.modelName) form.modelName = job.modelName
+  if (!form.weightPath.trim() && job.checkpointS3Uri) form.weightPath = job.checkpointS3Uri
+}
+
+function openModelVersion() {
+  open()
+  loadCandidates()
+}
 
 // 消融组对比
 const compareOpen = ref(false)
@@ -147,7 +251,10 @@ function archiveTagColor(status?: string) {
   return 'default'
 }
 
-onMounted(() => reload({ limit: 200 }))
+onMounted(() => {
+  reload({ limit: 200 })
+  loadCandidates()
+})
 </script>
 
 <template>
@@ -158,41 +265,53 @@ onMounted(() => reload({ limit: 200 }))
     :pagination="{ pageSize: 20, showSizeChanger: true }"
     row-key="id"
     :row-selection="rowSelection"
+    description="管理模型版本、指标与消融实验组，支持多版本对比、权重归档与批量导出。"
     empty-text="暂无模型版本"
     empty-hint="注册第一个模型版本并关联实验数据"
     empty-action-text="注册版本"
     @retry="search"
-    @empty-action="open()"
+    @empty-action="openModelVersion"
   >
     <template #toolbar>
-      <a-button type="primary" @click="open()">注册版本</a-button>
-      <a-button :disabled="!selectedRowKeys.length" @click="openCompare()">消融对比</a-button>
-      <a-space>
-        <a-select v-model:value="exportFormat" style="width: 96px">
-          <a-select-option value="zip">zip</a-select-option>
-          <a-select-option value="tar">tar</a-select-option>
-          <a-select-option value="tar.gz">tar.gz</a-select-option>
-        </a-select>
-        <a-button :loading="exporting" :disabled="!selectedRowKeys.length" @click="exportVersions(selectedRowKeys)">批量导出</a-button>
+      <a-button :loading="loading" @click="search">
+        <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
+      </a-button>
+      <a-space :size="8">
+        <ResourceSelect v-model:value="exportFormat" :options="exportFormatOptions" :allow-clear="false" aria-label="导出格式" style="width: 112px" />
+        <a-button :loading="exporting" :disabled="!selectedRowKeys.length" @click="exportVersions(selectedRowKeys)">
+          <DownloadOutlined v-if="!exporting" aria-hidden="true" /> 批量导出
+        </a-button>
       </a-space>
-      <a-button @click="search">刷新</a-button>
+      <a-button :disabled="!selectedRowKeys.length" @click="openCompare()">消融对比</a-button>
+      <span class="toolbar-spacer" />
+      <a-button type="primary" @click="openModelVersion">
+        <PlusOutlined aria-hidden="true" /> 注册版本
+      </a-button>
     </template>
 
     <template #before-table>
       <a-form layout="inline" class="filter-bar">
-        <a-form-item label="模型名"><a-input v-model:value="filters.modelName" allow-clear placeholder="如 gpr-net" @press-enter="search" /></a-form-item>
-        <a-form-item label="消融组"><a-input v-model:value="filters.ablationGroup" aria-label="消融组" allow-clear style="width: 130px" @press-enter="search" /></a-form-item>
-        <a-form-item label="批次"><a-input v-model:value="filters.experimentBatch" aria-label="实验批次" allow-clear style="width: 120px" @press-enter="search" /></a-form-item>
-        <a-form-item label="实验人"><a-input v-model:value="filters.experimenter" aria-label="实验人" allow-clear style="width: 100px" @press-enter="search" /></a-form-item>
+        <a-form-item label="模型名">
+          <ResourceSelect v-model:value="filters.modelName" :options="filterModelOptions" placeholder="全部模型" style="width: 150px" />
+        </a-form-item>
+        <a-form-item label="消融组">
+          <ResourceSelect v-model:value="filters.ablationGroup" :options="filterGroupOptions" aria-label="消融组" placeholder="全部消融组" style="width: 140px" />
+        </a-form-item>
+        <a-form-item label="批次">
+          <ResourceSelect v-model:value="filters.experimentBatch" :options="filterBatchOptions" aria-label="实验批次" placeholder="全部批次" style="width: 140px" />
+        </a-form-item>
+        <a-form-item label="实验人">
+          <ResourceSelect v-model:value="filters.experimenter" :options="filterExperimenterOptions" aria-label="实验人" placeholder="全部实验人" style="width: 120px" />
+        </a-form-item>
         <a-form-item label="归档状态">
           <a-select v-model:value="filters.archiveStatus" aria-label="归档状态" allow-clear style="width: 110px" placeholder="全部">
-            <a-select-option value="archived">archived</a-select-option>
-            <a-select-option value="external">external</a-select-option>
-            <a-select-option value="missing">missing</a-select-option>
+            <a-select-option value="archived">已归档</a-select-option>
+            <a-select-option value="external">外部权重</a-select-option>
+            <a-select-option value="missing">权重缺失</a-select-option>
           </a-select>
         </a-form-item>
         <a-form-item label="指标">
-          <a-input v-model:value="filters.metricName" aria-label="指标名称" allow-clear placeholder="如 accuracy" style="width: 110px" />
+          <ResourceSelect v-model:value="filters.metricName" aria-label="指标名称" :options="filterMetricOptions" placeholder="全部指标" style="width: 120px" />
           <a-input v-model:value="filters.metricMin" aria-label="指标最小值" allow-clear placeholder="最小" style="width: 72px" />
           <span style="margin: 0 var(--space-1)">~</span>
           <a-input v-model:value="filters.metricMax" aria-label="指标最大值" allow-clear placeholder="最大" style="width: 72px" />
@@ -216,7 +335,7 @@ onMounted(() => reload({ limit: 200 }))
     </a-table-column>
     <a-table-column key="archiveStatus" title="权重归档" :width="150">
       <template #default="{ record }">
-        <a-tag :color="archiveTagColor(record.archiveStatus)">{{ record.archiveStatus || '-' }}</a-tag>
+        <a-tag :color="archiveTagColor(record.archiveStatus)">{{ archiveStatusLabel(record.archiveStatus) }}</a-tag>
         <span v-if="record.archiveStatus === 'archived'" class="muted">{{ record.weightSize ?? 0 }} B</span>
       </template>
     </a-table-column>
@@ -243,7 +362,7 @@ onMounted(() => reload({ limit: 200 }))
     </a-table-column>
 
     <template #extra>
-      <FormModal v-model:open="modalOpen" title="注册模型版本" :confirm-loading="submitting" :width="680" @ok="submitForm">
+      <FormModal v-model:open="modalOpen" title="注册模型版本" :confirm-loading="submitting" :width="780" @ok="submitForm">
         <a-form layout="vertical">
           <a-alert
             type="info"
@@ -252,20 +371,95 @@ onMounted(() => reload({ limit: 200 }))
             style="margin-bottom: var(--space-3)"
           />
           <a-row :gutter="12">
-            <a-col :span="12"><a-form-item label="模型名" required><a-input v-model:value="form.modelName" placeholder="如 gpr-net" /></a-form-item></a-col>
+            <a-col :span="12">
+              <a-form-item label="模型名" required>
+                <a-auto-complete
+                  v-model:value="form.modelName"
+                  :options="formModelOptions"
+                  :filter-option="filterLabelOption"
+                  placeholder="选择已有模型，或输入新模型名（如 gpr-net）"
+                  style="width: 100%"
+                />
+              </a-form-item>
+            </a-col>
             <a-col :span="12"><a-form-item label="版本号（留空自动生成 vN）"><a-input v-model:value="form.version" placeholder="自动" /></a-form-item></a-col>
           </a-row>
           <a-row :gutter="12">
             <a-col :span="8"><a-form-item label="版本 ID（可选）"><a-input v-model:value="form.id" placeholder="自动" /></a-form-item></a-col>
-            <a-col :span="8"><a-form-item label="消融实验组"><a-input v-model:value="form.ablationGroup" placeholder="如 lr-ablation" /></a-form-item></a-col>
-            <a-col :span="8"><a-form-item label="实验人"><a-input v-model:value="form.experimenter" /></a-form-item></a-col>
+            <a-col :span="8">
+              <a-form-item label="消融实验组">
+                <a-auto-complete
+                  v-model:value="form.ablationGroup"
+                  :options="formGroupOptions"
+                  :filter-option="filterLabelOption"
+                  placeholder="选择已有组，或输入新组名（如 lr-ablation）"
+                  style="width: 100%"
+                />
+              </a-form-item>
+            </a-col>
+            <a-col :span="8">
+              <a-form-item label="实验人">
+                <a-auto-complete
+                  v-model:value="form.experimenter"
+                  :options="formExperimenterOptions"
+                  :filter-option="filterLabelOption"
+                  placeholder="选择已有实验人，或输入新名称"
+                  style="width: 100%"
+                />
+              </a-form-item>
+            </a-col>
           </a-row>
           <a-row :gutter="12">
-            <a-col :span="8"><a-form-item label="实验批次"><a-input v-model:value="form.experimentBatch" placeholder="如 batch-1227" /></a-form-item></a-col>
+            <a-col :span="8">
+              <a-form-item label="实验批次">
+                <a-auto-complete
+                  v-model:value="form.experimentBatch"
+                  :options="formBatchOptions"
+                  :filter-option="filterLabelOption"
+                  placeholder="选择已有批次，或输入新批次"
+                  style="width: 100%"
+                />
+              </a-form-item>
+            </a-col>
             <a-col :span="8"><a-form-item label="迭代次数"><a-input-number v-model:value="form.iteration" :min="0" style="width: 100%" /></a-form-item></a-col>
-            <a-col :span="8"><a-form-item label="关联训练任务 ID"><a-input v-model:value="form.trainingJobId" /></a-form-item></a-col>
+            <a-col :span="8">
+              <a-form-item label="关联训练任务">
+                <ResourceSelect
+                  v-model:value="form.trainingJobId"
+                  :options="trainingJobOptions"
+                  :loading="candidatesLoading"
+                  placeholder="选择已完成的训练任务（可选）"
+                  @change="onTrainingJobChange"
+                />
+              </a-form-item>
+            </a-col>
           </a-row>
-          <a-form-item label="权重路径（本地文件自动归档；s3:// 记录外部引用）"><a-input v-model:value="form.weightPath" placeholder="/data/checkpoints/model.pt 或 s3://bucket/model.pt" /></a-form-item>
+          <a-row :gutter="12">
+            <a-col :span="8">
+              <a-form-item label="所属项目（可选）">
+                <ResourceSelect v-model:value="form.projectId" :options="projectOptions" placeholder="留空 = 未绑定项目" />
+              </a-form-item>
+            </a-col>
+            <a-col :span="16">
+              <a-form-item label="消融基线版本（可选，选择同组已有版本）">
+                <ResourceSelect
+                  v-model:value="form.baselineVersionId"
+                  :options="baselineOptions"
+                  :disabled="!form.ablationGroup.trim()"
+                  :placeholder="form.ablationGroup.trim() ? '留空则默认取组内最早版本' : '先选择或填写消融实验组'"
+                />
+              </a-form-item>
+            </a-col>
+          </a-row>
+          <a-form-item label="权重路径（可搜索选择历史路径，或输入本地文件/s3 路径）">
+            <a-auto-complete
+              v-model:value="form.weightPath"
+              :options="weightPathOptions"
+              :filter-option="filterLabelOption"
+              placeholder="/data/checkpoints/model.pt 或 s3://bucket/model.pt"
+              style="width: 100%"
+            />
+          </a-form-item>
           <a-row :gutter="12">
             <a-col :span="12"><a-form-item label="指标（JSON）"><a-textarea v-model:value="form.metrics" :rows="2" placeholder='{"accuracy":0.91}' /></a-form-item></a-col>
             <a-col :span="12"><a-form-item label="超参数（JSON）"><a-textarea v-model:value="form.hyperparams" :rows="2" placeholder='{"lr":0.001,"batch_size":32}' /></a-form-item></a-col>

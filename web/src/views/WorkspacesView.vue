@@ -8,6 +8,7 @@ import type { Workspace } from '@/shared/types'
 import { useList, useConfirm } from '@/shared/composables/useCrud'
 import { genId } from '@/shared/utils/id'
 import { getErrorMessage } from '@/shared/utils/error'
+import { formatDateTime } from '@/shared/utils/format'
 
 const router = useRouter()
 const { loading, data, reload } = useList<Workspace>(apiGet.workspaces)
@@ -24,13 +25,6 @@ function parseObject(value: unknown): Record<string, unknown> {
     }
   }
   return typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
-}
-
-function fmtTime(iso?: string): string {
-  if (!iso) return '-'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
 const pythonOptions = ['3.9', '3.10', '3.11', '3.12'].map((v) => ({ value: v, label: `Python ${v}` }))
@@ -205,7 +199,7 @@ onMounted(reload)
   <section class="page ws-page" aria-labelledby="ws-page-title">
     <div class="page-header">
       <div class="page-heading">
-        <h2 id="ws-page-title" class="page-title"><AppstoreOutlined aria-hidden="true" /> 工作空间</h2>
+        <h1 id="ws-page-title" class="page-title"><AppstoreOutlined aria-hidden="true" /> 工作空间</h1>
         <p class="page-sub">工作空间用于组织多个相互隔离的代码仓库；环境配置会作为新建仓库的默认基线。</p>
       </div>
       <div class="page-actions">
@@ -214,6 +208,7 @@ onMounted(reload)
       </div>
     </div>
 
+    <div class="table-card">
     <a-table
       :data-source="data"
       :loading="loading"
@@ -241,17 +236,22 @@ onMounted(reload)
           </div>
         </template>
       </a-table-column>
-      <a-table-column key="createdAt" title="创建时间" :width="150">
-        <template #default="{ record }">{{ fmtTime(record.createdAt) }}</template>
+      <a-table-column key="createdAt" title="创建时间" :width="170">
+        <template #default="{ record }">
+          <span :title="record.createdAt">{{ formatDateTime(record.createdAt) }}</span>
+        </template>
       </a-table-column>
       <a-table-column key="op" title="操作" :width="250" fixed="right">
         <template #default="{ record }">
-          <a-button size="small" type="primary" ghost @click="openRepos(record)"><CodeOutlined aria-hidden="true" /> 仓库</a-button>
-          <a-button size="small" style="margin-left: var(--space-1-5)" @click="openEdit(record)"><EditOutlined aria-hidden="true" /> 编辑</a-button>
-          <a-button size="small" danger style="margin-left: var(--space-1-5)" :aria-label="`删除工作空间 ${record.name || record.id}`" @click="remove(record)"><DeleteOutlined aria-hidden="true" /></a-button>
+          <a-space size="small">
+            <a-button size="small" type="primary" ghost @click="openRepos(record)"><CodeOutlined aria-hidden="true" /> 仓库</a-button>
+            <a-button size="small" @click="openEdit(record)"><EditOutlined aria-hidden="true" /> 编辑</a-button>
+            <a-button size="small" danger :aria-label="`删除工作空间 ${record.name || record.id}`" @click="remove(record)"><DeleteOutlined aria-hidden="true" /></a-button>
+          </a-space>
         </template>
       </a-table-column>
     </a-table>
+    </div>
 
     <a-modal
       v-model:open="modal.open"
@@ -302,7 +302,8 @@ onMounted(reload)
 <style scoped>
 .ws-page { padding-top: var(--space-1); }
 .page-title { display: flex; align-items: center; gap: var(--space-1-75); }
-.ws-table { background: var(--mcp-white); border-radius: 10px; overflow: hidden; }
+.ws-table { background: var(--mcp-white); }
+.table-card { padding: 0; overflow: hidden; }
 .ws-name { font-weight: 600; color: var(--mcp-text-strong); font-size: var(--font-size-base); }
 .ws-id { font-size: var(--font-size-2xs); color: var(--mcp-text-muted); font-family: 'JetBrains Mono', Consolas, monospace; }
 .chips { display: flex; flex-wrap: wrap; gap: var(--space-1); }

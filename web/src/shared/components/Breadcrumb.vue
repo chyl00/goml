@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // 面包屑：首页 / 分组 / 当前页面（语义化 nav + ol，支持键盘与屏幕阅读器）
+// 渲染在顶栏左侧；移动端仅保留当前页标题，避免挤压顶栏操作区。
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { MENU } from '@/shared/auth/permission'
@@ -21,13 +22,16 @@ const groupLabel = computed(() => {
 <template>
   <nav class="breadcrumb" aria-label="面包屑导航">
     <ol class="crumb-list">
-      <li><RouterLink to="/dashboard">首页</RouterLink></li>
+      <li class="crumb-home"><RouterLink to="/dashboard">首页</RouterLink></li>
       <template v-if="groupLabel && groupLabel !== title">
-        <li class="sep" aria-hidden="true">/</li>
+        <li class="sep sep-home" aria-hidden="true">/</li>
         <li class="crumb-group">{{ groupLabel }}</li>
+        <li class="sep sep-group" aria-hidden="true">/</li>
       </template>
-      <li class="sep" aria-hidden="true">/</li>
-      <li><span class="current" aria-current="page">{{ title }}</span></li>
+      <template v-else>
+        <li class="sep sep-home" aria-hidden="true">/</li>
+      </template>
+      <li class="crumb-current"><span class="current" aria-current="page">{{ title }}</span></li>
     </ol>
   </nav>
 </template>
@@ -36,38 +40,46 @@ const groupLabel = computed(() => {
 .breadcrumb {
   display: flex;
   align-items: center;
-  width: 100%;
-  max-width: 1600px;
-  margin: 0 auto;
-  padding: var(--space-3) var(--space-6) 0;
-  min-height: 40px;
-  font-size: var(--font-size-base);
+  min-width: 0;
   color: var(--mcp-text-muted);
 }
 .crumb-list {
   list-style: none;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2);
+  flex-wrap: nowrap;
+  gap: 8px;
   margin: 0;
   padding: 0;
   min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
 }
+.crumb-list li { flex-shrink: 0; }
 .crumb-list a {
-  color: var(--mcp-text-secondary);
+  color: var(--mcp-text-muted);
   text-decoration: none;
+  transition: color 0.15s ease;
 }
-.crumb-list a:hover { color: var(--mcp-primary); text-decoration: underline; }
-.sep { color: var(--mcp-text-muted); }
+.crumb-list a:hover { color: var(--mcp-primary); }
+.sep { color: #cbd5e1; font-size: 12px; }
 .crumb-group { color: var(--mcp-text-secondary); }
-.current { color: var(--mcp-text-strong); font-weight: 500; }
-
-@media (max-width: 1024px) {
-  .breadcrumb { padding: var(--space-3) var(--space-5) 0; }
+.crumb-current { min-width: 0; flex-shrink: 1; }
+.current {
+  display: block;
+  color: var(--mcp-text-strong);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 320px;
 }
+
 @media (max-width: 768px) {
-  .breadcrumb { padding: var(--space-2) var(--space-3) 0; font-size: var(--font-size-xs); }
-  .crumb-group, .crumb-group + .sep { display: none; }
+  .crumb-list { font-size: 14px; gap: 6px; }
+  .crumb-home,
+  .crumb-group,
+  .sep { display: none; }
+  .current { font-weight: 600; max-width: 42vw; }
 }
 </style>

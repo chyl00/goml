@@ -12,6 +12,8 @@ import type {
 import StatCards, { type StatCardItem } from '@/shared/components/StatCards.vue'
 import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
+import ResourceSelect from '@/shared/components/ResourceSelect.vue'
+import { mergeOptions, stringOptions } from '@/shared/options/formOptions'
 import { useFormModal, notifyOk } from '@/shared/composables/useFormModal'
 import { useList } from '@/shared/composables/useCrud'
 import { useAuthStore } from '@/stores/auth'
@@ -78,11 +80,18 @@ async function loadModels() {
   }
 }
 
-const modelOptions = computed(() =>
+const modelOptions = computed(() => mergeOptions(
   models.value
     .filter((m) => (m.routes ?? []).length > 0)
-    .map((m) => ({ value: m.id })),
-)
+    .map((m) => ({ value: m.id, label: `${m.id}（已配置可用路由）` })),
+  stringOptions(data.value.map((e) => e.model), (v) => `${v}（历史评测模型）`),
+).filter((opt, idx, arr) => arr.findIndex((x) => x.value === opt.value) === idx))
+
+function filterLabelOption(input: string, option: { label?: unknown; value?: unknown }): boolean {
+  const q = input.trim().toLowerCase()
+  if (!q) return true
+  return String(option.label ?? '').toLowerCase().includes(q) || String(option.value ?? '').toLowerCase().includes(q)
+}
 
 // ---- 统计卡片 ----
 function formatCost(cost?: number): string {
@@ -247,6 +256,7 @@ onMounted(() => {
       :data-source="data"
       :loading="loading"
       :error="error"
+      :show-header="false"
       :pagination="{ pageSize: 10, showSizeChanger: false }"
       row-key="id"
       :empty-text="modelFilter ? '该模型暂无评测任务' : '暂无评测任务'"
@@ -256,17 +266,16 @@ onMounted(() => {
       @empty-action="openCreate"
     >
       <template #toolbar>
-        <a-input
+        <ResourceSelect
           v-model:value="modelFilter"
-          allow-clear
-          placeholder="按模型 ID 筛选"
+          :options="modelOptions"
+          placeholder="按模型筛选（可搜索）"
           class="filter-input"
-          aria-label="按模型 ID 筛选评测任务"
-          @press-enter="search"
-        >
-          <template #prefix><SearchOutlined aria-hidden="true" /></template>
-        </a-input>
-        <a-button @click="search">查询</a-button>
+          aria-label="按模型筛选评测任务"
+        />
+        <a-button @click="search">
+          <SearchOutlined aria-hidden="true" /> 查询
+        </a-button>
         <a-button :loading="loading" @click="reload(50)">
           <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
         </a-button>
@@ -331,7 +340,8 @@ onMounted(() => {
             id="eval-model"
             v-model:value="form.model"
             :options="modelOptions"
-            placeholder="选择或输入模型 ID（如 qwen-plus）"
+            :filter-option="filterLabelOption"
+            placeholder="选择已有模型，或输入其他模型 ID（如 qwen-plus）"
             class="w-full"
           />
           <span class="form-hint">仅列出已配置可用路由的模型，也可手动输入其他模型 ID。</span>
@@ -476,7 +486,7 @@ onMounted(() => {
   font-weight: 700; color: var(--mcp-text-strong); letter-spacing: -0.01em;
 }
 .eval-sub { margin: var(--space-1-5) 0 0; font-size: var(--font-size-base); color: var(--mcp-text-soft); max-width: 78ch; line-height: 1.6; }
-.filter-input { width: 240px; max-width: 100%; }
+.filter-input { width: 260px; max-width: 100%; }
 .toolbar-spacer { flex: 1; }
 .muted { color: var(--mcp-text-muted); }
 .form-stack { display: flex; flex-direction: column; gap: var(--space-3); }

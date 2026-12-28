@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  LogoutOutlined, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, UserOutlined,
+  DownOutlined, LogoutOutlined, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined,
 } from '@ant-design/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { viewportMode, type ViewportMode } from '@/shared/utils/responsive'
@@ -27,6 +27,14 @@ const collapsed = ref(window.innerWidth <= 1024)
 const mobileOpen = ref(false)
 const announcement = ref('')
 const isMobile = computed(() => viewport.value === 'mobile')
+
+const usernameText = computed(() => auth.user?.username || '未登录')
+const userInitial = computed(() => (auth.user?.username || '?').slice(0, 1).toUpperCase())
+const roleText = computed(() => {
+  if (auth.isDevMode) return 'DEV'
+  const roles = auth.user?.roles ?? []
+  return roles.length ? roles.join(' / ') : ''
+})
 
 function onResize() {
   const nextWidth = window.innerWidth
@@ -67,9 +75,10 @@ function onDocKeydown(e: KeyboardEvent) {
   }
 }
 
-// 路由切换：关闭移动端抽屉、同步读屏播报，并把焦点移到主内容区（SPA 可访问性）
+// 路由切换：关闭移动端抽屉与用户菜单、同步读屏播报，并把焦点移到主内容区（SPA 可访问性）
 watch(() => route.path, async () => {
   mobileOpen.value = false
+  userMenuOpen.value = false
   const title = route.meta.title || '页面'
   announcement.value = `${title} 已加载`
   await nextTick()
@@ -104,12 +113,6 @@ async function logout() {
     },
   })
 }
-
-const roleText = computed(() => {
-  if (auth.isDevMode) return 'DEV'
-  const roles = auth.user?.roles ?? []
-  return roles.length ? roles.join(' / ') : ''
-})
 </script>
 
 <template>
@@ -138,7 +141,7 @@ const roleText = computed(() => {
     <AppNavDrawer
       v-if="isMobile && drawerMounted"
       v-model:open="mobileOpen"
-      :width="272"
+      :width="280"
     />
 
     <div class="app-main">
@@ -154,28 +157,36 @@ const roleText = computed(() => {
         >
           <MenuOutlined aria-hidden="true" />
         </button>
-        <div class="topbar-heading">
-          <h1 class="topbar-title">{{ route.meta.title || '工作台' }}</h1>
-          <span v-if="roleText" class="role-badge" :class="{ dev: auth.isDevMode }">{{ roleText }}</span>
+        <div class="topbar-context">
+          <Breadcrumb />
         </div>
         <div class="topbar-right">
           <NotificationBell />
+          <span class="topbar-divider" aria-hidden="true" />
           <div ref="userMenuWrap" class="user-menu-wrap">
             <button
               type="button"
               class="user-btn"
-              :aria-label="`账号菜单：${auth.user?.username || '未登录'}`"
+              :aria-label="`账号菜单：${usernameText}`"
               aria-haspopup="menu"
               :aria-expanded="userMenuOpen"
               aria-controls="user-menu-panel"
               @click="userMenuOpen = !userMenuOpen"
             >
-              <UserOutlined aria-hidden="true" />
-              <span class="user-name">{{ auth.user?.username || '未登录' }}</span>
+              <span class="user-avatar" aria-hidden="true">{{ userInitial }}</span>
+              <span class="user-copy">
+                <span class="user-name">{{ usernameText }}</span>
+                <span v-if="roleText" class="user-role">{{ roleText }}</span>
+              </span>
+              <DownOutlined class="user-caret" aria-hidden="true" />
             </button>
             <div v-if="userMenuOpen" id="user-menu-panel" class="user-pop" role="menu" aria-label="账号菜单">
-              <div class="user-meta" role="presentation">
-                {{ auth.user?.username }} · {{ auth.user?.roles?.join(', ') }}
+              <div class="user-pop-head" role="presentation">
+                <span class="user-pop-avatar" aria-hidden="true">{{ userInitial }}</span>
+                <div class="user-pop-meta">
+                  <strong>{{ usernameText }}</strong>
+                  <span>{{ roleText || '已登录' }}</span>
+                </div>
               </div>
               <button type="button" class="user-menu-item danger" role="menuitem" @click="logout">
                 <LogoutOutlined aria-hidden="true" /> 退出登录
@@ -186,7 +197,6 @@ const roleText = computed(() => {
       </header>
 
       <main id="main-content" class="content" tabindex="-1">
-        <Breadcrumb />
         <router-view v-slot="{ Component }">
           <transition name="fade" mode="out-in">
             <component :is="Component" />
@@ -214,17 +224,15 @@ const roleText = computed(() => {
 }
 .sidebar.collapsed { width: var(--mcp-sidebar-w-collapsed); }
 .sidebar-inner { height: 100%; position: relative; display: flex; flex-direction: column; }
-.sidebar-inner :deep(.nav-scroll) { padding-bottom: var(--space-13); }
-.sidebar-inner :deep(.app-nav:not(.collapsed)) { padding-bottom: var(--space-12); }
 .collapse-btn {
   position: absolute;
-  bottom: var(--space-2);
+  bottom: 8px;
   left: 50%;
   transform: translateX(-50%);
   width: 34px;
   height: 34px;
   border: 1px solid var(--mcp-sidebar-border);
-  border-radius: var(--mcp-radius);
+  border-radius: 10px;
   background: var(--mcp-surface);
   color: var(--mcp-sidebar-text);
   cursor: pointer;
@@ -232,118 +240,156 @@ const roleText = computed(() => {
   align-items: center;
   justify-content: center;
   font-size: var(--font-size-md);
-  box-shadow: var(--mcp-shadow-card);
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
-.collapse-btn:hover { background: var(--mcp-sidebar-hover-bg); color: var(--mcp-primary); }
+.collapse-btn:hover { background: var(--mcp-sidebar-hover-bg); color: var(--mcp-primary); border-color: var(--mcp-primary-border-soft); }
 
 .app-main { min-width: 0; flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .topbar {
+  position: relative;
+  z-index: 100;
   height: var(--mcp-topbar-h);
   flex-shrink: 0;
   background: var(--mcp-topbar-surface);
-  backdrop-filter: blur(var(--mcp-backdrop-blur));
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: 0 var(--space-5);
+  padding: 0 var(--space-6);
   border-bottom: 1px solid var(--mcp-border);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
 }
-.topbar-heading { flex: 1; display: flex; align-items: center; gap: var(--space-2-5); min-width: 0; }
-.topbar-title {
-  margin: 0;
-  font-size: var(--font-size-md-plus);
-  font-weight: 600;
-  color: var(--mcp-text-strong);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.role-badge {
-  flex-shrink: 0;
-  font-size: var(--font-size-2xs);
-  line-height: 18px;
-  padding: 0 var(--space-1-75);
-  border-radius: 9px;
-  background: var(--mcp-surface-hover);
-  color: var(--mcp-text-secondary);
-  border: 1px solid var(--mcp-border);
-  white-space: nowrap;
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.role-badge.dev { background: var(--mcp-warning-bg); color: var(--mcp-warning-dark); border-color: var(--mcp-warning-border); font-weight: 600; }
+.topbar-context { flex: 1; min-width: 0; display: flex; align-items: center; }
 .topbar-right { display: flex; align-items: center; gap: var(--space-1); flex-shrink: 0; }
+.topbar-divider { width: 1px; height: 22px; margin: 0 var(--space-2); background: var(--mcp-border); flex-shrink: 0; }
 .user-menu-wrap { position: relative; }
 .user-btn {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1-5);
-  height: 36px;
+  gap: 10px;
+  height: 44px;
+  max-width: 216px;
+  padding: 4px 8px 4px 6px;
   border: none;
-  border-radius: 8px;
+  border-radius: 12px;
   background: transparent;
   color: var(--mcp-text);
-  font-size: var(--font-size-base);
-  padding: var(--space-1) var(--space-2);
-  max-width: 200px;
   cursor: pointer;
+  transition: background 0.15s ease;
 }
-.user-btn:hover { background: var(--mcp-surface-hover); }
+.user-btn:hover,
+.user-btn[aria-expanded='true'] { background: var(--mcp-surface-hover); }
+.user-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--mcp-brand-gradient);
+  color: var(--mcp-white);
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 4px 10px -4px rgba(37, 99, 235, 0.5);
+}
+.user-copy { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1px; min-width: 0; line-height: 1.3; }
+.user-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--mcp-text-strong);
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.35;
+}
+.user-role {
+  font-size: 11px;
+  color: var(--mcp-text-muted);
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.35;
+}
+.user-caret { font-size: 10px; color: #94a3b8; flex-shrink: 0; transition: transform 0.15s ease; }
+.user-btn[aria-expanded='true'] .user-caret { transform: rotate(180deg); }
 .user-pop {
   position: absolute;
   right: 0;
-  top: calc(100% + 6px);
+  top: calc(100% + 8px);
   z-index: 1200;
-  min-width: 180px;
-  background: var(--mcp-surface, var(--mcp-white));
+  min-width: 228px;
+  background: var(--mcp-surface);
   border: 1px solid var(--mcp-border);
-  border-radius: var(--mcp-radius, 8px);
-  box-shadow: var(--shadow-2);
-  padding: var(--space-1-5);
+  border-radius: 14px;
+  box-shadow: var(--mcp-shadow-float);
+  padding: 8px;
 }
-.user-meta {
-  padding: var(--space-1-5) var(--space-2-5);
-  font-size: var(--font-size-xs);
-  color: var(--mcp-text-soft);
+.user-pop-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 12px;
+  margin-bottom: 6px;
   border-bottom: 1px solid var(--mcp-border-soft);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 220px;
 }
+.user-pop-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: var(--mcp-brand-gradient);
+  color: var(--mcp-white);
+  font-size: 14px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.user-pop-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.user-pop-meta strong { font-size: 14px; font-weight: 600; color: var(--mcp-text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+.user-pop-meta span { font-size: 12px; color: var(--mcp-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
 .user-menu-item {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: 8px;
   width: 100%;
-  padding: var(--space-2) var(--space-2-5);
-  margin-top: var(--space-1);
+  padding: 9px 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: 9px;
   background: transparent;
   color: var(--mcp-danger-strong);
-  font-size: var(--font-size-base);
+  font-size: 13.5px;
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
 }
 .user-menu-item:hover { background: var(--mcp-danger-soft); }
-.user-name { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
 .menu-btn {
   width: 36px;
   height: 36px;
   flex-shrink: 0;
   border: 1px solid var(--mcp-border);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--mcp-surface);
   color: var(--mcp-text);
-  font-size: var(--font-size-lg);
+  font-size: 16px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
-.content { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background:
+    radial-gradient(900px 420px at 88% -8%, rgba(99, 102, 241, 0.07), transparent 62%),
+    radial-gradient(720px 380px at 8% 0%, rgba(37, 99, 235, 0.055), transparent 60%),
+    var(--mcp-bg);
+}
 .content:focus { outline: none; }
 
 :global(.app-nav-drawer .ant-drawer-body) {
@@ -351,6 +397,7 @@ const roleText = computed(() => {
   overflow: hidden;
   background: var(--mcp-sidebar);
 }
+:global(.app-nav-drawer .app-nav) { padding-bottom: 0 !important; }
 
 @media (max-width: 1024px) {
   .topbar { padding: 0 var(--space-4); }
@@ -358,9 +405,9 @@ const roleText = computed(() => {
 
 @media (max-width: 768px) {
   .topbar { padding: 0 var(--space-3); gap: var(--space-2); }
-  .topbar-title { font-size: var(--font-size-md-plus); }
-  .role-badge { display: none; }
-  .user-name { max-width: 72px; }
-  .user-btn { padding: var(--space-1) var(--space-1-5); }
+  .topbar-divider { display: none; }
+  .user-btn { padding: 2px; height: 36px; border-radius: 10px; }
+  .user-copy, .user-caret { display: none; }
+  .user-avatar { width: 32px; height: 32px; }
 }
 </style>

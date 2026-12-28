@@ -1,27 +1,31 @@
 <script setup lang="ts">
 // 消息通知铃铛：未读角标 + 轻量原生下拉面板（管理员从审计日志获取近 10 条操作动态）。
 // 权限感知：无 audit:view 权限时不发起 /audit 请求，避免非管理员控制台出现 403 错误。
-// 使用原生 button/div 替代 a-dropdown/a-badge，避免首屏加载 vc-trigger/dom-align 运行时。
+// 交互原则：打开面板不自动清空未读；点击“全部已读”仅更新已读状态，不删除记录。
 import { computed, onMounted, onUnmounted, ref, nextTick } from 'vue'
 import { RouterLink } from 'vue-router'
-import { BellOutlined } from '@ant-design/icons-vue'
+import { ArrowRightOutlined, BellOutlined } from '@ant-design/icons-vue'
 import { apiGet } from '@/shared/api/endpoints'
 import { ApiError } from '@/shared/api/client'
 import { useAuthStore } from '@/stores/auth'
 import type { AuditLog } from '@/shared/types'
+import { formatDateTimeTitle, formatRelativeTime } from '@/shared/utils/format'
+import { auditActionLabel, auditResourceLabel, auditTone, type AuditTone } from '@/shared/utils/audit'
 
 interface Notice {
-  id: number
+  id: string | number
   title: string
   content: string
   time: string
   read: boolean
+  tone: AuditTone
 }
 
 const SEEN_KEY = 'mcp_notif_seen_at'
 const auth = useAuthStore()
 
 const wrapRef = ref<HTMLElement | null>(null)
+const panelRef = ref<HTMLElement | null>(null)
 const btnRef = ref<HTMLButtonElement | null>(null)
 const open = ref(false)
 const notices = ref<Notice[]>([])
@@ -47,6 +51,26 @@ function writeSeenAt(ts: number) {
   }
 }
 
+function shortId(value: string): string {
+  return value.length > 16 ? `${value.slice(0, 12)}…` : value
+}
+
+function toNotice(log: AuditLog, index: number): Notice {
+  const seenAt = readSeenAt()
+  const ts = Date.parse(log.createdAt ?? '')
+  const actor = log.actor || '系统'
+  const resource = auditResourceLabel(log.resource ?? log.resourceType)
+  const suffix = log.resourceId ? ` · ${shortId(log.resourceId)}` : ''
+  return {
+    id: log.id ?? `${log.createdAt ?? 'notice'}-${index}`,
+    title: auditActionLabel(log.action),
+    content: `${actor} · ${resource}${suffix}`,
+    time: log.createdAt ?? '',
+    read: !Number.isFinite(ts) || ts <= seenAt,
+    tone: auditTone(log.action),
+  }
+}
+
 async function loadNotices() {
   error.value = null
   if (!canAudit.value) {
@@ -58,17 +82,7 @@ async function loadNotices() {
   loading.value = true
   try {
     const logs = await apiGet.audit(10)
-    const seenAt = readSeenAt()
-    notices.value = logs.map((log: AuditLog) => {
-      const ts = Date.parse(log.createdAt ?? '')
-      return {
-        id: log.id ?? Math.random(),
-        title: log.action ?? '操作',
-        content: `${log.actor ?? '系统'} ${log.resourceType ?? ''}`.trim(),
-        time: log.createdAt ?? '',
-        read: !Number.isFinite(ts) || ts <= seenAt,
-      }
-    })
+    notices.value = logs.map(toNotice)
   } catch (e) {
     if (e instanceof ApiError && e.code === 403) {
       unavailable.value = true
@@ -106,28 +120,17 @@ function onDocKeydown(e: KeyboardEvent) {
 
 async function toggle() {
   open.value = !open.value
-  if (open.value) {
-    markAllRead()
-    await nextTick()
-    wrapRef.value?.querySelector<HTMLElement>('.notif-clear')?.focus()
-  }
+  if (!open.value) return
+  await nextTick()
+  panelRef.value?.focus()
 }
 
 function markAllRead() {
-  let changed = false
+  if (!unread.value) return
   notices.value.forEach((n) => {
-    if (!n.read) {
-      n.read = true
-      changed = true
-    }
+    n.read = true
   })
-  if (changed || !readSeenAt()) writeSeenAt(Date.now())
-}
-
-function clearAll() {
-  notices.value = []
   writeSeenAt(Date.now())
-  btnRef.value?.focus()
 }
 </script>
 
@@ -137,6 +140,7 @@ function clearAll() {
       ref="btnRef"
       type="button"
       class="bell-btn"
+      :class="{ active: open }"
       :aria-label="unread ? `消息通知，${unread} 条未读` : '消息通知'"
       title="消息通知"
       aria-haspopup="dialog"
@@ -147,27 +151,69 @@ function clearAll() {
       <BellOutlined aria-hidden="true" />
       <span v-if="unread" class="notif-badge" aria-hidden="true">{{ unread > 99 ? '99+' : unread }}</span>
     </button>
-    <div v-if="open" id="notif-panel" class="notif-panel" role="dialog" aria-label="消息通知">
+    <div
+      v-if="open"
+      id="notif-panel"
+      ref="panelRef"
+      class="notif-panel"
+      role="dialog"
+      aria-label="消息通知"
+      tabindex="-1"
+      @keydown.esc.stop
+    >
       <div class="notif-head">
-        <span>消息通知</span>
-        <button v-if="notices.length" type="button" class="notif-clear" @click="clearAll">全部已读</button>
+        <div class="notif-head-copy">
+          <span class="notif-head-title">消息通知</span>
+          <span class="notif-head-count" :class="{ 'has-unread': unread > 0 }">
+            {{ unread > 0 ? `${unread} 条未读` : '已全部读完' }}
+          </span>
+        </div>
+        <button type="button" class="notif-clear" :disabled="!unread" @click="markAllRead">
+          {{ unread > 0 ? '全部已读' : '已全部读完' }}
+        </button>
       </div>
-      <div v-if="loading" class="notif-state" role="status">加载中…</div>
+      <div v-if="loading" class="notif-state" role="status">
+        <span class="notif-spinner" aria-hidden="true"></span>
+        <span>正在同步最新动态…</span>
+      </div>
       <div v-else-if="error" class="notif-error" role="alert">
         <span>{{ error }}</span>
         <button type="button" class="notif-retry" @click="loadNotices">重试</button>
       </div>
-      <div v-else-if="unavailable" class="notif-state">当前角色暂无通知权限</div>
-      <div v-else-if="!notices.length" class="notif-state">暂无通知</div>
+      <div v-else-if="unavailable" class="notif-state">
+        <BellOutlined class="notif-state-icon" aria-hidden="true" />
+        <span>当前角色暂无通知权限</span>
+      </div>
+      <div v-else-if="!notices.length" class="notif-state">
+        <BellOutlined class="notif-state-icon" aria-hidden="true" />
+        <span class="notif-state-title">暂无新动态</span>
+        <span class="notif-state-sub">平台操作与系统事件会显示在这里</span>
+      </div>
       <div v-else class="notif-list">
-        <div v-for="n in notices" :key="n.id" class="notif-item" :class="{ unread: !n.read }">
-          <div class="notif-title">{{ n.title }}</div>
-          <div class="notif-content">{{ n.content }}</div>
-          <div class="notif-time">{{ n.time }}</div>
-        </div>
+        <RouterLink
+          v-for="n in notices"
+          :key="n.id"
+          to="/audit"
+          class="notif-item"
+          :class="{ unread: !n.read }"
+          @click="open = false"
+        >
+          <span class="notif-dot" :class="`tone-${n.tone}`" aria-hidden="true"></span>
+          <span class="notif-body">
+            <span class="notif-row">
+              <span class="notif-title">{{ n.title }}</span>
+              <time class="notif-time" :datetime="n.time" :title="formatDateTimeTitle(n.time)">
+                {{ formatRelativeTime(n.time) }}
+              </time>
+            </span>
+            <span class="notif-content" :title="n.content">{{ n.content }}</span>
+          </span>
+        </RouterLink>
       </div>
       <div v-if="canAudit" class="notif-foot">
-        <RouterLink to="/audit" @click="open = false">查看审计日志</RouterLink>
+        <RouterLink to="/audit" @click="open = false">
+          查看全部审计日志 <ArrowRightOutlined aria-hidden="true" />
+        </RouterLink>
       </div>
     </div>
   </div>
@@ -177,117 +223,200 @@ function clearAll() {
 .notif-wrap { position: relative; display: inline-flex; }
 .bell-btn {
   position: relative;
-  width: 36px;
-  height: 36px;
+  width: 38px;
+  height: 38px;
   padding: 0;
-  border: none;
-  border-radius: 8px;
+  border: 1px solid transparent;
+  border-radius: 11px;
   background: transparent;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--mcp-text-secondary);
-  font-size: var(--font-size-lg);
+  font-size: 17px;
   cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
-.bell-btn:hover { background: var(--mcp-surface-hover); color: var(--mcp-text-strong); }
+.bell-btn:hover,
+.bell-btn.active {
+  background: var(--mcp-surface-hover);
+  color: var(--mcp-text-strong);
+  border-color: var(--mcp-border-soft);
+}
 .notif-badge {
   position: absolute;
   top: 1px;
-  right: 1px;
-  min-width: 15px;
-  height: 15px;
-  padding: 0 var(--space-0-75);
-  border-radius: 8px;
+  right: 0;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
   background: var(--mcp-danger);
   color: var(--mcp-white);
-  font-size: var(--font-size-3xs);
-  line-height: 15px;
-  font-weight: 600;
+  font-size: 10px;
+  line-height: 17px;
+  font-weight: 700;
   text-align: center;
   pointer-events: none;
+  box-shadow: 0 0 0 2px var(--mcp-surface);
 }
 .notif-panel {
   position: absolute;
   right: 0;
-  top: calc(100% + 8px);
+  top: calc(100% + 10px);
   z-index: 1200;
-  width: min(320px, calc(100vw - 20px));
-  background: var(--mcp-surface, var(--mcp-white));
+  width: min(390px, calc(100vw - 24px));
+  background: var(--mcp-surface);
   border: 1px solid var(--mcp-border);
-  border-radius: var(--mcp-radius, 8px);
-  box-shadow: var(--shadow-2);
+  border-radius: 16px;
+  box-shadow: var(--mcp-shadow-float);
   overflow: hidden;
 }
+.notif-panel:focus { outline: none; }
 .notif-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: var(--space-3) var(--space-4);
-  font-weight: 600;
-  border-bottom: 1px solid var(--mcp-border);
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--mcp-border-soft);
+  background: linear-gradient(180deg, #fff 0%, #fbfcff 100%);
 }
+.notif-head-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.notif-head-title { font-size: 15px; font-weight: 600; color: var(--mcp-text-strong); line-height: 1.4; }
+.notif-head-count { font-size: 11.5px; color: var(--mcp-text-muted); line-height: 1.4; }
+.notif-head-count.has-unread { color: var(--mcp-primary); font-weight: 500; }
 .notif-clear {
-  border: none;
-  background: transparent;
-  padding: var(--space-0-5) var(--space-1);
+  flex-shrink: 0;
+  border: 1px solid var(--mcp-border);
+  background: var(--mcp-surface);
+  padding: 5px 10px;
+  border-radius: 8px;
   color: var(--mcp-primary);
-  font-size: var(--font-size-xs);
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
-.notif-clear:hover { text-decoration: underline; }
+.notif-clear:hover:not(:disabled) { background: var(--mcp-primary-soft); border-color: var(--mcp-primary-border-soft); }
+.notif-clear:disabled { color: var(--mcp-text-muted); cursor: default; background: var(--mcp-surface-muted); border-color: var(--mcp-border-soft); }
 .notif-state {
-  padding: var(--space-6) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 36px 20px;
   text-align: center;
-  color: var(--mcp-text-soft);
-  font-size: var(--font-size-12-5);
+  color: var(--mcp-text-muted);
+  font-size: 13px;
 }
+.notif-state-icon { font-size: 26px; color: #cbd5e1; }
+.notif-state-title { font-size: 14px; font-weight: 600; color: var(--mcp-text-secondary); }
+.notif-state-sub { font-size: 12px; color: var(--mcp-text-muted); }
+.notif-spinner {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid var(--mcp-border);
+  border-top-color: var(--mcp-primary);
+  animation: notif-spin 0.8s linear infinite;
+}
+@keyframes notif-spin { to { transform: rotate(360deg); } }
 .notif-error {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-4);
+  gap: 10px;
+  padding: 24px 16px;
   color: var(--mcp-danger);
-  font-size: var(--font-size-12-5);
+  font-size: 13px;
 }
 .notif-retry {
-  padding: var(--space-0-75) var(--space-3);
+  padding: 5px 12px;
   border: 1px solid var(--mcp-border);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--mcp-white);
   color: var(--mcp-text);
-  font-size: var(--font-size-xs);
+  font-size: 12px;
   cursor: pointer;
 }
-.notif-list { max-height: 360px; overflow-y: auto; }
-.notif-item {
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--mcp-border-soft);
+.notif-retry:hover { border-color: var(--mcp-primary-border); color: var(--mcp-primary); }
+.notif-list {
+  max-height: min(430px, calc(100dvh - 190px));
+  overflow-y: auto;
+  padding: 6px;
 }
-.notif-item.unread { background: var(--mcp-surface-blue-soft); }
-.notif-item:last-child { border-bottom: none; }
+.notif-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 10px 9px;
+  border-radius: 10px;
+  text-decoration: none;
+  transition: background 0.15s ease;
+}
+.notif-item:hover { background: var(--mcp-surface-hover); }
+.notif-item.unread { background: #f4f8ff; }
+.notif-item.unread:hover { background: #edf4ff; }
+.notif-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-top: 6px;
+  flex-shrink: 0;
+  background: #94a3b8;
+}
+.notif-dot.tone-info { background: var(--mcp-primary); }
+.notif-dot.tone-success { background: var(--mcp-success); }
+.notif-dot.tone-warning { background: var(--mcp-warning); }
+.notif-dot.tone-danger { background: var(--mcp-danger); }
+.notif-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.notif-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
 .notif-title {
-  font-size: var(--font-size-sm);
+  font-size: 13px;
   font-weight: 500;
   color: var(--mcp-text);
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+.notif-item.unread .notif-title { font-weight: 600; color: var(--mcp-text-strong); }
+.notif-time { flex-shrink: 0; font-size: 11px; color: var(--mcp-text-muted); line-height: 1.4; }
 .notif-content {
-  font-size: var(--font-size-xs);
-  color: var(--mcp-text-soft);
-  margin-top: var(--space-1);
-}
-.notif-time {
-  font-size: var(--font-size-xs);
-  color: var(--mcp-text-soft);
-  margin-top: var(--space-1);
+  font-size: 12px;
+  color: var(--mcp-text-muted);
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .notif-foot {
-  padding: var(--space-2) var(--space-4);
+  padding: 10px 16px;
   border-top: 1px solid var(--mcp-border-soft);
+  background: var(--mcp-surface-muted);
   text-align: center;
-  font-size: var(--font-size-xs);
+  font-size: 12.5px;
 }
-.notif-foot a { color: var(--mcp-primary); text-decoration: none; }
+.notif-foot a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--mcp-primary);
+  font-weight: 500;
+  text-decoration: none;
+}
 .notif-foot a:hover { text-decoration: underline; }
+.notif-foot a :deep(svg) { font-size: 10px; }
+
+@media (max-width: 520px) {
+  .notif-panel {
+    position: fixed;
+    top: calc(var(--mcp-topbar-h) + 8px);
+    left: 12px;
+    right: 12px;
+    width: auto;
+  }
+  .notif-list { max-height: min(430px, calc(100dvh - 210px)); }
+}
 </style>

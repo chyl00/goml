@@ -1,16 +1,33 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import message from '@/shared/utils/message'
 import { apiGet, apiPost, apiDel } from '@/shared/api/endpoints'
 import { useList } from '@/shared/composables/useCrud'
 import { notifyOk, useFormModal } from '@/shared/composables/useFormModal'
 import { getErrorMessage } from '@/shared/utils/error'
-import type { Dataset, DatasetVersion, DatasetPreview } from '@/shared/types'
+import { formatDateTime } from '@/shared/utils/format'
+import type { Dataset, DatasetVersion, DatasetPreview, Project } from '@/shared/types'
+import { invalidateFormOptions, mergeOptions } from '@/shared/options/formOptions'
 import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
+import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
 const { loading, data, error, reload } = useList<Dataset>((limit = 50) => apiGet.datasets(limit))
+
+// 项目候选：与后端 /projects 可见范围一致，避免手填 projectId 出错。
+const projects = ref<Project[]>([])
+const projectOptions = computed(() => mergeOptions(
+  projects.value.map((p) => ({ value: p.id, label: p.name ? `${p.name}（${p.id}）` : p.id })),
+))
+async function loadProjects() {
+  try {
+    projects.value = await apiGet.projects(200)
+  } catch {
+    projects.value = []
+  }
+}
 
 const formatLabels: Record<string, string> = {
   jsonl: 'JSONL',
@@ -28,6 +45,7 @@ const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
       description: f.description.trim() || undefined,
     })
     notifyOk(`已注册数据集 ${ds.name}（ID: ${ds.id}）`)
+    invalidateFormOptions()
     await reload({ limit: 50, silent: true })
   },
 )
@@ -141,7 +159,10 @@ async function gotoPreviewPage(offset: number) {
 
 const previewTotalPages = computed(() => Math.max(1, Math.ceil((preview.value?.total ?? 0) / previewPageSize)))
 
-onMounted(() => reload({ limit: 50 }))
+onMounted(() => {
+  reload({ limit: 50 })
+  loadProjects()
+})
 </script>
 
 <template>
@@ -151,6 +172,7 @@ onMounted(() => reload({ limit: 50 }))
     :error="error"
     :pagination="{ pageSize: 20, showSizeChanger: true }"
     row-key="id"
+    description="注册数据集并上传 JSONL / CSV 版本，自动解析 Schema、行数、标签分布与坏行样本。"
     empty-text="暂无数据集"
     empty-hint="注册训练数据集，上传 JSONL/CSV 版本后即可在训练任务中引用"
     empty-action-text="注册数据集"
@@ -158,9 +180,13 @@ onMounted(() => reload({ limit: 50 }))
     @empty-action="open()"
   >
     <template #toolbar>
-      <a-button type="primary" @click="open()">注册数据集</a-button>
-      <a-button @click="reload({ limit: 50 })">刷新</a-button>
-      <span class="muted">内容存 MinIO datasets bucket；上传后自动解析 Schema、行数、标签分布与坏行样本。</span>
+      <span class="toolbar-spacer" />
+      <a-button :loading="loading" @click="reload({ limit: 50 })">
+        <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
+      </a-button>
+      <a-button type="primary" @click="open()">
+        <PlusOutlined aria-hidden="true" /> 注册数据集
+      </a-button>
     </template>
     <a-table-column key="name" title="数据集名称" data-index="name" :width="180" ellipsis />
     <a-table-column key="format" title="格式" data-index="format" :width="90">
@@ -168,18 +194,24 @@ onMounted(() => reload({ limit: 50 }))
     </a-table-column>
     <a-table-column key="latestVersion" title="最新版本" data-index="latestVersion" :width="100" />
     <a-table-column key="rowCount" title="行数" data-index="rowCount" :width="90" />
-    <a-table-column key="createdAt" title="创建时间" data-index="createdAt" :width="170" />
+    <a-table-column key="createdAt" title="创建时间" data-index="createdAt" :width="170">
+      <template #default="{ record }">
+        <span :title="record.createdAt">{{ formatDateTime(record.createdAt) }}</span>
+      </template>
+    </a-table-column>
     <a-table-column key="actions" title="操作" :width="230" fixed="right">
       <template #default="{ record }">
-        <a-button type="link" size="small" @click="openUpload(record)">上传版本</a-button>
-        <a-button type="link" size="small" @click="openVersions(record)">版本</a-button>
-        <a-button
-          type="link"
-          size="small"
-          danger
-          :loading="deletingId === record.id"
-          @click="remove(record)"
-        >删除</a-button>
+        <a-space size="small">
+          <a-button type="link" size="small" @click="openUpload(record)">上传版本</a-button>
+          <a-button type="link" size="small" @click="openVersions(record)">版本</a-button>
+          <a-button
+            type="link"
+            size="small"
+            danger
+            :loading="deletingId === record.id"
+            @click="remove(record)"
+          >删除</a-button>
+        </a-space>
       </template>
     </a-table-column>
 
@@ -192,8 +224,13 @@ onMounted(() => reload({ limit: 50 }))
       <a-form-item label="名称" required>
         <a-input v-model:value="form.name" placeholder="如：squad-train" />
       </a-form-item>
-      <a-form-item label="项目 ID">
-        <a-input v-model:value="form.projectId" placeholder="留空 = 未绑定项目（仅创建者/管理员可见）" />
+      <a-form-item label="所属项目（可选）">
+        <ResourceSelect
+          v-model:value="form.projectId"
+          :options="projectOptions"
+          placeholder="留空 = 未绑定项目（仅创建者/管理员可见）"
+        />
+        <div class="muted" style="margin-top: 4px">绑定项目后，项目 owner 与成员均可访问该数据集。</div>
       </a-form-item>
       <a-form-item label="说明">
         <a-textarea v-model:value="form.description" :rows="2" placeholder="数据集用途、来源、许可协议等" />
@@ -238,7 +275,11 @@ onMounted(() => reload({ limit: 50 }))
               <StatusTag :phase="record.status === 'ready' ? 'completed' : 'failed'" />
             </template>
           </a-table-column>
-          <a-table-column key="createdAt" title="上传时间" data-index="createdAt" />
+          <a-table-column key="createdAt" title="上传时间" data-index="createdAt">
+            <template #default="{ record }">
+              <span :title="record.createdAt">{{ formatDateTime(record.createdAt) }}</span>
+            </template>
+          </a-table-column>
         </a-table>
       </a-spin>
 
@@ -282,7 +323,7 @@ onMounted(() => reload({ limit: 50 }))
   margin-bottom: 8px;
 }
 .error-text {
-  color: #ff7875;
+  color: var(--mcp-danger-text);
   font-size: 12px;
 }
 .preview-pager {
@@ -290,7 +331,7 @@ onMounted(() => reload({ limit: 50 }))
   text-align: right;
 }
 .muted {
-  color: rgba(0, 0, 0, 0.45);
+  color: var(--mcp-text-muted);
   font-size: 12px;
 }
 </style>

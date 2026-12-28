@@ -6,7 +6,7 @@ import {
   ApiOutlined, AppstoreOutlined, ApartmentOutlined, AuditOutlined, CheckCircleOutlined, CloudServerOutlined, CloseOutlined,
   CodeOutlined, DashboardOutlined, DatabaseOutlined, DownloadOutlined, EditOutlined,
   ExperimentOutlined, FileSearchOutlined, FolderOpenOutlined, FolderOutlined, GithubOutlined,
-  KeyOutlined, LineChartOutlined, ProjectOutlined, RobotOutlined, RocketOutlined,
+  LineChartOutlined, LockOutlined, ProjectOutlined, RobotOutlined, RocketOutlined,
   SafetyCertificateOutlined, SafetyOutlined, SettingOutlined, ThunderboltOutlined, UserOutlined,
 } from '@ant-design/icons-vue'
 import { useAuthStore } from '@/stores/auth'
@@ -34,7 +34,7 @@ const ICON_MAP: Record<string, Component> = {
   DashboardOutlined, RocketOutlined, ThunderboltOutlined, CheckCircleOutlined,
   LineChartOutlined, ApartmentOutlined, ApiOutlined, ExperimentOutlined,
   AppstoreOutlined, FolderOpenOutlined, DatabaseOutlined, DownloadOutlined, FolderOutlined,
-  GithubOutlined, EditOutlined, RobotOutlined, ProjectOutlined, KeyOutlined,
+  GithubOutlined, EditOutlined, RobotOutlined, ProjectOutlined, LockOutlined,
   FileSearchOutlined, SafetyOutlined, UserOutlined, SafetyCertificateOutlined,
   SettingOutlined, CodeOutlined, AuditOutlined,
 }
@@ -74,7 +74,7 @@ const sections = computed(() => {
       <span class="brand-mark" aria-hidden="true"><CloudServerOutlined /></span>
       <div v-if="!collapsed" class="brand-copy">
         <span class="brand-text">Mini ML Platform</span>
-        <span class="brand-sub">Model Studio Console</span>
+        <span class="brand-sub">MaaS Console</span>
       </div>
       <button v-if="showClose" type="button" class="nav-close" aria-label="关闭导航菜单" @click="$emit('close')">
         <CloseOutlined aria-hidden="true" />
@@ -136,10 +136,12 @@ const sections = computed(() => {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--mcp-sidebar);
+  background: linear-gradient(180deg, #fbfcff 0%, #f8faff 100%);
   color: var(--mcp-sidebar-text);
   border-right: 1px solid var(--mcp-sidebar-border);
   overflow: hidden;
+  /* 底部为桌面折叠按钮预留空间，避免按钮覆盖底部卡片 */
+  padding-bottom: 48px;
 }
 .nav-brand {
   height: var(--mcp-topbar-h);
@@ -147,53 +149,53 @@ const sections = computed(() => {
   display: flex;
   align-items: center;
   gap: var(--space-2-5);
-  padding: 0 var(--space-4);
+  padding: 0 18px;
   border-bottom: 1px solid var(--mcp-sidebar-border);
   white-space: nowrap;
 }
 .app-nav.collapsed .nav-brand { padding: 0; justify-content: center; }
 .brand-mark {
-  width: 34px;
-  height: 34px;
-  border-radius: var(--mcp-radius-lg);
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
   background: var(--mcp-brand-gradient);
   color: var(--mcp-white);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: var(--font-size-xl);
+  font-size: 19px;
   flex-shrink: 0;
-  box-shadow: var(--mcp-shadow-card);
+  box-shadow: 0 8px 18px -8px rgba(37, 99, 235, 0.65);
 }
 .brand-copy {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  gap: var(--space-0-5);
+  gap: 1px;
 }
 .brand-text {
-  font-size: var(--font-size-md);
+  font-size: 15px;
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
   color: var(--mcp-sidebar-text-strong);
   overflow: hidden;
   text-overflow: ellipsis;
-  line-height: 1.2;
+  line-height: 1.35;
 }
 .brand-sub {
-  font-size: var(--font-size-9);
+  font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--mcp-sidebar-label);
-  line-height: 1.2;
+  line-height: 1.35;
 }
 .nav-close {
   margin-left: auto;
   width: 32px;
   height: 32px;
   border: none;
-  border-radius: var(--mcp-radius);
+  border-radius: 9px;
   background: transparent;
   color: var(--mcp-sidebar-text);
   display: inline-flex;
@@ -208,78 +210,93 @@ const sections = computed(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--space-2) 0 var(--space-4);
+  padding: 10px 0 12px;
   scrollbar-width: thin;
+  scrollbar-color: #dbe3ee transparent;
 }
-.nav-group + .nav-group { margin-top: var(--space-1); }
-.nav-group-top { padding-bottom: var(--space-1); }
+.nav-group + .nav-group { margin-top: 4px; }
+.nav-group-top { padding-bottom: 2px; }
 .nav-group-label {
-  padding: var(--space-3) var(--space-4) var(--space-1);
-  font-size: var(--font-size-2xs);
+  padding: 14px 18px 6px;
+  font-size: 11px;
   font-weight: 600;
-  line-height: 16px;
+  line-height: 1.5;
   color: var(--mcp-sidebar-label);
-  letter-spacing: 0.03em;
+  letter-spacing: 0.08em;
   white-space: nowrap;
 }
 .nav-list {
   list-style: none;
   margin: 0;
-  padding: 0 var(--space-2);
+  padding: 0 12px;
   display: flex;
   flex-direction: column;
-  gap: var(--space-0-5);
+  gap: 2px;
 }
-.app-nav.collapsed .nav-list { padding: 0 var(--space-2); align-items: center; }
+.app-nav.collapsed .nav-list { padding: 0 12px; align-items: center; }
 
 .nav-item {
   display: flex;
   align-items: center;
-  gap: var(--space-2-5);
-  height: 38px;
-  padding: 0 var(--space-3);
-  border-radius: var(--mcp-radius);
+  gap: 10px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
   color: var(--mcp-sidebar-text);
   text-decoration: none;
   font-size: var(--font-size-base);
   font-weight: 500;
-  line-height: 1;
+  line-height: 1.5;
   position: relative;
   transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 .nav-item:hover { background: var(--mcp-sidebar-hover-bg); color: var(--mcp-sidebar-text-strong); }
 .nav-item.active {
-  background: var(--mcp-sidebar-active-bg);
+  background: linear-gradient(90deg, #e8f0ff 0%, #f1f5ff 100%);
   color: var(--mcp-sidebar-active-text);
   font-weight: 600;
-  box-shadow: inset 0 0 0 1px var(--mcp-border-indigo-soft);
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.1);
 }
 .nav-item.active::before {
   content: '';
   position: absolute;
   left: 0;
-  top: 8px;
-  bottom: 8px;
+  top: 9px;
+  bottom: 9px;
   width: 3px;
   border-radius: 0 3px 3px 0;
   background: var(--mcp-primary);
 }
-.nav-icon { font-size: var(--font-size-md-plus); flex-shrink: 0; }
-.nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-icon { font-size: 17px; flex-shrink: 0; opacity: 0.88; }
+.nav-item.active .nav-icon { opacity: 1; }
+.nav-label {
+  min-width: 0;
+  display: block;
+  line-height: 1.5;
+  padding-block: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
-.app-nav.collapsed .nav-item { width: 44px; padding: 0; justify-content: center; }
-.app-nav.collapsed .nav-group-label { padding: var(--space-2) 0; height: 1px; }
-.app-nav.collapsed .nav-item.active::before { top: 7px; bottom: 7px; }
+.app-nav.collapsed .nav-item { width: 48px; padding: 0; justify-content: center; }
+.app-nav.collapsed .nav-group + .nav-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--mcp-sidebar-border);
+}
+.app-nav.collapsed .nav-item.active::before { top: 8px; bottom: 8px; }
 
 .nav-footer {
-  margin: var(--space-2) var(--space-3) var(--space-3);
-  padding: var(--space-3);
-  border-radius: var(--mcp-radius-lg);
+  margin: 8px 12px 10px;
+  padding: 11px 12px;
+  border-radius: 14px;
   background: var(--mcp-hero-gradient);
   border: 1px solid var(--mcp-hero-border);
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: 10px;
+  flex-shrink: 0;
 }
 .nav-footer-dot {
   width: 8px;
@@ -289,20 +306,20 @@ const sections = computed(() => {
   box-shadow: 0 0 0 3px var(--mcp-success-alpha-22);
   flex-shrink: 0;
 }
-.nav-footer-copy { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; }
+.nav-footer-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .nav-footer-title {
-  font-size: var(--font-size-2xs);
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--mcp-text-strong);
-  line-height: 1.3;
+  line-height: 1.4;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .nav-footer-sub {
-  font-size: var(--font-size-3xs);
+  font-size: 11px;
   color: var(--mcp-text-muted);
-  line-height: 1.3;
+  line-height: 1.4;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

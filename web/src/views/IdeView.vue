@@ -21,6 +21,7 @@ import { getErrorMessage } from '@/shared/utils/error'
 import { parseJsonField } from '@/shared/utils/json'
 import { baseName, replacePathPrefix } from '@/shared/utils/fileTree'
 import { detectLanguage, languageLabel, type CodeLanguageId } from '@/shared/utils/codeFormat'
+import { mergeOptions, stringOptions, useFormOptions } from '@/shared/options/formOptions'
 import IdeFileTree from '@/shared/components/ide/IdeFileTree.vue'
 import DiffViewer from '@/shared/components/ide/DiffViewer.vue'
 import AiAssistantPanel from '@/shared/components/ide/AiAssistantPanel.vue'
@@ -791,6 +792,21 @@ const weightOptions = computed(() =>
     })),
 )
 
+const { options: formOptions } = useFormOptions()
+const runImageOptions = computed(() => mergeOptions(
+  [{ value: formOptions.defaultTrainingImage, label: `${formOptions.defaultTrainingImage}（默认训练镜像）` }],
+  stringOptions([...formOptions.trainingImages, ...formOptions.inferenceImages]),
+))
+const runExperimentOptions = computed(() => stringOptions([
+  ...formOptions.experimentNames,
+  ...runs.value.map((r) => runDisplayName(r)),
+]))
+function filterLabelOption(input: string, option: { label?: unknown; value?: unknown }): boolean {
+  const q = input.trim().toLowerCase()
+  if (!q) return true
+  return String(option.label ?? '').toLowerCase().includes(q) || String(option.value ?? '').toLowerCase().includes(q)
+}
+
 function freshRunForm(): void {
   runForm.error = ''
   runForm.name = `${repo.value?.name || 'exp'}-${runForm.type === 'inference' ? 'infer' : 'train'}`
@@ -801,7 +817,7 @@ function freshRunForm(): void {
   runForm.epochs = undefined
   runForm.batchSize = undefined
   runForm.extraParams = '{}'
-  runForm.image = 'mini-ml-trainer:latest'
+  runForm.image = formOptions.defaultTrainingImage
   runForm.workers = 1
   runForm.gpuPerWorker = 0
   runForm.timeoutSeconds = 3600
@@ -881,7 +897,7 @@ async function submitRun() {
     if (runForm.batchSize !== undefined && runForm.batchSize !== null) params.batch_size = runForm.batchSize
 
     const envConfig: Record<string, unknown> = {
-      image: runForm.image.trim() || 'mini-ml-trainer:latest',
+      image: runForm.image.trim() || formOptions.defaultTrainingImage,
       workers: runForm.workers,
       gpuPerWorker: runForm.gpuPerWorker,
       timeoutSeconds: runForm.timeoutSeconds,
@@ -994,7 +1010,7 @@ function cloneRun(run: ExperimentRun) {
     if (!['command', 'name', 'lr', 'epochs', 'batch_size'].includes(k)) rest[k] = v
   }
   runForm.extraParams = JSON.stringify(rest, null, 2)
-  runForm.image = typeof envCfg.image === 'string' && envCfg.image ? envCfg.image : 'mini-ml-trainer:latest'
+  runForm.image = typeof envCfg.image === 'string' && envCfg.image ? envCfg.image : formOptions.defaultTrainingImage
   runForm.workers = typeof envCfg.workers === 'number' ? envCfg.workers : 1
   runForm.gpuPerWorker = typeof envCfg.gpuPerWorker === 'number' ? envCfg.gpuPerWorker : 0
   runForm.timeoutSeconds = typeof envCfg.timeoutSeconds === 'number' ? envCfg.timeoutSeconds : 3600
@@ -1517,6 +1533,7 @@ function goRepos() {
           <a-auto-complete
             v-model:value="runForm.modelWeight"
             :options="weightOptions"
+            :filter-option="filterLabelOption"
             placeholder="从已登记模型版本选择，或手动填写权重路径（如 s3://models/.../best.pt）"
             allow-clear
           />
@@ -1541,8 +1558,14 @@ function goRepos() {
 
         <div class="section-title">环境与调度配置</div>
         <div class="form-grid three">
-          <a-form-item label="镜像">
-            <a-input v-model:value="runForm.image" placeholder="mini-ml-trainer:latest" />
+          <a-form-item label="镜像（可选择已有镜像或输入）">
+            <a-auto-complete
+              v-model:value="runForm.image"
+              :options="runImageOptions"
+              :filter-option="filterLabelOption"
+              :placeholder="formOptions.defaultTrainingImage"
+              style="width: 100%"
+            />
           </a-form-item>
           <a-form-item label="Worker 数">
             <a-input-number v-model:value="runForm.workers" :min="1" :max="100" style="width: 100%" />
@@ -1556,7 +1579,13 @@ function goRepos() {
             <a-input-number v-model:value="runForm.timeoutSeconds" :min="0" :max="86400" :step="300" style="width: 100%" />
           </a-form-item>
           <a-form-item label="MLflow 实验名">
-            <a-input v-model:value="runForm.experimentName" placeholder="默认与实验名称一致" />
+            <a-auto-complete
+              v-model:value="runForm.experimentName"
+              :options="runExperimentOptions"
+              :filter-option="filterLabelOption"
+              placeholder="选择已有实验，或输入新实验名（默认与实验名称一致）"
+              style="width: 100%"
+            />
           </a-form-item>
         </div>
         <a-form-item label="环境变量（JSON 对象，可选）">

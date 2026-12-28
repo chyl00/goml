@@ -25,7 +25,8 @@ func businessRoutes(svcCtx *svc.ServiceContext, authSvc *auth.Service) []rest.Ro
 		// 幂等取消任务：已终态的任务重复取消无副作用（返回当前状态）
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/tasks/:id/logs", Handler: TaskLogsHandler(svcCtx)}, // 第一梯队-5：SSE 流式查看 Pod 日志
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/stats", Handler: StatsHandler(svcCtx)},
-		// 平台统计：各 phase 任务计数 + 各并发分组 running 数（监控面板数据源）
+		// 表单全局选项目录：枚举/默认镜像来自后端配置，动态候选按当前用户可见范围聚合
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/form-options", Handler: FormOptionsHandler(svcCtx)},
 		// ---- Cron 定时任务（第一梯队-1，对标 Argo CronWorkflows）----
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/cron", Handler: CronCreateHandler(svcCtx)},
 		// 创建定时任务：表达式如 "0 2 * * *"（每天凌晨 2 点触发创建新任务）
@@ -204,6 +205,7 @@ func businessRoutes(svcCtx *svc.ServiceContext, authSvc *auth.Service) []rest.Ro
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/auth/me", Handler: MeHandler(svcCtx, authSvc)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/users", Handler: UserListHandler(svcCtx)},
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/users", Handler: UserCreateHandler(svcCtx)},
+		{Method: http.MethodPut, Path: constants.APIPrefix + "/users/:id", Handler: UserUpdateHandler(svcCtx)},
 		{Method: http.MethodPut, Path: constants.APIPrefix + "/users/:id/roles", Handler: UserRolesHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/roles", Handler: RolesHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/permissions", Handler: PermissionsHandler(svcCtx)},

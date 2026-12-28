@@ -1,25 +1,72 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { apiDel, apiGet, apiPost } from '@/shared/api/endpoints'
 import { useList, useConfirm } from '@/shared/composables/useCrud'
 import { useFormModal } from '@/shared/composables/useFormModal'
-import { joinList } from '@/shared/utils/format'
+import { useAuthStore } from '@/stores/auth'
+import { formatDateTime, joinList } from '@/shared/utils/format'
+import { mergeOptions, stringOptions, useFormOptions } from '@/shared/options/formOptions'
+import type { LLMModel, Project } from '@/shared/types'
 import message from '@/shared/utils/message'
 import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
+import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
 const { loading, data, error, reload } = useList(apiGet.apiKeys)
 const confirm = useConfirm()
+const auth = useAuthStore()
+const { options: formOptions, loading: optionsLoading } = useFormOptions()
 const createdKey = ref<{ key: string; name: string } | null>(null)
 
-// 对齐后端 types.CreateInferenceAPIKeyReq：name / project / scopes[] / allowedModels[] / ...
+// 项目/模型候选来自后端已有资源；Scope 来自后端 API Key Scope 目录（单一事实源）。
+const projects = ref<Project[]>([])
+const llmModels = ref<LLMModel[]>([])
+const projectNames = computed(() => Array.from(new Set(projects.value.map((p) => p.name || p.id).filter(Boolean))))
+const defaultProject = computed(() => {
+  if (auth.isAdmin) return 'default'
+  return projectNames.value[0] || ''
+})
+const projectNameOptions = computed(() => stringOptions(
+  auth.isAdmin ? ['default', ...projectNames.value] : projectNames.value,
+))
+const projectValueOptions = computed(() => {
+  const opts = projects.value.map((p) => ({ value: p.name || p.id, label: `${p.name || p.id}（${p.namespace || p.id}）` }))
+  // default 是历史保留项目：仅管理员可绑定；普通用户必须选择自己拥有且有写权限的实际项目。
+  return auth.isAdmin
+    ? mergeOptions([{ value: 'default', label: 'default（默认项目）' }], opts)
+    : mergeOptions(opts)
+})
+const scopeOptions = computed(() => stringOptions(formOptions.apiKeyScopes, (v) => ({
+  'inference:invoke': 'inference:invoke（调用推理接口）',
+  'models:list': 'models:list（查询模型目录）',
+}[v] || v)))
+const allowedModelOptions = computed(() => stringOptions([
+  ...llmModels.value.map((m) => m.id),
+  ...formOptions.modelNames,
+]))
+const allowedProjectOptions = computed(() => projectNameOptions.value)
+
+async function loadCandidates() {
+  const [pRes, mRes] = await Promise.allSettled([apiGet.projects(200), apiGet.llmModels()])
+  if (pRes.status === 'fulfilled') projects.value = pRes.value
+  if (mRes.status === 'fulfilled') llmModels.value = mRes.value
+}
+
+// 对齐后端 types.CreateInferenceAPIKeyReq：project 使用项目名称（后端按 name 查项目），scopes/allowed* 均为数组。
 const { modalOpen, submitting, form, open, close, submit: submitForm } = useFormModal(
-  () => ({ name: '', project: 'default', scopes: 'inference:invoke,models:list' }),
+  () => ({ name: '', project: 'default', scopes: ['inference:invoke', 'models:list'] as string[], allowedModels: [] as string[], allowedProjects: [] as string[] }),
   async (f) => {
+    const project = (f.project || 'default').trim()
+    const allowedProjects = f.allowedProjects.length > 0 && !f.allowedProjects.includes(project)
+      ? [project, ...f.allowedProjects]
+      : f.allowedProjects
     const res = await apiPost.createApiKey({
       name: f.name,
-      project: f.project,
-      scopes: f.scopes.split(',').map((s) => s.trim()).filter(Boolean),
+      project,
+      scopes: f.scopes,
+      ...(f.allowedModels.length ? { allowedModels: f.allowedModels } : {}),
+      ...(allowedProjects.length ? { allowedProjects } : {}),
     })
     // 后端响应字段为 apiKey（明文仅返回一次）
     createdKey.value = { key: res?.apiKey ?? '', name: f.name }
@@ -28,7 +75,16 @@ const { modalOpen, submitting, form, open, close, submit: submitForm } = useForm
   { closeOnSuccess: false },
 )
 
-onMounted(reload)
+function openApiKey() {
+  open()
+  form.project = defaultProject.value
+  if (!form.scopes.length) form.scopes = [...formOptions.apiKeyScopes]
+}
+
+onMounted(() => {
+  reload()
+  loadCandidates()
+})
 
 function openModal() {
   createdKey.value = null
@@ -93,7 +149,7 @@ async function submitRotate() {
 
 function formatExpiry(value?: string) {
   if (!value) return '永不过期'
-  return value.replace('T', ' ').slice(0, 16)
+  return formatDateTime(value)
 }
 </script>
 
@@ -104,15 +160,21 @@ function formatExpiry(value?: string) {
     :error="error"
     :pagination="false"
     row-key="id"
+    description="管理推理 API Key、权限范围与轮转策略；明文仅创建或轮转时展示一次。"
     empty-text="暂无 API Key"
     empty-hint="创建第一个推理 API Key，用于调用平台推理网关"
     empty-action-text="创建 API Key"
     @retry="reload()"
-    @empty-action="openModal"
+    @empty-action="openApiKey"
   >
     <template #toolbar>
-      <a-button type="primary" @click="openModal">创建 API Key</a-button>
-      <a-button @click="reload()">刷新</a-button>
+      <span class="toolbar-spacer" />
+      <a-button :loading="loading" @click="reload()">
+        <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
+      </a-button>
+      <a-button type="primary" @click="openApiKey">
+        <PlusOutlined aria-hidden="true" /> 创建 API Key
+      </a-button>
     </template>
     <template #before-table>
       <a-alert
@@ -133,8 +195,12 @@ function formatExpiry(value?: string) {
     <a-table-column key="scopes" title="权限" data-index="scopes" ellipsis>
       <template #default="{ record }">{{ joinList(record.scopes) }}</template>
     </a-table-column>
-    <a-table-column key="createdAt" title="创建时间" data-index="createdAt" :width="180" />
-    <a-table-column key="expiresAt" title="过期时间" data-index="expiresAt" :width="150">
+    <a-table-column key="createdAt" title="创建时间" data-index="createdAt" :width="170">
+      <template #default="{ record }">
+        <span :title="record.createdAt">{{ formatDateTime(record.createdAt) }}</span>
+      </template>
+    </a-table-column>
+    <a-table-column key="expiresAt" title="过期时间" data-index="expiresAt" :width="170">
       <template #default="{ record }">{{ formatExpiry(record.expiresAt) }}</template>
     </a-table-column>
     <a-table-column key="op" title="操作" :width="150" fixed="right">
@@ -151,7 +217,7 @@ function formatExpiry(value?: string) {
         v-model:open="modalOpen"
         title="创建 API Key"
         :confirm-loading="submitting"
-        :width="480"
+        :width="560"
         :ok-text="createdKey ? '完成' : '创建'"
         @ok="onOk"
       >
@@ -162,8 +228,41 @@ function formatExpiry(value?: string) {
         </template>
         <a-form v-else layout="vertical">
           <a-form-item label="名称" required><a-input v-model:value="form.name" /></a-form-item>
-          <a-form-item label="所属项目"><a-input v-model:value="form.project" placeholder="default" /></a-form-item>
-          <a-form-item label="权限范围（逗号分隔）"><a-input v-model:value="form.scopes" placeholder="inference:invoke,models:list" /></a-form-item>
+          <a-form-item label="所属项目" required>
+            <ResourceSelect
+              v-model:value="form.project"
+              :options="projectValueOptions"
+              placeholder="选择项目（默认 default）"
+              :allow-clear="false"
+            />
+            <div class="muted" style="margin-top: 4px">选择实际项目后，只有该项目 owner/成员（且具备写权限）可使用此 Key。</div>
+          </a-form-item>
+          <a-form-item label="权限范围（Scope）" required>
+            <ResourceSelect
+              v-model:value="form.scopes"
+              mode="multiple"
+              :options="scopeOptions"
+              :loading="optionsLoading"
+              :allow-clear="false"
+              placeholder="选择允许的 API 能力"
+            />
+          </a-form-item>
+          <a-form-item label="允许访问的模型（可选）">
+            <ResourceSelect
+              v-model:value="form.allowedModels"
+              mode="multiple"
+              :options="allowedModelOptions"
+              placeholder="留空 = 不限制模型，可搜索选择"
+            />
+          </a-form-item>
+          <a-form-item label="允许访问的项目（可选）">
+            <ResourceSelect
+              v-model:value="form.allowedProjects"
+              mode="multiple"
+              :options="allowedProjectOptions"
+              placeholder="留空 = 不限制项目；选择后将自动包含所属项目"
+            />
+          </a-form-item>
         </a-form>
       </FormModal>
       <FormModal

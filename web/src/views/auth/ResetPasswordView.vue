@@ -5,6 +5,7 @@ import { RouterLink, useRouter, useRoute } from 'vue-router'
 import message from '@/shared/utils/message'
 import type { FormInstance, Rule } from 'ant-design-vue/es/form'
 import { apiPost } from '@/shared/api/endpoints'
+import { confirmPasswordRules, passwordRules } from '@/shared/validation/user'
 
 const router = useRouter()
 const route = useRoute()
@@ -14,18 +15,8 @@ const form = reactive({ token: '', password: '', confirm: '' })
 
 const rules: Record<string, Rule[]> = {
   token: [{ required: true, message: '请输入重置令牌', trigger: 'blur' }],
-  password: [
-    { required: true, message: '请输入新密码', trigger: 'blur' },
-    { min: 8, message: '密码至少 8 位', trigger: 'blur' },
-  ],
-  confirm: [
-    { required: true, message: '请再次输入新密码', trigger: 'blur' },
-    {
-      validator: (_rule: unknown, value: string) =>
-        value === form.password ? Promise.resolve() : Promise.reject(new Error('两次输入不一致')),
-      trigger: 'blur',
-    } as Rule,
-  ],
+  password: passwordRules(),
+  confirm: confirmPasswordRules(() => form.password),
 }
 
 onMounted(() => {
@@ -63,7 +54,7 @@ async function onSubmit() {
       <a-input v-model:value="form.token" size="large" placeholder="请输入找回页获得的令牌" autocomplete="one-time-code" />
     </a-form-item>
     <a-form-item label="新密码" name="password">
-      <a-input-password v-model:value="form.password" size="large" placeholder="至少 8 位" autocomplete="new-password" />
+      <a-input-password v-model:value="form.password" size="large" placeholder="6-30 位新密码" autocomplete="new-password" />
     </a-form-item>
     <a-form-item label="确认新密码" name="confirm">
       <a-input-password v-model:value="form.confirm" size="large" placeholder="再次输入新密码" autocomplete="new-password" />

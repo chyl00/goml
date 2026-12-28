@@ -12,19 +12,20 @@ import (
 
 // ---- 统一响应外壳 ----
 
-// Envelope 所有 REST 响应的统一外壳（与 handler.go 里的 envelope 同构，go-zero 层沿用）
+// Envelope 所有 REST 响应的统一外壳。
+// 错误响应固定为 {"code":400,"msg":"错误信息","data":null}；code=0 时省略 msg。
 type Envelope struct {
-	Code    int    `json:"code"`              // 0 成功；非 0 业务错误码（404/409/422...）
-	Message string `json:"message,omitempty"` // 错误描述（成功时省略）
-	Data    any    `json:"data,omitempty"`    // 成功时的载荷
+	Code int    `json:"code"`          // 0 成功；非 0 业务错误码（400/401/403/404/409/422/500...）
+	Msg  string `json:"msg,omitempty"` // 错误描述（成功时省略）
+	Data any    `json:"data"`          // 成功载荷；错误时固定为 null
 }
 
 // ---- 登录（鉴权入口）----
 
 // LoginReq POST /api/v1/auth/login —— 用户登录请求
 type LoginReq struct {
-	Username string `json:"username"` // 必填：用户名
-	Password string `json:"password"` // 必填：密码
+	Username string `json:"username,optional"` // 必填：用户名（4-20 位字母数字下划线，非纯数字）
+	Password string `json:"password,optional"` // 必填：密码（6-30 位）
 }
 
 // LoginResp 登录响应：签发 JWT
@@ -1310,4 +1311,34 @@ type AIAssistConfigResp struct {
 	PerUserConcurrency int                `json:"perUserConcurrency,omitempty"`
 	PerUserDailyTokens int                `json:"perUserDailyTokens,omitempty"`
 	RequestTimeoutSec  int                `json:"requestTimeoutSeconds,omitempty"`
+}
+
+// ---- 表单全局选项目录（前后端单一事实源，避免前端硬编码枚举/默认值与后端漂移）----
+
+// FormOptionsResp GET /api/v1/form-options
+// 静态枚举、镜像默认值来自后端配置/校验常量；动态候选仅汇总当前用户有权访问的资源。
+type FormOptionsResp struct {
+	FinetuneTypes         []string `json:"finetuneTypes"`
+	APIKeyScopes          []string `json:"apiKeyScopes"`
+	ExportTypes           []string `json:"exportTypes"`
+	ExportFormats         []string `json:"exportFormats"`
+	DefaultTrainingImage  string   `json:"defaultTrainingImage"`
+	DefaultInferenceImage string   `json:"defaultInferenceImage"`
+	TrainingImages        []string `json:"trainingImages"`
+	InferenceImages       []string `json:"inferenceImages"`
+	TaskImages            []string `json:"taskImages"`
+	ExperimentNames       []string `json:"experimentNames"`
+	TrainingJobIDs        []string `json:"trainingJobIds"`
+	ModelNames            []string `json:"modelNames"`
+	AblationGroups        []string `json:"ablationGroups"`
+	ExperimentBatches     []string `json:"experimentBatches"`
+	Experimenters         []string `json:"experimenters"`
+	MetricNames           []string `json:"metricNames"`
+	HyperparameterNames   []string `json:"hyperparameterNames"`
+	DataVersions          []string `json:"dataVersions"`
+	SourceDatasets        []string `json:"sourceDatasets"`
+	SourceDatasetVersions []string `json:"sourceDatasetVersions"`
+	CodeVersions          []string `json:"codeVersions"`
+	Submitters            []string `json:"submitters"`
+	ConcurrencyGroups     []string `json:"concurrencyGroups"`
 }
