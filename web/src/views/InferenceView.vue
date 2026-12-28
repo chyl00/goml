@@ -1,96 +1,626 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
-import { apiGet, apiPost } from '@/api/endpoints'
-import { useList, useConfirm, withSubmit } from '@/composables/useCrud'
-import { genId } from '@/utils/id'
-import { parseJsonField } from '@/utils/json'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { AppstoreOutlined, ExperimentOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { apiDel, apiGet, apiPost } from '@/shared/api/endpoints'
+import type { CanaryStats, InferenceAutoscaling, InferenceService, LLMModel } from '@/shared/types'
+import { useAuthStore } from '@/stores/auth'
+import { useList, useConfirm, withSubmit } from '@/shared/composables/useCrud'
+import { useFormModal, notifyOk } from '@/shared/composables/useFormModal'
+import { genId } from '@/shared/utils/id'
+import { parseJsonField } from '@/shared/utils/json'
+import message from '@/shared/utils/message'
+import ListPage from '@/shared/components/ListPage.vue'
+import FormModal from '@/shared/components/FormModal.vue'
+import StatusTag from '@/shared/components/StatusTag.vue'
+import StatCards, { type StatCardItem } from '@/shared/components/StatCards.vue'
 
-const { loading, data, reload } = useList(apiGet.inferenceServices)
+const route = useRoute()
+const router = useRouter()
+const auth = useAuthStore()
+
+const { loading, data, error, reload } = useList(apiGet.inferenceServices)
 const confirm = useConfirm()
-const submitting = ref(false)
+const rowAction = ref('')
+const actionBusy = ref(false)
 
-// 对齐后端 types.SubmitInferenceServiceReq：id(必填幂等键) / name / modelName(必填) / modelVersion / image(k8s 必填) / replicas / env
-const modalOpen = ref(false)
-const form = reactive({ id: '', name: '', modelName: '', modelVersion: 'v1', image: 'vllm/vllm-openai:latest', replicas: 1, env: '' })
+const canWrite = computed(() => auth.hasPermission('inference:write'))
+const canAdmin = computed(() => auth.hasPermission('inference:admin'))
+const canPlay = computed(() => auth.hasPermission('playground:view'))
 
-const phaseColor: Record<string, string> = {
-  Ready: 'success', Running: 'processing', Creating: 'processing', Pending: 'default', Failed: 'error',
+const models = ref<LLMModel[]>([])
+const modelsLoading = ref(false)
+
+async function loadModels() {
+  modelsLoading.value = true
+  try {
+    const res = await apiGet.llmModels()
+    models.value = Array.isArray(res) ? res : []
+  } catch {
+    models.value = []
+  } finally {
+    modelsLoading.value = false
+  }
 }
 
-onMounted(reload)
+const defaultAutoFields = () => ({
+  targetLatencyMs: 0,
+  targetConcurrency: 0,
+  targetGpuCacheUsage: 0,
+  scaleUpCooldownSeconds: 0,
+  scaleDownAfterSeconds: 0,
+})
 
-function openModal() {
-  Object.assign(form, { id: '', name: '', modelName: '', modelVersion: 'v1', image: 'vllm/vllm-openai:latest', replicas: 1, env: '' })
-  modalOpen.value = true
+type AutoFields = ReturnType<typeof defaultAutoFields>
+
+function buildAutoscaling(f: AutoFields & { autoscalingEnabled: boolean }): InferenceAutoscaling {
+  return {
+    enabled: f.autoscalingEnabled,
+    targetLatencyMs: Math.max(0, Math.round(Number(f.targetLatencyMs) || 0)),
+    targetConcurrency: Math.max(0, Math.round(Number(f.targetConcurrency) || 0)),
+    targetGpuCacheUsage: Math.max(0, Number(f.targetGpuCacheUsage) || 0),
+    scaleUpCooldownSeconds: Math.max(0, Math.round(Number(f.scaleUpCooldownSeconds) || 0)),
+    scaleDownAfterSeconds: Math.max(0, Math.round(Number(f.scaleDownAfterSeconds) || 0)),
+  }
 }
 
-async function submit() {
-  await withSubmit(submitting, async () => {
+// 对齐后端 types.SubmitInferenceServiceReq：id(必填幂等键) / name / modelName(必填) / modelVersion / image(k8s 必填) / replicas / autoscaling / env
+const { modalOpen, submitting: formSubmitting, form, open, submit: submitForm } = useFormModal(
+  () => ({
+    id: '', name: '', modelName: '', modelVersion: 'v1', image: 'vllm/vllm-openai:latest',
+    replicas: 1, minReplicas: 1, maxReplicas: 1, gpuPerReplica: 1, maxConcurrency: 0,
+    autoscalingEnabled: false, ...defaultAutoFields(), env: '',
+  }),
+  async (f) => {
+    if (!f.modelName.trim()) {
+      message.warning('请选择或填写模型名')
+      return
+    }
+    const minR = Math.max(1, Math.round(Number(f.minReplicas) || 1))
+    const maxR = Math.max(minR, Math.round(Number(f.maxReplicas) || minR))
     await apiPost.createInference({
-      ...form,
-      id: form.id || genId('infer'),
-      env: parseJsonField(form.env) as Record<string, string>,
+      id: f.id || genId('infer'),
+      name: f.name,
+      modelName: f.modelName.trim(),
+      modelVersion: f.modelVersion,
+      image: f.image,
+      replicas: Math.max(1, Math.round(Number(f.replicas) || 1)),
+      minReplicas: minR,
+      maxReplicas: maxR,
+      gpuPerReplica: Math.max(0, Math.round(Number(f.gpuPerReplica) || 0)),
+      maxConcurrency: Math.max(0, Math.round(Number(f.maxConcurrency) || 0)),
+      autoscaling: buildAutoscaling(f),
+      env: parseJsonField(f.env) as Record<string, string>,
     })
-    modalOpen.value = false
+    notifyOk('推理服务已创建')
     reload()
-  })
+  },
+)
+
+function openCreate(prefillModel?: string) {
+  open(prefillModel ? { modelName: prefillModel } : undefined)
 }
 
-async function release(id: string) {
-  await confirm('发布服务', `确定发布推理服务 ${id} 吗？`, async () => {
-    await withSubmit(submitting, async () => { await apiPost.releaseInference(id); reload() })
-  })
+function consumeQueryModel() {
+  const q = typeof route.query.model === 'string' ? route.query.model.trim() : ''
+  if (!q) return
+  openCreate(q)
+  const nextQuery = { ...route.query }
+  delete nextQuery.model
+  router.replace({ path: route.path, query: nextQuery })
+}
+
+onMounted(() => {
+  reload()
+  loadModels()
+  consumeQueryModel()
+})
+
+watch(
+  () => route.query.model,
+  (val) => {
+    if (typeof val === 'string' && val.trim()) consumeQueryModel()
+  },
+)
+
+const cards = computed<StatCardItem[]>(() => {
+  const list = data.value
+  const ready = list.filter((s) => ['Running', 'Ready', 'running', 'ready'].includes(s.phase)).length
+  const replicas = list.reduce((sum, s) => sum + (s.replicas ?? 0), 0)
+  const uniqueModels = new Set(list.map((s) => s.modelName).filter(Boolean)).size
+  return [
+    { title: '推理服务', value: list.length, hint: `模型 ${uniqueModels} 个`, tone: 'blue', icon: AppstoreOutlined },
+    { title: '运行就绪', value: ready, hint: `${list.length - ready} 个其他状态`, tone: 'green', icon: ExperimentOutlined },
+    { title: '期望副本', value: replicas, hint: '所有服务 replicas 之和', tone: 'violet', icon: ReloadOutlined },
+    { title: '可在线体验', value: canPlay.value ? uniqueModels : 0, hint: canPlay.value ? '点击行内“体验”直接对话' : '无 playground:view 权限', tone: 'amber', icon: ExperimentOutlined },
+  ]
+})
+
+// ---- 发布新版本：支持版本/镜像/副本/并发覆盖，后端保存 previous 快照供一键回滚 ----
+const releaseOpen = ref(false)
+const releaseTarget = ref<InferenceService | null>(null)
+const releaseSubmitting = ref(false)
+const releaseForm = ref({ modelVersion: '', image: '', replicas: 1, maxConcurrency: 0 })
+
+function openRelease(record: InferenceService) {
+  releaseTarget.value = record
+  releaseForm.value = {
+    modelVersion: record.modelVersion || 'v1',
+    image: record.image || '',
+    replicas: Math.max(1, record.replicas ?? 1),
+    maxConcurrency: Math.max(0, record.maxConcurrency ?? 0),
+  }
+  releaseOpen.value = true
+}
+
+async function submitRelease() {
+  if (!releaseTarget.value) return
+  if (!releaseForm.value.modelVersion.trim()) {
+    message.warning('模型版本不能为空')
+    return
+  }
+  releaseSubmitting.value = true
+  try {
+    await apiPost.releaseInference(releaseTarget.value.id, {
+      modelVersion: releaseForm.value.modelVersion.trim(),
+      image: releaseForm.value.image.trim() || undefined,
+      replicas: Math.max(1, Math.round(Number(releaseForm.value.replicas) || 1)),
+      maxConcurrency: Math.max(0, Math.round(Number(releaseForm.value.maxConcurrency) || 0)),
+    })
+    notifyOk(`推理服务 ${releaseTarget.value.id} 已发布新版本，上一版本已保存用于回滚`)
+    releaseOpen.value = false
+    reload()
+  } finally {
+    releaseSubmitting.value = false
+  }
 }
 
 async function rollback(id: string) {
   await confirm('回滚服务', `确定回滚推理服务 ${id} 吗？`, async () => {
-    await withSubmit(submitting, async () => { await apiPost.rollbackInference(id); reload() })
+    return withSubmit(actionBusy, async () => {
+      rowAction.value = `rollback:${id}`
+      try {
+        await apiPost.rollbackInference(id)
+        reload()
+      } finally {
+        rowAction.value = ''
+      }
+    })
   })
+}
+
+async function remove(id: string) {
+  await confirm('删除推理服务', `确定删除推理服务 ${id} 吗？该操作不可恢复。`, async () => {
+    return withSubmit(actionBusy, async () => {
+      rowAction.value = `delete:${id}`
+      try {
+        await apiDel.deleteInference(id)
+        reload()
+      } finally {
+        rowAction.value = ''
+      }
+    })
+  })
+}
+
+const scaleOpen = ref(false)
+const scaleTarget = ref<InferenceService | null>(null)
+const scaleReplicas = ref(1)
+const scaleSubmitting = ref(false)
+
+function openScale(record: InferenceService) {
+  scaleTarget.value = record
+  scaleReplicas.value = record.replicas ?? 1
+  scaleOpen.value = true
+}
+
+async function submitScale() {
+  if (!scaleTarget.value) return
+  if (!Number.isFinite(Number(scaleReplicas.value)) || Number(scaleReplicas.value) < 1) {
+    message.warning('副本数必须大于等于 1')
+    return
+  }
+  await withSubmit(scaleSubmitting, async () => {
+    await apiPost.scaleInference(scaleTarget.value!.id, Math.round(Number(scaleReplicas.value)))
+    notifyOk(`已将 ${scaleTarget.value!.id} 扩缩容至 ${scaleReplicas.value} 副本`)
+    scaleOpen.value = false
+    reload()
+  })
+}
+
+// ---- 自动扩缩配置（min/max 副本、目标延迟/并发/GPU KV Cache、冷却期）----
+const autoOpen = ref(false)
+const autoTarget = ref<InferenceService | null>(null)
+const autoSubmitting = ref(false)
+const autoForm = ref({
+  minReplicas: 1, maxReplicas: 1, maxConcurrency: 0, autoscalingEnabled: false, ...defaultAutoFields(),
+})
+
+function openAuto(record: InferenceService) {
+  autoTarget.value = record
+  const a = record.autoscaling
+  autoForm.value = {
+    minReplicas: Math.max(1, record.minReplicas ?? 1),
+    maxReplicas: Math.max(1, record.maxReplicas ?? record.replicas ?? 1),
+    maxConcurrency: Math.max(0, record.maxConcurrency ?? 0),
+    autoscalingEnabled: Boolean(a?.enabled),
+    targetLatencyMs: a?.targetLatencyMs ?? 0,
+    targetConcurrency: a?.targetConcurrency ?? 0,
+    targetGpuCacheUsage: a?.targetGpuCacheUsage ?? 0,
+    scaleUpCooldownSeconds: a?.scaleUpCooldownSeconds ?? 0,
+    scaleDownAfterSeconds: a?.scaleDownAfterSeconds ?? 0,
+  }
+  autoOpen.value = true
+}
+
+async function submitAuto() {
+  if (!autoTarget.value) return
+  const minR = Math.max(1, Math.round(Number(autoForm.value.minReplicas) || 1))
+  const maxR = Math.max(minR, Math.round(Number(autoForm.value.maxReplicas) || minR))
+  autoSubmitting.value = true
+  try {
+    await apiPost.updateInference(autoTarget.value.id, {
+      minReplicas: minR,
+      maxReplicas: maxR,
+      maxConcurrency: Math.max(0, Math.round(Number(autoForm.value.maxConcurrency) || 0)),
+      autoscaling: buildAutoscaling(autoForm.value),
+    })
+    notifyOk(autoForm.value.autoscalingEnabled ? '自动扩缩配置已更新' : '已关闭自动扩缩，副本策略已更新')
+    autoOpen.value = false
+    reload()
+  } finally {
+    autoSubmitting.value = false
+  }
+}
+
+// ---- 灰度发布观察：列出模型 canary 路由的权重与实时窗口统计（错误率/平均延迟）----
+const canaryOpen = ref(false)
+const canaryLoading = ref(false)
+const canaryModel = ref('')
+const canaryError = ref('')
+const canaryRows = ref<Array<{ provider: string; weight: number; stats?: CanaryStats }>>([])
+
+async function openCanary(record: InferenceService) {
+  if (!record.modelName) {
+    message.warning('该服务未关联模型名')
+    return
+  }
+  canaryModel.value = record.modelName
+  canaryRows.value = []
+  canaryError.value = ''
+  canaryOpen.value = true
+  canaryLoading.value = true
+  try {
+    if (!models.value.length) await loadModels()
+    const model = models.value.find((m) => m.id === record.modelName)
+    const routes = (model?.routes ?? []).filter((r) => r.canary)
+    if (!routes.length) return
+    canaryRows.value = await Promise.all(
+      routes.map(async (r) => {
+        try {
+          return { provider: r.provider, weight: r.weight ?? 0, stats: await apiGet.canaryStats(record.modelName!, r.provider) }
+        } catch {
+          return { provider: r.provider, weight: r.weight ?? 0 }
+        }
+      }),
+    )
+  } catch (e) {
+    canaryError.value = e instanceof Error ? e.message : '加载灰度统计失败'
+  } finally {
+    canaryLoading.value = false
+  }
+}
+
+function formatRate(v?: number) {
+  if (v === undefined || v === null || Number.isNaN(Number(v))) return '—'
+  return `${(Number(v) * 100).toFixed(2)}%`
+}
+
+function formatLatency(v?: number) {
+  if (v === undefined || v === null) return '—'
+  return `${Math.round(Number(v))} ms`
+}
+
+function goPlayground(record: InferenceService) {
+  if (!record.modelName) {
+    message.warning('该服务未关联模型名')
+    return
+  }
+  router.push({ path: '/playground', query: { model: record.modelName } })
+}
+
+function actionKey(id: string, type: string): boolean {
+  return rowAction.value === `${type}:${id}`
+}
+
+function filterModelOption(input: string, option?: { value?: unknown }): boolean {
+  const value = String(option?.value ?? '')
+  return value.toLowerCase().includes(input.toLowerCase())
 }
 </script>
 
 <template>
-  <div class="page">
-    <div class="toolbar">
-      <a-button type="primary" @click="openModal">创建推理服务</a-button>
-      <a-button @click="reload">刷新</a-button>
-    </div>
-    <a-table :data-source="data" :loading="loading" :pagination="{ pageSize: 20 }" size="small" row-key="id">
-      <a-table-column key="id" title="ID" data-index="id" :width="180" ellipsis>
-        <template #default="{ record }"><code class="mono">{{ record.id }}</code></template>
-      </a-table-column>
-      <a-table-column key="modelName" title="模型名" data-index="modelName" :width="140" ellipsis />
-      <a-table-column key="modelVersion" title="版本" data-index="modelVersion" :width="80" />
-      <a-table-column key="phase" title="状态" data-index="phase" :width="100">
-        <template #default="{ record }"><a-tag :color="phaseColor[record.phase]">{{ record.phase }}</a-tag></template>
-      </a-table-column>
-      <a-table-column key="replicas" title="副本" data-index="replicas" :width="70" />
-      <a-table-column key="op" title="操作" :width="160" fixed="right">
-        <template #default="{ record }">
-          <a-button size="small" @click="release(record.id)">发布</a-button>
-          <a-button size="small" @click="rollback(record.id)">回滚</a-button>
-        </template>
-      </a-table-column>
-    </a-table>
+  <ListPage
+    :data-source="data"
+    :loading="loading"
+    :error="error"
+    :pagination="{ pageSize: 20 }"
+    row-key="id"
+    empty-text="暂无推理服务"
+    empty-hint="从模型广场选择模型部署，或直接创建第一个推理服务并发布上线"
+    :empty-action-text="canWrite ? '创建推理服务' : ''"
+    @retry="reload()"
+    @empty-action="openCreate()"
+  >
+    <template #toolbar>
+      <a-button type="primary" :disabled="!canWrite" @click="openCreate()">
+        <PlusOutlined aria-hidden="true" /> 创建推理服务
+      </a-button>
+      <a-button :disabled="!auth.hasPermission('playground:view')" @click="router.push('/model-market')">
+        <AppstoreOutlined aria-hidden="true" /> 模型广场
+      </a-button>
+      <a-button :loading="loading" @click="reload()">
+        <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
+      </a-button>
+      <span v-if="!canWrite" class="perm-hint">当前账号仅可查看推理服务（缺少 inference:write 权限）</span>
+    </template>
 
-    <a-modal v-model:open="modalOpen" title="创建推理服务" :confirm-loading="submitting" @ok="submit" width="520px">
-      <a-form layout="vertical">
-        <a-row :gutter="12">
-          <a-col :span="12"><a-form-item label="服务 ID（可选，留空自动生成）"><a-input v-model:value="form.id" placeholder="auto" /></a-form-item></a-col>
-          <a-col :span="12"><a-form-item label="服务名"><a-input v-model:value="form.name" /></a-form-item></a-col>
-        </a-row>
-        <a-row :gutter="12">
-          <a-col :span="12"><a-form-item label="模型名" required><a-input v-model:value="form.modelName" placeholder="qwen-7b" /></a-form-item></a-col>
-          <a-col :span="12"><a-form-item label="模型版本"><a-input v-model:value="form.modelVersion" /></a-form-item></a-col>
-        </a-row>
-        <a-form-item label="镜像（k8s 后端必填）"><a-input v-model:value="form.image" /></a-form-item>
-        <a-form-item label="副本数"><a-input-number v-model:value="form.replicas" :min="1" style="width: 100%" /></a-form-item>
-        <a-form-item label="环境变量（JSON）"><a-textarea v-model:value="form.env" :rows="3" placeholder='{"KEY":"value"}' /></a-form-item>
-      </a-form>
-    </a-modal>
-  </div>
+    <template #before-table>
+      <StatCards :cards="cards" />
+    </template>
+
+    <a-table-column key="id" title="ID" data-index="id" :width="180" ellipsis>
+      <template #default="{ record }">
+        <code class="mono">{{ record.id }}</code>
+        <div v-if="record.name" class="cell-sub">{{ record.name }}</div>
+      </template>
+    </a-table-column>
+    <a-table-column key="modelName" title="模型 / 版本" :width="180" ellipsis>
+      <template #default="{ record }">
+        <span class="cell-main">{{ record.modelName || '—' }}</span>
+        <div class="cell-sub">{{ record.modelVersion || 'v1' }}</div>
+      </template>
+    </a-table-column>
+    <a-table-column key="phase" title="状态" data-index="phase" :width="110">
+      <template #default="{ record }"><StatusTag :phase="record.phase" /></template>
+    </a-table-column>
+    <a-table-column key="replicas" title="副本 / 扩缩" :width="150">
+      <template #default="{ record }">
+        <span class="cell-main">{{ record.readyReplicas ?? 0 }} / {{ record.replicas ?? 0 }}</span>
+        <div class="cell-sub">
+          {{ record.autoscaling?.enabled ? `自动 ${record.minReplicas ?? 1}-${record.maxReplicas ?? record.replicas ?? 1}` : '手动副本' }}
+          <template v-if="record.maxConcurrency"> · 并发 {{ record.maxConcurrency }}</template>
+        </div>
+      </template>
+    </a-table-column>
+    <a-table-column key="endpoint" title="访问端点" data-index="endpoint" :width="200" ellipsis>
+      <template #default="{ record }">
+        <code v-if="record.endpoint" class="mono">{{ record.endpoint }}</code>
+        <span v-else class="cell-muted">未分配</span>
+      </template>
+    </a-table-column>
+    <a-table-column key="op" title="操作" :width="380" fixed="right">
+      <template #default="{ record }">
+        <div class="row-actions">
+          <a-button
+            v-if="canPlay"
+            size="small"
+            :disabled="!record.modelName"
+            @click="goPlayground(record)"
+          >
+            体验
+          </a-button>
+          <a-button size="small" :disabled="!canWrite" @click="openRelease(record)">发布</a-button>
+          <a-button
+            size="small"
+            :loading="actionKey(record.id, 'rollback')"
+            :disabled="!canWrite || (rowAction !== '' && !actionKey(record.id, 'rollback'))"
+            @click="rollback(record.id)"
+          >
+            回滚
+          </a-button>
+          <a-button size="small" :disabled="!canWrite" @click="openScale(record)">扩缩容</a-button>
+          <a-button size="small" :disabled="!canWrite" @click="openAuto(record)">自动扩缩</a-button>
+          <a-button size="small" :disabled="!record.modelName" @click="openCanary(record)">灰度</a-button>
+          <a-button
+            size="small"
+            danger
+            :loading="actionKey(record.id, 'delete')"
+            :disabled="!canAdmin || (rowAction !== '' && !actionKey(record.id, 'delete'))"
+            @click="remove(record.id)"
+          >
+            删除
+          </a-button>
+        </div>
+      </template>
+    </a-table-column>
+
+    <template #extra>
+      <FormModal v-model:open="modalOpen" title="创建推理服务" :confirm-loading="formSubmitting" :width="560" @ok="submitForm">
+        <a-form layout="vertical">
+          <a-row :gutter="12">
+            <a-col :span="12"><a-form-item label="服务 ID（可选，留空自动生成）"><a-input v-model:value="form.id" placeholder="auto" /></a-form-item></a-col>
+            <a-col :span="12"><a-form-item label="服务名"><a-input v-model:value="form.name" placeholder="例如 qwen-chat-prod" /></a-form-item></a-col>
+          </a-row>
+          <a-row :gutter="12">
+            <a-col :span="12">
+              <a-form-item label="模型名" required>
+                <a-select
+                  v-model:value="form.modelName"
+                  show-search
+                  placeholder="选择或搜索模型"
+                  :loading="modelsLoading"
+                  :filter-option="filterModelOption"
+                >
+                  <a-select-option v-for="m in models" :key="m.id" :value="m.id">
+                    {{ m.id }}{{ m.hasLocal ? '（本地可部署）' : '' }}
+                  </a-select-option>
+                </a-select>
+                <div class="field-hint">模型目录来自 /api/v1/llm/models；本地可部署模型更适合创建推理服务。</div>
+              </a-form-item>
+            </a-col>
+            <a-col :span="12"><a-form-item label="模型版本"><a-input v-model:value="form.modelVersion" /></a-form-item></a-col>
+          </a-row>
+          <a-form-item label="镜像（k8s 后端必填）"><a-input v-model:value="form.image" /></a-form-item>
+          <a-row :gutter="12">
+            <a-col :span="12">
+              <a-form-item label="副本数"><a-input-number v-model:value="form.replicas" :min="1" :max="64" class="full-width" /></a-form-item>
+            </a-col>
+            <a-col :span="12">
+              <a-form-item label="最大并发（0 表示不限）"><a-input-number v-model:value="form.maxConcurrency" :min="0" class="full-width" /></a-form-item>
+            </a-col>
+          </a-row>
+          <a-row :gutter="12">
+            <a-col :span="8">
+              <a-form-item label="最小副本"><a-input-number v-model:value="form.minReplicas" :min="1" :max="64" class="full-width" /></a-form-item>
+            </a-col>
+            <a-col :span="8">
+              <a-form-item label="最大副本"><a-input-number v-model:value="form.maxReplicas" :min="1" :max="64" class="full-width" /></a-form-item>
+            </a-col>
+            <a-col :span="8">
+              <a-form-item label="每副本 GPU"><a-input-number v-model:value="form.gpuPerReplica" :min="0" :max="8" class="full-width" /></a-form-item>
+            </a-col>
+          </a-row>
+          <a-form-item label="自动扩缩容">
+            <a-switch v-model:checked="form.autoscalingEnabled" checked-children="开启" un-checked-children="关闭" />
+            <span class="field-hint inline-hint">按目标并发 / P95 延迟 / GPU KV Cache 使用率在 min-max 副本间扩缩</span>
+          </a-form-item>
+          <template v-if="form.autoscalingEnabled">
+            <a-row :gutter="12">
+              <a-col :span="8"><a-form-item label="目标 P95 延迟 (ms)"><a-input-number v-model:value="form.targetLatencyMs" :min="0" class="full-width" /></a-form-item></a-col>
+              <a-col :span="8"><a-form-item label="目标并发"><a-input-number v-model:value="form.targetConcurrency" :min="0" class="full-width" /></a-form-item></a-col>
+              <a-col :span="8"><a-form-item label="目标 GPU KV Cache (0-1)"><a-input-number v-model:value="form.targetGpuCacheUsage" :min="0" :max="1" :step="0.05" class="full-width" /></a-form-item></a-col>
+            </a-row>
+            <a-row :gutter="12">
+              <a-col :span="12"><a-form-item label="扩容冷却 (秒)"><a-input-number v-model:value="form.scaleUpCooldownSeconds" :min="0" class="full-width" /></a-form-item></a-col>
+              <a-col :span="12"><a-form-item label="缩容静默 (秒)"><a-input-number v-model:value="form.scaleDownAfterSeconds" :min="0" class="full-width" /></a-form-item></a-col>
+            </a-row>
+          </template>
+          <a-form-item label="环境变量（JSON）"><a-textarea v-model:value="form.env" :rows="3" placeholder='{"KEY":"value"}' /></a-form-item>
+        </a-form>
+      </FormModal>
+
+      <a-modal
+        v-model:open="scaleOpen"
+        title="调整副本数"
+        :confirm-loading="scaleSubmitting"
+        ok-text="确认调整"
+        cancel-text="取消"
+        @ok="submitScale"
+      >
+        <p class="scale-desc">调整推理服务 <code class="mono">{{ scaleTarget?.id }}</code> 的期望副本数：</p>
+        <a-input-number v-model:value="scaleReplicas" :min="1" :max="64" class="full-width" />
+      </a-modal>
+
+      <a-modal
+        v-model:open="releaseOpen"
+        title="发布新版本"
+        :confirm-loading="releaseSubmitting"
+        ok-text="发布并保存回滚快照"
+        cancel-text="取消"
+        @ok="submitRelease"
+      >
+        <a-alert
+          type="info"
+          show-icon
+          style="margin-bottom: var(--space-3)"
+          :message="`服务 ${releaseTarget?.id}：当前版本 ${releaseTarget?.modelVersion || 'v1'}`"
+          :description="releaseTarget?.previousModelVersion ? `上次版本 ${releaseTarget.previousModelVersion} 已作为回滚快照保存` : '发布后旧版本信息会保存，可通过“回滚”一键恢复'"
+        />
+        <a-form layout="vertical">
+          <a-row :gutter="12">
+            <a-col :span="12"><a-form-item label="目标模型版本" required><a-input v-model:value="releaseForm.modelVersion" placeholder="v2" /></a-form-item></a-col>
+            <a-col :span="12"><a-form-item label="副本数"><a-input-number v-model:value="releaseForm.replicas" :min="1" :max="64" class="full-width" /></a-form-item></a-col>
+          </a-row>
+          <a-form-item label="镜像"><a-input v-model:value="releaseForm.image" placeholder="vllm/vllm-openai:latest" /></a-form-item>
+          <a-form-item label="最大并发（0 表示不限）"><a-input-number v-model:value="releaseForm.maxConcurrency" :min="0" class="full-width" /></a-form-item>
+        </a-form>
+      </a-modal>
+
+      <a-modal
+        v-model:open="autoOpen"
+        title="自动扩缩容配置"
+        :confirm-loading="autoSubmitting"
+        ok-text="保存配置"
+        cancel-text="取消"
+        @ok="submitAuto"
+      >
+        <p class="scale-desc">服务 <code class="mono">{{ autoTarget?.id }}</code>：按阈值在最小/最大副本间自动扩缩。</p>
+        <a-form layout="vertical">
+          <a-form-item label="自动扩缩">
+            <a-switch v-model:checked="autoForm.autoscalingEnabled" checked-children="开启" un-checked-children="关闭" />
+          </a-form-item>
+          <a-row :gutter="12">
+            <a-col :span="8"><a-form-item label="最小副本"><a-input-number v-model:value="autoForm.minReplicas" :min="1" :max="64" class="full-width" /></a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="最大副本"><a-input-number v-model:value="autoForm.maxReplicas" :min="1" :max="64" class="full-width" /></a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="最大并发"><a-input-number v-model:value="autoForm.maxConcurrency" :min="0" class="full-width" /></a-form-item></a-col>
+          </a-row>
+          <template v-if="autoForm.autoscalingEnabled">
+            <a-row :gutter="12">
+              <a-col :span="8"><a-form-item label="目标 P95 延迟 (ms)"><a-input-number v-model:value="autoForm.targetLatencyMs" :min="0" class="full-width" /></a-form-item></a-col>
+              <a-col :span="8"><a-form-item label="目标并发"><a-input-number v-model:value="autoForm.targetConcurrency" :min="0" class="full-width" /></a-form-item></a-col>
+              <a-col :span="8"><a-form-item label="目标 KV Cache (0-1)"><a-input-number v-model:value="autoForm.targetGpuCacheUsage" :min="0" :max="1" :step="0.05" class="full-width" /></a-form-item></a-col>
+            </a-row>
+            <a-row :gutter="12">
+              <a-col :span="12"><a-form-item label="扩容冷却 (秒)"><a-input-number v-model:value="autoForm.scaleUpCooldownSeconds" :min="0" class="full-width" /></a-form-item></a-col>
+              <a-col :span="12"><a-form-item label="缩容静默 (秒)"><a-input-number v-model:value="autoForm.scaleDownAfterSeconds" :min="0" class="full-width" /></a-form-item></a-col>
+            </a-row>
+          </template>
+        </a-form>
+      </a-modal>
+
+      <a-drawer v-model:open="canaryOpen" title="灰度发布观察" :width="600">
+        <a-alert
+          type="info"
+          show-icon
+          style="margin-bottom: var(--space-3)"
+          :message="`模型 ${canaryModel} 的 Canary 路由实时窗口`"
+          description="灰度权重由模型路由 bindings.canary/weight 控制；错误率或平均延迟超过网关门禁阈值时自动回滚并进入冷却期。"
+        />
+        <a-alert v-if="canaryError" type="error" show-icon style="margin-bottom: var(--space-3)" :message="canaryError" />
+        <a-alert
+          v-else-if="!canaryLoading && !canaryRows.length"
+          type="warning"
+          show-icon
+          message="当前模型未配置灰度路由"
+          description="在 gateway.models[].bindings 中将目标 provider 标记为 canary: true 并设置权重后，可在此观察灰度窗口统计。"
+        />
+        <a-table
+          v-if="canaryRows.length"
+          :data-source="canaryRows"
+          :loading="canaryLoading"
+          :pagination="false"
+          row-key="provider"
+          size="small"
+        >
+          <a-table-column key="provider" title="灰度 Provider" data-index="provider" />
+          <a-table-column key="weight" title="权重" data-index="weight" :width="80" />
+          <a-table-column key="requests" title="请求数" :width="90">
+            <template #default="{ record }">{{ record.stats?.requests ?? '—' }}</template>
+          </a-table-column>
+          <a-table-column key="errors" title="错误数" :width="90">
+            <template #default="{ record }">{{ record.stats?.errors ?? '—' }}</template>
+          </a-table-column>
+          <a-table-column key="errorRate" title="错误率" :width="100">
+            <template #default="{ record }">{{ formatRate(record.stats?.errorRate) }}</template>
+          </a-table-column>
+          <a-table-column key="latency" title="平均延迟" :width="110">
+            <template #default="{ record }">{{ formatLatency(record.stats?.avgLatencyMs) }}</template>
+          </a-table-column>
+        </a-table>
+      </a-drawer>
+    </template>
+  </ListPage>
 </template>
 
 <style scoped>
-.toolbar { margin-bottom: 12px; display: flex; gap: 8px; }
+.perm-hint { font-size: var(--font-size-2xs); color: var(--mcp-text-muted); margin-left: var(--space-1); }
+.cell-main { font-size: var(--font-size-base); color: var(--mcp-text-strong); font-weight: 500; }
+.cell-sub { font-size: var(--font-size-2xs); color: var(--mcp-text-muted); margin-top: var(--space-0-5); line-height: 1.4; }
+.cell-muted { color: var(--mcp-text-muted); }
+.row-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.field-hint { margin-top: var(--space-1); font-size: var(--font-size-2xs); color: var(--mcp-text-muted); line-height: 1.5; }
+.inline-hint { margin-left: var(--space-2); }
+.full-width { width: 100%; }
+.scale-desc { margin: 0 0 var(--space-3); font-size: var(--font-size-base); color: var(--mcp-text-soft); }
 </style>

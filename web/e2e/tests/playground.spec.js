@@ -19,7 +19,7 @@ test.describe('用户流 4：Playground 推理', () => {
       const res = await request.post(`${BASE}/v1/chat/completions`, {
         headers: {
           Authorization: `Bearer ${token}`,
-          'X-API-Key': 'sk-mini-inference-dev',
+          'X-API-Key': process.env.E2E_GATEWAY_API_KEY || 'sk-e2e-local-dev-key',
           'Content-Type': 'application/json',
         },
         data: { model: 'qwen-7b', messages: [{ role: 'user', content: '你好' }], stream: false },

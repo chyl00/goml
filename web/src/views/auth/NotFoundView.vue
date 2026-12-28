@@ -13,12 +13,3 @@ const router = useRouter()
   </div>
 </template>
 
-<style scoped>
-.error-page {
-  min-height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--mcp-bg);
-}
-</style>

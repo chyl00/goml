@@ -1,27 +1,32 @@
 <script setup lang="ts">
-// 角色权限管理（admin 专属）：角色注册表 + 角色-菜单权限矩阵
-import { ref, computed, onMounted } from 'vue'
-import { message } from 'ant-design-vue'
-import { CheckOutlined } from '@ant-design/icons-vue'
-import PageContainer from '@/components/PageContainer.vue'
-import { apiGet } from '@/api/endpoints'
-import { ApiError } from '@/api/client'
-import { MENU } from '@/utils/permission'
+// 角色权限管理（roles:view）：角色 CRUD + 权限目录分组分配（写操作需 roles:write）
+import { computed, onMounted, reactive, ref } from 'vue'
+import message from '@/shared/utils/message'
+import { getErrorMessage } from '@/shared/utils/error'
+import PageContainer from '@/shared/components/PageContainer.vue'
+import FormModal from '@/shared/components/FormModal.vue'
+import { apiDel, apiGet, apiPost, apiPut } from '@/shared/api/endpoints'
+import type { PermissionDef, RoleDef } from '@/shared/types'
+import type { FormInstance, Rule } from 'ant-design-vue/es/form'
+import { useAuthStore } from '@/stores/auth'
 
-interface RoleDef {
-  name: string
-  description: string
-}
+const auth = useAuthStore()
+const canWrite = computed(() => auth.hasPermission('roles:write'))
 
 const roles = ref<RoleDef[]>([])
+const permissions = ref<PermissionDef[]>([])
 const loading = ref(false)
+const loadError = ref<string | null>(null)
 
 async function load() {
   loading.value = true
+  loadError.value = null
   try {
-    roles.value = (await apiGet.roles()) as RoleDef[]
+    const [r, p] = await Promise.all([apiGet.roles(), apiGet.permissions()])
+    roles.value = r
+    permissions.value = p
   } catch (e) {
-    message.error(e instanceof ApiError ? e.message : '加载失败')
+    loadError.value = getErrorMessage(e, '加载角色与权限失败')
   } finally {
     loading.value = false
   }
@@ -29,163 +34,306 @@ async function load() {
 
 onMounted(load)
 
-// 扁平菜单（权限矩阵行）
-const flatMenu = computed(() => {
-  const out: { key: string; label: string; group: string }[] = []
-  for (const m of MENU) {
-    if (m.children) {
-      for (const c of m.children) out.push({ key: c.key, label: c.label, group: m.groupLabel ?? m.label })
-    } else {
-      out.push({ key: m.key, label: m.label, group: m.groupLabel ?? m.label })
-    }
+// 权限目录按 group 分组（保持后端返回顺序）
+const groupedPermissions = computed(() => {
+  const map = new Map<string, PermissionDef[]>()
+  for (const p of permissions.value) {
+    const g = p.group || '其他'
+    if (!map.has(g)) map.set(g, [])
+    map.get(g)!.push(p)
   }
-  return out
+  return Array.from(map, ([group, items]) => ({ group, items }))
 })
 
-// 角色 → 可访问菜单 key 集合（admin 全量）
-function allowedKeys(role: string): Set<string> {
-  if (role === 'admin') return new Set(flatMenu.value.map((m) => m.key))
-  const out = new Set<string>()
-  for (const m of flatMenu.value) {
-    const item = MENU.flatMap((x) => (x.children ? x.children : [x])).find((f) => f.key === m.key)
-    if (item?.roles.includes(role)) out.add(m.key)
-  }
-  return out
+function rolePermCount(r: RoleDef): number {
+  if (Array.isArray(r.permissions)) return r.permissions.length
+  return r.name === 'admin' ? permissions.value.length : 0
 }
 
-function isAllowed(role: string, key: string): boolean {
-  return allowedKeys(role).has(key)
+// ---- 新建 / 编辑角色 ----
+type Mode = 'create' | 'edit'
+const modalOpen = ref(false)
+const mode = ref<Mode>('create')
+const editingName = ref('')
+const submitting = ref(false)
+const formRef = ref<FormInstance>()
+const form = reactive({ name: '', description: '', permissions: [] as string[] })
+
+const isAdminRole = computed(() => mode.value === 'edit' && editingName.value === 'admin')
+const modalTitle = computed(() => (mode.value === 'create' ? '新建角色' : `编辑角色：${editingName.value}`))
+const allPermissionKeys = computed(() => permissions.value.map((p) => p.key))
+
+const nameRules: Rule[] = [
+  { required: true, message: '请输入角色名称', trigger: 'blur' },
+  { pattern: /^[a-z][a-z0-9_-]{1,31}$/, message: '2-32 位，小写字母开头，仅小写字母/数字/_/-', trigger: 'blur' },
+  {
+    validator: (_rule: unknown, value: string) =>
+      mode.value === 'create' && roles.value.some((r) => r.name === value)
+        ? Promise.reject(new Error('角色名称已存在'))
+        : Promise.resolve(),
+    trigger: 'blur',
+  },
+]
+const formRules: Record<string, Rule[]> = {
+  name: nameRules,
+  description: [{ max: 200, message: '描述不超过 200 个字符', trigger: 'blur' }],
+}
+
+function openCreate() {
+  mode.value = 'create'
+  editingName.value = ''
+  form.name = ''
+  form.description = ''
+  form.permissions = []
+  modalOpen.value = true
+  formRef.value?.clearValidate()
+}
+
+function openEdit(r: RoleDef) {
+  mode.value = 'edit'
+  editingName.value = r.name
+  form.name = r.name
+  form.description = r.description ?? ''
+  form.permissions = r.name === 'admin' && (!r.permissions || r.permissions.length === 0)
+    ? [...allPermissionKeys.value]
+    : [...(r.permissions ?? [])]
+  modalOpen.value = true
+  formRef.value?.clearValidate()
+}
+
+function selectedInGroup(items: PermissionDef[]): number {
+  return items.filter((p) => form.permissions.includes(p.key)).length
+}
+function groupAll(items: PermissionDef[]): boolean {
+  return items.length > 0 && selectedInGroup(items) === items.length
+}
+function groupSome(items: PermissionDef[]): boolean {
+  const n = selectedInGroup(items)
+  return n > 0 && n < items.length
+}
+function toggleGroup(items: PermissionDef[], checked: boolean) {
+  if (isAdminRole.value) return
+  const keys = items.map((p) => p.key)
+  if (checked) {
+    form.permissions = Array.from(new Set([...form.permissions, ...keys]))
+  } else {
+    form.permissions = form.permissions.filter((k) => !keys.includes(k))
+  }
+}
+function onGroupToggle(items: PermissionDef[], e: { target?: { checked?: boolean } }) {
+  toggleGroup(items, !!e?.target?.checked)
+}
+
+async function onSubmit() {
+  try {
+    await formRef.value?.validate()
+  } catch {
+    return
+  }
+  if (!isAdminRole.value && form.permissions.length === 0 && mode.value === 'create') {
+    // 允许创建无权限角色（仅登录），不阻断
+  }
+  submitting.value = true
+  try {
+    const desc = form.description.trim()
+    if (mode.value === 'create') {
+      await apiPost.createRole({ name: form.name.trim(), description: desc, permissions: form.permissions })
+      message.success('角色已创建')
+    } else {
+      const target = editingName.value
+      if (isAdminRole.value) {
+        await apiPut.updateRole(target, { description: desc })
+      } else {
+        await apiPut.updateRole(target, { description: desc, permissions: form.permissions })
+      }
+      message.success('角色已更新')
+    }
+    modalOpen.value = false
+    await load()
+    // 当前账号拥有被修改的角色时，刷新权限以即时更新菜单与页面能力
+    const affected = mode.value === 'create'
+      ? false
+      : (auth.user?.roles ?? []).includes(editingName.value)
+    if (affected) {
+      try {
+        await auth.fetchMe()
+      } catch {
+        message.warning('角色已保存，但刷新当前用户权限失败，请重新登录')
+      }
+    }
+  } catch (e) {
+    message.error(getErrorMessage(e, mode.value === 'create' ? '创建失败' : '更新失败'))
+  } finally {
+    submitting.value = false
+  }
+}
+
+async function onDelete(r: RoleDef) {
+  try {
+    await apiDel.deleteRole(r.name)
+    message.success(`角色 ${r.name} 已删除`)
+    await load()
+  } catch (e) {
+    message.error(getErrorMessage(e, '删除失败'))
+  }
 }
 </script>
 
 <template>
   <PageContainer :loading="loading">
-    <div class="toolbar">
+    <div class="toolbar toolbar-spread">
       <div>
         <h2 class="page-title">角色权限</h2>
-        <p class="page-sub">角色注册表与菜单级权限矩阵（仅管理员可见）</p>
+        <p class="page-sub">按角色配置功能权限，变更后即时影响动态菜单与接口访问控制</p>
       </div>
+      <a-button v-if="canWrite" type="primary" @click="openCreate">新建角色</a-button>
     </div>
 
-    <!-- 角色卡片 -->
-    <a-row :gutter="16" class="role-cards">
-      <a-col v-for="r in roles" :key="r.name" :xs="24" :sm="12" :lg="8">
-        <a-card size="small">
-          <div class="role-head">
-            <a-tag color="blue">{{ r.name }}</a-tag>
-          </div>
-          <p class="role-desc">{{ r.description }}</p>
-          <div class="role-stat">{{ allowedKeys(r.name).size }} 个菜单可访问</div>
-        </a-card>
-      </a-col>
-    </a-row>
+    <a-alert v-if="loadError" type="error" show-icon :message="loadError" class="mb-4">
+      <template #action>
+        <a-button size="small" @click="load">重试</a-button>
+      </template>
+    </a-alert>
 
-    <!-- 权限矩阵 -->
-    <h3 class="matrix-title">菜单权限矩阵</h3>
-    <div class="matrix-wrap">
-      <table class="matrix">
-        <thead>
-          <tr>
-            <th>菜单</th>
-            <th v-for="r in roles" :key="r.name">{{ r.name }}</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="m in flatMenu" :key="m.key">
-            <td class="menu-cell">
-              <div class="menu-label">{{ m.label }}</div>
-              <div class="menu-group">{{ m.group }}</div>
-            </td>
-            <td v-for="r in roles" :key="r.name" class="check-cell">
-              <CheckOutlined v-if="isAllowed(r.name, m.key)" class="checked" />
-              <span v-else class="cross">—</span>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+    <a-table :data-source="roles" :pagination="false" :scroll="{ x: 'max-content' }" row-key="name">
+      <a-table-column key="name" title="角色" :width="180">
+        <template #default="{ record }">
+          <a-tag :color="record.name === 'admin' ? 'red' : 'blue'">{{ record.name }}</a-tag>
+        </template>
+      </a-table-column>
+      <a-table-column key="builtin" title="类型" :width="100">
+        <template #default="{ record }">
+          <a-tag v-if="record.builtin" color="gold">内置</a-tag>
+          <span v-else class="text-muted">自定义</span>
+        </template>
+      </a-table-column>
+      <a-table-column key="description" title="描述" data-index="description">
+        <template #default="{ record }">{{ record.description || '—' }}</template>
+      </a-table-column>
+      <a-table-column key="permissions" title="权限数" :width="100">
+        <template #default="{ record }">{{ rolePermCount(record) }}</template>
+      </a-table-column>
+      <a-table-column v-if="canWrite" key="action" title="操作" :width="180">
+        <template #default="{ record }">
+          <a-space>
+            <a-button size="small" @click="openEdit(record)">编辑</a-button>
+            <a-popconfirm
+              v-if="!record.builtin"
+              :title="`确认删除角色 ${record.name}？`"
+              :description="`已分配该角色的用户仍会保留角色名，但将失去对应的功能访问权限。`"
+              ok-text="删除"
+              cancel-text="取消"
+              @confirm="onDelete(record)"
+            >
+              <a-button size="small" danger>删除</a-button>
+            </a-popconfirm>
+          </a-space>
+        </template>
+      </a-table-column>
+    </a-table>
+
+    <FormModal
+      v-model:open="modalOpen"
+      :title="modalTitle"
+      :confirm-loading="submitting"
+      :width="720"
+      :ok-text="mode === 'create' ? '创建' : '保存'"
+      @ok="onSubmit"
+    >
+      <a-form ref="formRef" :model="form" :rules="formRules" layout="vertical">
+        <a-form-item label="角色名称" name="name">
+          <a-input v-model:value="form.name" :disabled="mode === 'edit'" placeholder="如 data_scientist" />
+        </a-form-item>
+        <a-form-item label="描述" name="description">
+          <a-input v-model:value="form.description" placeholder="说明该角色的适用人群与职责" />
+        </a-form-item>
+        <a-form-item label="功能权限" name="permissions">
+          <a-alert
+            v-if="isAdminRole"
+            type="info"
+            show-icon
+            message="admin 内置角色始终拥有全部权限，此处不可修改。"
+            class="mb-4"
+          />
+          <a-checkbox-group v-model:value="form.permissions" class="perm-wrap">
+            <div v-for="g in groupedPermissions" :key="g.group" class="perm-group">
+              <a-checkbox
+                class="perm-group-head"
+                :checked="groupAll(g.items)"
+                :indeterminate="groupSome(g.items)"
+                :disabled="isAdminRole || !canWrite"
+                @change="onGroupToggle(g.items, $event)"
+              >
+                <strong>{{ g.group }}</strong>
+                <span class="perm-count">{{ selectedInGroup(g.items) }}/{{ g.items.length }}</span>
+              </a-checkbox>
+              <div class="perm-items">
+                <a-checkbox
+                  v-for="p in g.items"
+                  :key="p.key"
+                  :value="p.key"
+                  :disabled="isAdminRole || !canWrite"
+                  :title="p.description || p.label"
+                >
+                  <span>{{ p.label }}</span>
+                  <code class="perm-key">{{ p.key }}</code>
+                </a-checkbox>
+              </div>
+            </div>
+          </a-checkbox-group>
+        </a-form-item>
+      </a-form>
+    </FormModal>
   </PageContainer>
 </template>
 
 <style scoped>
-.toolbar {
-  margin-bottom: var(--space-4);
-}
-.page-title {
-  font-size: 18px;
-  font-weight: 600;
-  margin: 0;
-}
-.page-sub {
-  font-size: 13px;
+.text-muted {
   color: var(--mcp-text-muted);
-  margin: var(--space-1) 0 0;
 }
-.role-cards {
-  margin-bottom: var(--space-6);
+.perm-wrap {
+  display: block;
+  width: 100%;
 }
-.role-head {
+.perm-group {
+  border: 1px solid var(--mcp-border);
+  border-radius: var(--mcp-radius, 8px);
+  padding: var(--space-3) var(--space-4);
+  margin-bottom: var(--space-3);
+  background: var(--mcp-surface, var(--mcp-white));
+}
+.perm-group:last-child {
+  margin-bottom: 0;
+}
+.perm-group-head {
+  font-size: var(--font-size-base);
   margin-bottom: var(--space-2);
 }
-.role-desc {
-  font-size: 13px;
-  color: #475569;
-  margin: 0 0 var(--space-3);
-  min-height: 40px;
-}
-.role-stat {
-  font-size: 12px;
-  color: var(--mcp-primary);
-  font-weight: 500;
-}
-.matrix-title {
-  font-size: 15px;
-  font-weight: 600;
-  margin: 0 0 var(--space-3);
-}
-.matrix-wrap {
-  overflow-x: auto;
-}
-.matrix {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-.matrix th, .matrix td {
-  border: 1px solid var(--mcp-border);
-  padding: var(--space-2) var(--space-3);
-  text-align: center;
-}
-.matrix th {
-  background: var(--mcp-code-bg);
-  font-weight: 600;
-  color: #475569;
-  white-space: nowrap;
-}
-.menu-cell {
-  text-align: left !important;
-  min-width: 160px;
-}
-.menu-label {
-  font-weight: 500;
-  color: var(--mcp-text);
-}
-.menu-group {
-  font-size: 11px;
+.perm-count {
+  margin-left: var(--space-2);
+  font-size: var(--font-size-xs);
   color: var(--mcp-text-muted);
-  margin-top: 2px;
+  font-weight: 400;
 }
-.checked {
-  color: var(--mcp-success);
-  font-size: 14px;
+.perm-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--space-2) var(--space-4);
+  padding-left: var(--space-6);
 }
-.cross {
-  color: var(--mcp-border);
+.perm-key {
+  margin-left: var(--space-1-5);
+  font-size: var(--font-size-2xs);
+  color: var(--mcp-text-muted);
+  background: var(--mcp-code-bg, var(--mcp-surface-hover));
+  padding: var(--space-px) var(--space-1-25);
+  border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
-
-@media (max-width: 768px) {
-  .matrix-wrap {
-    font-size: 12px;
+@media (max-width: 576px) {
+  .perm-items {
+    grid-template-columns: 1fr;
+    padding-left: 0;
   }
 }
 </style>

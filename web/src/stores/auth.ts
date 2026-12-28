@@ -1,33 +1,46 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { apiGet, apiPost } from '@/api/endpoints'
-import { clearToken, getToken, setToken, ApiError } from '@/api/client'
+import { apiGet, apiPost } from '@/shared/api/endpoints'
+import { clearToken, getToken, setToken, ApiError } from '@/shared/api/client'
 
 export interface UserInfo {
   username: string
   roles: string[]
+  permissions: string[]
 }
 
-// 认证状态：dev 模式（secret 为空）下后端直接返回 dev-mode-no-auth token
+// 认证与授权状态：roles 来自 JWT / auth/me，permissions 为后端实时解析的有效权限码（admin 自动全量）。
+// dev 模式（secret 为空）下后端直接返回 dev-mode-no-auth token，前端按 admin 占位。
 export const useAuthStore = defineStore('auth', () => {
   const token = ref(getToken())
   const isDevMode = ref(false)
   const user = ref<UserInfo | null>(null)
   const loaded = ref(false)
 
-  // 角色集合（便于 hasRole 快速查找）
   const roles = computed(() => new Set(user.value?.roles ?? []))
+  const permissions = computed(() => new Set(user.value?.permissions ?? []))
+  const isAdmin = computed(() => roles.value.has('admin'))
 
-  // hasRole：admin 拥有全部角色权限
   function hasRole(role: string): boolean {
-    if (roles.value.has('admin')) return true
+    if (isAdmin.value) return true
     return roles.value.has(role)
   }
 
-  // hasAnyRole：满足任一角色即通过
   function hasAnyRole(...check: string[]): boolean {
-    if (roles.value.has('admin')) return true
+    if (isAdmin.value) return true
     return check.some((r) => roles.value.has(r))
+  }
+
+  // hasPermission：动态 RBAC 权限判定；admin 角色始终拥有全部权限。
+  function hasPermission(permission: string): boolean {
+    if (!permission) return true
+    if (isAdmin.value) return true
+    return permissions.value.has(permission)
+  }
+
+  function hasAnyPermission(...check: string[]): boolean {
+    if (isAdmin.value) return true
+    return check.some((p) => permissions.value.has(p))
   }
 
   async function login(username: string, password: string) {
@@ -35,30 +48,41 @@ export const useAuthStore = defineStore('auth', () => {
     setToken(data.token)
     token.value = data.token
     isDevMode.value = data.token === 'dev-mode-no-auth'
-    // dev 模式无需 fetchMe（后端不签发真实 JWT）
     if (isDevMode.value) {
-      user.value = { username, roles: ['admin'] }
+      user.value = { username, roles: ['admin'], permissions: [] }
       loaded.value = true
-    } else {
+      return
+    }
+    try {
       await fetchMe()
+    } catch (e) {
+      // 登录成功但拉取用户权限失败：不保留半登录态，交由登录页展示错误并重试。
+      logout()
+      throw e
     }
   }
 
-  // fetchMe：从 /auth/me 拉当前用户信息（登录后或页面刷新时调用）
+  // fetchMe：从 /auth/me 拉当前用户与有效权限码；失败向上抛出，由路由守卫/调用方处理（不再静默吞错）。
   async function fetchMe() {
     try {
       const me = await apiGet.me()
-      user.value = { username: me.username, roles: me.roles ?? [] }
-    } catch {
-      user.value = null
-    } finally {
+      user.value = {
+        username: me.username,
+        roles: me.roles ?? [],
+        permissions: me.permissions ?? [],
+      }
       loaded.value = true
+    } catch (e) {
+      user.value = null
+      loaded.value = true
+      throw e
     }
   }
 
   function logout() {
     clearToken()
     token.value = ''
+    isDevMode.value = false
     user.value = null
     loaded.value = false
   }
@@ -67,7 +91,10 @@ export const useAuthStore = defineStore('auth', () => {
     return !!token.value
   }
 
-  return { token, isDevMode, user, roles, loaded, login, fetchMe, logout, isAuthed, hasRole, hasAnyRole }
+  return {
+    token, isDevMode, user, roles, permissions, isAdmin, loaded,
+    login, fetchMe, logout, isAuthed, hasRole, hasAnyRole, hasPermission, hasAnyPermission,
+  }
 })
 
 export { ApiError }

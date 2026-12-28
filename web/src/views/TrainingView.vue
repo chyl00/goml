@@ -1,94 +1,442 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
-import { apiGet, apiPost } from '@/api/endpoints'
-import { useList, withSubmit } from '@/composables/useCrud'
-import { genId } from '@/utils/id'
+import { onMounted, ref } from 'vue'
+import { apiGet, apiPost } from '@/shared/api/endpoints'
+import { useList, useConfirm, withSubmit } from '@/shared/composables/useCrud'
+import { useAutoRefresh } from '@/shared/composables/useAutoRefresh'
+import { useLogStream } from '@/shared/composables/useLogStream'
+import { useFormModal } from '@/shared/composables/useFormModal'
+import { isTerminalPhase } from '@/shared/constants/status'
+import { genId } from '@/shared/utils/id'
+import type { RunMetricPoint, TrainingJob } from '@/shared/types'
+import ListPage from '@/shared/components/ListPage.vue'
+import FormModal from '@/shared/components/FormModal.vue'
+import StatusTag from '@/shared/components/StatusTag.vue'
 
-const { loading, data, reload } = useList(apiGet.trainings)
+const { loading, data, error, reload } = useList(apiGet.trainings)
+const confirm = useConfirm()
+const acting = ref(false)
+const cloningFrom = ref<string | null>(null)
 
-const modalOpen = ref(false)
-const submitting = ref(false)
-// 对齐后端 types.SubmitTrainingReq：id(必填幂等键) / name / modelName / image / workers / gpuPerWorker / config / timeoutSeconds
-const form = reactive({
-  id: '', name: '', modelName: '', image: 'mini-ml-trainer:latest',
+const finetuneOptions = [
+  { label: 'LoRA（参数高效微调）', value: 'lora' },
+  { label: 'QLoRA（4bit 量化 LoRA）', value: 'qlora' },
+  { label: 'SFT（全参数监督微调）', value: 'sft' },
+  { label: 'Full（全量继续预训练）', value: 'full' },
+  { label: 'RLHF（人类反馈强化学习）', value: 'rlhf' },
+]
+
+// 对齐后端 types.SubmitTrainingReq：id(必填幂等键) / name / modelName / image / workers / gpuPerWorker / config / resume / spot / checkpointS3Uri
+const defaultTrainingForm = () => ({
+  id: '', name: '', modelName: '', experimentName: '', image: 'mini-ml-trainer:latest',
   workers: 1, gpuPerWorker: 0, config: '', timeoutSeconds: 3600,
+  finetuneType: 'lora', baseModel: '', datasetId: '', lr: 0.0002, epochs: 3, batchSize: 8,
+  loraRank: 16, loraAlpha: 32, resume: false, spot: false, checkpointS3Uri: '',
 })
 
-const phaseColor: Record<string, string> = {
-  Pending: 'default', Queued: 'processing', Blocked: 'warning', Running: 'processing',
-  Succeeded: 'success', Failed: 'error', Cancelled: 'default', TimedOut: 'error',
+// buildFinetuneYaml 把微调表单转成后端 validateTrainingConfig 认可的训练 YAML（仍可手工编辑）。
+function buildFinetuneYaml(f: ReturnType<typeof defaultTrainingForm>): string {
+  const lines = [
+    `finetune_type: ${f.finetuneType}`,
+    `lr: ${Number(f.lr) || 0.0002}`,
+    `epochs: ${Math.max(1, Math.round(Number(f.epochs) || 3))}`,
+    `batch_size: ${Math.max(1, Math.round(Number(f.batchSize) || 8))}`,
+  ]
+  if (f.baseModel.trim()) lines.push(`base_model: ${f.baseModel.trim()}`)
+  if (f.datasetId.trim()) lines.push(`dataset_id: ${f.datasetId.trim()}`)
+  if (f.finetuneType === 'lora' || f.finetuneType === 'qlora') {
+    lines.push(`lora_rank: ${Math.max(1, Math.round(Number(f.loraRank) || 16))}`)
+    lines.push(`lora_alpha: ${Math.max(1, Math.round(Number(f.loraAlpha) || 32))}`)
+    if (f.finetuneType === 'qlora') lines.push('load_in_4bit: true')
+  }
+  if (f.finetuneType === 'rlhf') lines.push('rlhf: true')
+  return lines.join('\n') + '\n'
 }
+
+function generateConfig() {
+  form.config = buildFinetuneYaml(form)
+}
+
+function finetuneTypeOf(config?: string): string {
+  const m = /finetune_type:\s*([a-zA-Z0-9_-]+)/.exec(config || '')
+  return m ? m[1].toUpperCase() : '—'
+}
+
+const { modalOpen, submitting, form, open, close, submit: submitForm } = useFormModal(
+  defaultTrainingForm,
+  async (f) => {
+    const newId = f.id || genId('train')
+    if (!f.config.trim() && f.finetuneType) f.config = buildFinetuneYaml(f)
+    const overrides = {
+      image: f.image,
+      modelName: f.modelName,
+      experimentName: f.experimentName,
+      workers: f.workers,
+      gpuPerWorker: f.gpuPerWorker,
+      config: f.config,
+      timeoutSeconds: f.timeoutSeconds,
+      resume: f.resume,
+      spot: f.spot,
+      checkpointS3Uri: f.checkpointS3Uri,
+    }
+    const created = cloningFrom.value
+      ? await apiPost.cloneTraining({ from: cloningFrom.value, id: newId, name: f.name, overrides })
+      : await apiPost.createTraining({
+        id: newId, name: f.name, modelName: f.modelName, experimentName: f.experimentName,
+        image: f.image, workers: f.workers, gpuPerWorker: f.gpuPerWorker,
+        config: f.config, timeoutSeconds: f.timeoutSeconds,
+        resume: f.resume, spot: f.spot, checkpointS3Uri: f.checkpointS3Uri,
+      })
+    await reload()
+    close()
+    if (created?.id) viewLogs(created.id, 0, created.workers || f.workers)
+  },
+)
+
+// 训练日志 SSE（按 rank 查看对应 worker；后端事件为 data: <日志行>）
+const {
+  logs,
+  open: logsOpen,
+  loading: logsLoading,
+  error: logsError,
+  start: startLogs,
+  close: closeLogs,
+  retry: retryLogs,
+} = useLogStream()
+const currentLogId = ref('')
+const logRank = ref(0)
+const logWorkerCount = ref(1)
 
 onMounted(reload)
+// 有非终态训练作业时每 4s 静默刷新状态（Pending→Running→Succeeded/Failed），全部终态自动停
+useAutoRefresh(
+  data,
+  () => data.value.some((r: TrainingJob) => !isTerminalPhase(r.phase)),
+  () => reload({ silent: true }),
+  4000,
+)
 
 function openModal() {
-  Object.assign(form, {
-    id: '', name: '', modelName: '', image: 'mini-ml-trainer:latest',
-    workers: 1, gpuPerWorker: 0, config: '', timeoutSeconds: 3600,
-  })
-  modalOpen.value = true
+  cloningFrom.value = null
+  open()
 }
 
-async function submit() {
-  await withSubmit(submitting, async () => {
-    await apiPost.createTraining({ ...form, id: form.id || genId('train') })
-    modalOpen.value = false
-    reload()
+function openCloneModal(record: TrainingJob) {
+  cloningFrom.value = record.id
+  open({
+    id: '',
+    name: record.name ? `${record.name}-clone` : `${record.id}-clone`,
+    modelName: record.modelName || '',
+    experimentName: record.experimentName || '',
+    image: record.image || 'mini-ml-trainer:latest',
+    workers: record.workers || 1,
+    gpuPerWorker: record.gpuPerWorker || 0,
+    config: record.config || '',
+    timeoutSeconds: record.timeoutSeconds || 3600,
+    resume: Boolean(record.resume),
+    spot: Boolean(record.spot),
+    checkpointS3Uri: record.checkpointS3Uri || '',
   })
 }
 
 async function retry(id: string) {
-  await withSubmit(submitting, async () => {
+  await withSubmit(acting, async () => {
     await apiPost.retryTraining(id)
     reload()
   })
 }
+
+async function cancel(id: string) {
+  await confirm('取消训练作业', `确定取消训练作业 ${id} 吗？该操作不可恢复。`, async () => {
+    await apiPost.cancelTraining(id)
+    reload()
+  })
+}
+
+function viewLogs(id: string, rank = 0, workers = 1) {
+  currentLogId.value = id
+  logRank.value = rank
+  logWorkerCount.value = Math.max(1, workers || 1)
+  startLogs(`/api/v1/training-jobs/${encodeURIComponent(id)}/logs?rank=${encodeURIComponent(String(rank))}`)
+}
+
+// ---- 训练监控：读取 MLflow Run 指标历史（loss / lr / gpu_util / throughput 等由训练脚本上报）----
+interface MetricSeries {
+  name: string
+  points: RunMetricPoint[]
+  latest: string
+  min: string
+  max: string
+}
+const monitorOpen = ref(false)
+const monitorLoading = ref(false)
+const monitorError = ref('')
+const monitorJobId = ref('')
+const monitorRunId = ref('')
+const monitorStatus = ref('')
+const monitorSeries = ref<MetricSeries[]>([])
+const monitorTags = ref<Record<string, string>>({})
+
+function formatMetric(v: number): string {
+  if (!Number.isFinite(v)) return '—'
+  if (Math.abs(v) >= 1000) return v.toFixed(1)
+  if (Math.abs(v) >= 1) return v.toFixed(3)
+  return v.toPrecision(4)
+}
+
+function sparklinePoints(points: RunMetricPoint[]): string {
+  if (!points.length) return ''
+  const w = 520
+  const h = 72
+  const xs = points.map((p, i) => Number(p.step ?? i))
+  const ys = points.map((p) => Number(p.value))
+  const minX = Math.min(...xs)
+  const maxX = Math.max(...xs)
+  const minY = Math.min(...ys)
+  const maxY = Math.max(...ys)
+  const spanX = maxX - minX || 1
+  const spanY = maxY - minY || 1
+  return points
+    .map((p, i) => {
+      const x = ((xs[i] - minX) / spanX) * (w - 8) + 4
+      const y = h - 4 - ((ys[i] - minY) / spanY) * (h - 8)
+      return `${x.toFixed(1)},${y.toFixed(1)}`
+    })
+    .join(' ')
+}
+
+async function openMonitor(record: TrainingJob) {
+  monitorOpen.value = true
+  monitorJobId.value = record.id
+  monitorRunId.value = record.mlflowRunId || ''
+  monitorStatus.value = record.phase
+  monitorError.value = ''
+  monitorSeries.value = []
+  monitorTags.value = {}
+  if (!record.mlflowRunId) {
+    monitorError.value = '该训练作业未关联 MLflow Run（提交时 MLflow 不可用或任务尚未创建 Run），暂无指标曲线。'
+    return
+  }
+  monitorLoading.value = true
+  try {
+    const res = await apiGet.run(record.mlflowRunId)
+    monitorTags.value = res?.run?.tags ?? {}
+    const history = res?.history ?? {}
+    const metrics = res?.run?.metrics ?? {}
+    const names = Array.from(new Set([...Object.keys(history), ...Object.keys(metrics)]))
+    monitorSeries.value = names.map((name) => {
+      const points = history[name] ?? []
+      const vals = points.length ? points.map((p) => Number(p.value)) : [Number(metrics[name] ?? 0)]
+      return {
+        name,
+        points,
+        latest: formatMetric(Number(metrics[name] ?? vals[vals.length - 1] ?? 0)),
+        min: formatMetric(Math.min(...vals)),
+        max: formatMetric(Math.max(...vals)),
+      }
+    })
+    if (!monitorSeries.value.length) monitorError.value = 'MLflow Run 暂无已上报指标（训练脚本调用 mlflow.log_metric 后即可在此查看曲线）。'
+  } catch (e) {
+    monitorError.value = e instanceof Error ? e.message : '加载训练指标失败'
+  } finally {
+    monitorLoading.value = false
+  }
+}
 </script>
 
 <template>
-  <div class="page">
-    <div class="toolbar">
+  <ListPage
+    :data-source="data"
+    :loading="loading"
+    :error="error"
+    :pagination="{ pageSize: 20 }"
+    row-key="id"
+    empty-text="暂无训练作业"
+    empty-hint="去创建第一个训练作业，支持 DDP Gang 与断点续训"
+    empty-action-text="创建训练作业"
+    @retry="reload()"
+    @empty-action="openModal"
+  >
+    <template #toolbar>
       <a-button type="primary" @click="openModal">创建训练作业</a-button>
-      <a-button @click="reload">刷新</a-button>
-    </div>
-    <a-table :data-source="data" :loading="loading" :pagination="{ pageSize: 20 }" size="small" row-key="id">
-      <a-table-column key="id" title="作业 ID" data-index="id" :width="220" ellipsis>
-        <template #default="{ record }"><code class="mono">{{ record.id }}</code></template>
-      </a-table-column>
-      <a-table-column key="phase" title="状态" data-index="phase" :width="110">
-        <template #default="{ record }"><a-tag :color="phaseColor[record.phase]">{{ record.phase }}</a-tag></template>
-      </a-table-column>
-      <a-table-column key="modelName" title="模型" data-index="modelName" :width="140" ellipsis />
-      <a-table-column key="image" title="镜像" data-index="image" ellipsis />
-      <a-table-column key="workers" title="Worker" data-index="workers" :width="90" />
-      <a-table-column key="op" title="操作" :width="100" fixed="right">
-        <template #default="{ record }">
-          <a-button size="small" :disabled="record.phase !== 'Failed'" @click="retry(record.id)">重试</a-button>
-        </template>
-      </a-table-column>
-    </a-table>
+      <a-button @click="reload()">刷新</a-button>
+    </template>
+    <a-table-column key="id" title="作业 ID" data-index="id" :width="220" ellipsis>
+      <template #default="{ record }"><code class="mono">{{ record.id }}</code></template>
+    </a-table-column>
+    <a-table-column key="phase" title="状态" data-index="phase" :width="120">
+      <template #default="{ record }">
+        <a-tooltip v-if="record.phase === 'Failed' && record.diagnosis" :title="`${record.diagnosis.likelyCause || ''} ${record.diagnosis.suggestion || ''}`">
+          <StatusTag :phase="record.phase" />
+        </a-tooltip>
+        <StatusTag v-else :phase="record.phase" />
+      </template>
+    </a-table-column>
+    <a-table-column key="modelName" title="模型" data-index="modelName" :width="140" ellipsis />
+    <a-table-column key="finetune" title="微调类型" :width="100">
+      <template #default="{ record }">{{ finetuneTypeOf(record.config) }}</template>
+    </a-table-column>
+    <a-table-column key="image" title="镜像" data-index="image" ellipsis />
+    <a-table-column key="workers" title="Worker" data-index="workers" :width="90" />
+    <a-table-column key="op" title="操作" :width="300" fixed="right">
+      <template #default="{ record }">
+        <a-space size="small">
+          <a-button size="small" @click="viewLogs(record.id, 0, record.workers || 1)">日志</a-button>
+          <a-button size="small" :disabled="!record.mlflowRunId" title="查看 MLflow 指标历史曲线" @click="openMonitor(record)">监控</a-button>
+          <a-button size="small" @click="openCloneModal(record)">克隆</a-button>
+          <a-button v-if="['Pending', 'Queued', 'Running', 'Blocked'].includes(record.phase)" size="small" danger @click="cancel(record.id)">取消</a-button>
+          <a-button v-if="['Failed', 'Cancelled', 'TimedOut'].includes(record.phase)" size="small" @click="retry(record.id)">重试</a-button>
+        </a-space>
+      </template>
+    </a-table-column>
 
-    <a-modal v-model:open="modalOpen" title="创建训练作业" :confirm-loading="submitting" @ok="submit" width="640px">
-      <a-form layout="vertical">
-        <a-row :gutter="12">
-          <a-col :span="12"><a-form-item label="作业 ID（可选，留空自动生成）"><a-input v-model:value="form.id" placeholder="auto" /></a-form-item></a-col>
-          <a-col :span="12"><a-form-item label="作业名称" required><a-input v-model:value="form.name" /></a-form-item></a-col>
-        </a-row>
-        <a-row :gutter="12">
-          <a-col :span="12"><a-form-item label="模型名"><a-input v-model:value="form.modelName" placeholder="模型名" /></a-form-item></a-col>
-          <a-col :span="12"><a-form-item label="镜像"><a-input v-model:value="form.image" /></a-form-item></a-col>
-        </a-row>
-        <a-row :gutter="12">
-          <a-col :span="8"><a-form-item label="Worker 数"><a-input-number v-model:value="form.workers" :min="1" style="width: 100%" /></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="每 Worker GPU"><a-input-number v-model:value="form.gpuPerWorker" :min="0" style="width: 100%" /></a-form-item></a-col>
-          <a-col :span="8"><a-form-item label="超时（秒）"><a-input-number v-model:value="form.timeoutSeconds" :min="1" style="width: 100%" /></a-form-item></a-col>
-        </a-row>
-        <a-form-item label="训练配置 YAML"><a-textarea v-model:value="form.config" :rows="5" placeholder="training config yaml" /></a-form-item>
-      </a-form>
-    </a-modal>
-  </div>
+    <template #extra>
+      <FormModal
+        v-model:open="modalOpen"
+        :title="cloningFrom ? `克隆训练作业（源：${cloningFrom}）` : '创建训练作业'"
+        :confirm-loading="submitting"
+        :width="760"
+        @ok="submitForm"
+      >
+        <a-form layout="vertical">
+          <a-row :gutter="12">
+            <a-col :span="12"><a-form-item label="作业 ID（可选，留空自动生成）"><a-input v-model:value="form.id" placeholder="auto" /></a-form-item></a-col>
+            <a-col :span="12"><a-form-item label="作业名称" required><a-input v-model:value="form.name" /></a-form-item></a-col>
+          </a-row>
+          <a-row :gutter="12">
+            <a-col :span="12"><a-form-item label="模型名"><a-input v-model:value="form.modelName" placeholder="模型名" /></a-form-item></a-col>
+            <a-col :span="12"><a-form-item label="MLflow 实验名"><a-input v-model:value="form.experimentName" placeholder="默认 default" /></a-form-item></a-col>
+          </a-row>
+          <a-form-item label="镜像"><a-input v-model:value="form.image" /></a-form-item>
+          <a-row :gutter="12">
+            <a-col :span="8"><a-form-item label="Worker 数"><a-input-number v-model:value="form.workers" :min="1" style="width: 100%" /></a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="每 Worker GPU"><a-input-number v-model:value="form.gpuPerWorker" :min="0" style="width: 100%" /></a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="超时（秒）"><a-input-number v-model:value="form.timeoutSeconds" :min="1" style="width: 100%" /></a-form-item></a-col>
+          </a-row>
+          <a-divider orientation="left">微调配置（自动生成 training.yaml）</a-divider>
+          <a-row :gutter="12">
+            <a-col :span="12">
+              <a-form-item label="微调类型">
+                <a-select v-model:value="form.finetuneType" :options="finetuneOptions" />
+              </a-form-item>
+            </a-col>
+            <a-col :span="12"><a-form-item label="基座模型"><a-input v-model:value="form.baseModel" placeholder="例如 Qwen/Qwen2.5-7B-Instruct" /></a-form-item></a-col>
+          </a-row>
+          <a-row :gutter="12">
+            <a-col :span="12"><a-form-item label="数据集 ID / 路径"><a-input v-model:value="form.datasetId" placeholder="dataset-id 或 s3://bucket/dataset" /></a-form-item></a-col>
+            <a-col :span="12"><a-form-item label="每卡/超参 batch size"><a-input-number v-model:value="form.batchSize" :min="1" style="width: 100%" /></a-form-item></a-col>
+          </a-row>
+          <a-row :gutter="12">
+            <a-col :span="8"><a-form-item label="学习率 (lr)"><a-input-number v-model:value="form.lr" :min="0.000001" :max="1" :step="0.0001" style="width: 100%" /></a-form-item></a-col>
+            <a-col :span="8"><a-form-item label="Epochs"><a-input-number v-model:value="form.epochs" :min="1" :max="1000" style="width: 100%" /></a-form-item></a-col>
+            <a-col :span="8" v-if="form.finetuneType === 'lora' || form.finetuneType === 'qlora'">
+              <a-form-item label="LoRA rank"><a-input-number v-model:value="form.loraRank" :min="1" :max="1024" style="width: 100%" /></a-form-item>
+            </a-col>
+          </a-row>
+          <a-row :gutter="12" v-if="form.finetuneType === 'lora' || form.finetuneType === 'qlora'">
+            <a-col :span="8"><a-form-item label="LoRA alpha"><a-input-number v-model:value="form.loraAlpha" :min="1" :max="4096" style="width: 100%" /></a-form-item></a-col>
+            <a-col :span="16">
+              <a-form-item label="配置生成">
+                <a-button size="small" @click="generateConfig">生成训练配置 YAML</a-button>
+                <span class="field-hint inline-hint">{{ form.finetuneType === 'qlora' ? 'QLoRA 将自动写入 load_in_4bit: true（4bit 量化基座）' : 'LoRA 仅训练低秩适配器，写入 lora_rank / lora_alpha' }}</span>
+              </a-form-item>
+            </a-col>
+          </a-row>
+          <a-row :gutter="12" v-else>
+            <a-col :span="24">
+              <a-form-item label="配置生成">
+                <a-button size="small" @click="generateConfig">生成训练配置 YAML</a-button>
+                <span class="field-hint inline-hint">微调类型将写入 finetune_type，并作为 MLflow Run tag 上报</span>
+              </a-form-item>
+            </a-col>
+          </a-row>
+          <a-row :gutter="12">
+            <a-col :span="8">
+              <a-form-item label="Checkpoint 续训">
+                <a-switch v-model:checked="form.resume" checked-children="开启" un-checked-children="关闭" />
+              </a-form-item>
+            </a-col>
+            <a-col :span="8">
+              <a-form-item label="Spot 抢占式 GPU">
+                <a-switch v-model:checked="form.spot" checked-children="开启" un-checked-children="关闭" />
+              </a-form-item>
+            </a-col>
+            <a-col :span="8"><a-form-item label="Checkpoint S3 URI"><a-input v-model:value="form.checkpointS3Uri" placeholder="s3://bucket/ckpt" /></a-form-item></a-col>
+          </a-row>
+          <a-form-item label="训练配置 YAML（留空提交时按上方微调配置自动生成）">
+            <a-textarea v-model:value="form.config" :rows="6" placeholder="finetune_type: lora&#10;base_model: Qwen/Qwen2.5-7B-Instruct&#10;lr: 0.0002" />
+          </a-form-item>
+        </a-form>
+      </FormModal>
+
+      <a-modal v-model:open="logsOpen" :title="`训练日志（实时流）${currentLogId ? ' · ' + currentLogId : ''}`" :footer="null" width="760px" @cancel="closeLogs()">
+        <div v-if="logWorkerCount > 1 || logRank > 0" class="log-rank-bar">
+          查看 Rank：
+          <a-input-number v-model:value="logRank" :min="0" :max="logWorkerCount - 1" size="small" />
+          <a-button size="small" @click="viewLogs(currentLogId, logRank, logWorkerCount)">切换</a-button>
+        </div>
+        <a-spin v-if="logsLoading" size="small" />
+        <a-alert v-else-if="logsError" :message="logsError" type="error" show-icon :closable="false">
+          <a-button size="small" @click="retryLogs()">重试</a-button>
+        </a-alert>
+        <pre v-else class="code-block" style="max-height: 480px">{{ logs || '(暂无日志)' }}</pre>
+      </a-modal>
+
+      <a-drawer v-model:open="monitorOpen" title="训练监控 · 指标曲线" :width="640">
+        <a-alert
+          v-if="monitorError"
+          type="warning"
+          show-icon
+          style="margin-bottom: var(--space-3)"
+          :message="monitorError"
+        />
+        <a-spin v-if="monitorLoading" />
+        <template v-else>
+          <div class="monitor-meta">
+            <span>作业：<code class="mono">{{ monitorJobId }}</code></span>
+            <span>状态：<StatusTag :phase="monitorStatus" /></span>
+            <span v-if="monitorRunId">MLflow Run：<code class="mono">{{ monitorRunId }}</code></span>
+          </div>
+          <div v-if="Object.keys(monitorTags).length" class="monitor-tags">
+            <a-tag v-for="(v, k) in monitorTags" :key="k">{{ k }}={{ v }}</a-tag>
+          </div>
+          <a-alert
+            v-if="monitorSeries.length"
+            type="info"
+            show-icon
+            style="margin-bottom: var(--space-3)"
+            message="指标来自 MLflow 历史：loss / lr / gpu_util / throughput 等由训练脚本上报，Step 为横轴"
+          />
+          <div v-for="s in monitorSeries" :key="s.name" class="metric-card">
+            <div class="metric-head">
+              <span class="metric-name">{{ s.name }}</span>
+              <span class="metric-latest">最新 {{ s.latest }}</span>
+              <span class="metric-range">min {{ s.min }} / max {{ s.max }}</span>
+            </div>
+            <svg v-if="s.points.length" class="sparkline" viewBox="0 0 520 72" preserveAspectRatio="none" role="img" :aria-label="`${s.name} 指标曲线`">
+              <polyline :points="sparklinePoints(s.points)" fill="none" stroke="currentColor" stroke-width="2" />
+            </svg>
+            <div v-else class="cell-muted">暂无历史点（仅有最新值）</div>
+          </div>
+        </template>
+      </a-drawer>
+    </template>
+  </ListPage>
 </template>
 
 <style scoped>
-.toolbar { margin-bottom: 12px; display: flex; gap: 8px; }
+.log-rank-bar { margin-bottom: var(--space-2); display: flex; align-items: center; gap: var(--space-2); }
+.field-hint { font-size: var(--font-size-2xs); color: var(--mcp-text-muted); line-height: 1.5; }
+.inline-hint { margin-left: var(--space-2); display: inline-block; }
+.cell-muted { color: var(--mcp-text-muted); font-size: var(--font-size-2xs); }
+.monitor-meta { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-bottom: var(--space-2); font-size: var(--font-size-sm); color: var(--mcp-text-soft); }
+.monitor-tags { margin-bottom: var(--space-3); display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.metric-card {
+  border: 1px solid var(--mcp-border); border-radius: var(--radius-md);
+  padding: var(--space-3); margin-bottom: var(--space-3); background: var(--mcp-bg-elevated);
+}
+.metric-head { display: flex; align-items: baseline; gap: var(--space-2); margin-bottom: var(--space-2); }
+.metric-name { font-weight: 600; color: var(--mcp-text-strong); }
+.metric-latest { color: var(--mcp-primary); font-weight: 600; }
+.metric-range { margin-left: auto; font-size: var(--font-size-2xs); color: var(--mcp-text-muted); }
+.sparkline { width: 100%; height: 72px; color: var(--mcp-primary); }
 </style>
