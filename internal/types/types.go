@@ -480,13 +480,13 @@ type InferenceServiceResp struct {
 	NodePort                int32                    `json:"nodePort,omitempty"`
 	HealthPath              string                   `json:"healthPath,omitempty"`
 	MaxConcurrency          int                      `json:"maxConcurrency"`
-	Autoscaling             *InferenceAutoscalingReq `json:"autoscaling,omitempty"`
-	CRDName                 string                   `json:"crdName,omitempty"`
 	Phase                   string                   `json:"phase"`
 	ReadyReplicas           int32                    `json:"readyReplicas"`
 	CurrentReplicas         int32                    `json:"currentReplicas"`
 	Message                 string                   `json:"message,omitempty"`
 	Submitter               string                   `json:"submitter,omitempty"`
+	Autoscaling             *InferenceAutoscalingReq `json:"autoscaling,omitempty"`
+	CRDName                 string                   `json:"crdName,omitempty"`
 	ModelVersionRef         string                   `json:"modelVersionRef,omitempty"`
 	SourceRunID             string                   `json:"sourceRunId,omitempty"`
 	PreviousModelVersion    string                   `json:"previousModelVersion,omitempty"`

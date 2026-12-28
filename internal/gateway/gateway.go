@@ -1085,18 +1085,11 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 				}
 			}
 			attemptedAny = true
-			tries := 1 + g.cfg.MaxRetries
-			if tries < 1 {
-				tries = 1
-			}
+			tries, backoff := g.attemptPolicy()
 			for try := 0; try < tries; try++ {
 				if try > 0 {
-					backoff := time.Duration(g.cfg.RetryBackoffMs) * time.Millisecond
-					if backoff <= 0 {
-						backoff = 50 * time.Millisecond
-					}
 					select {
-					case <-time.After(backoff * time.Duration(try)):
+					case <-time.After(backoff(try)):
 					case <-r.Context().Done():
 						// 客户端断开不算上游失败，不记熔断；但必须复位半开探测标记，
 						// 否则 probeInFlight 永真，该 provider+model 被永久熔断
