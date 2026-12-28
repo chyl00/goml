@@ -137,15 +137,21 @@ jobs:
     needs: [docker-build]
     if: github.ref == 'refs/heads/main'
     env:
-      # 由仓库 Variables 配置（如 /home/<deploy-user>/goproject）；不要在仓库中写死个人路径
-      DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
       DEPLOY_HEALTH_URL: ${{ vars.DEPLOY_HEALTH_URL || 'http://127.0.0.1:8088' }}
     steps:
       - uses: actions/checkout@v4
       - name: Validate deploy configuration
+        env:
+          # 优先读取仓库 Variables（如 /home/<deploy-user>/goproject）；未配置时默认 $HOME/goproject，不要在仓库中写死个人路径
+          DEPLOY_PATH_VAR: ${{ vars.DEPLOY_PATH }}
         run: |
           set -euo pipefail
-          test -n "$DEPLOY_PATH" || { echo "::error::DEPLOY_PATH is required (repo root on 60, e.g. /home/<deploy-user>/goproject)"; exit 1; }
+          DEPLOY_PATH="${DEPLOY_PATH_VAR:-}"
+          if [ -z "$DEPLOY_PATH" ]; then
+            DEPLOY_PATH="$HOME/goproject"
+            echo "DEPLOY_PATH variable not set; defaulting to $DEPLOY_PATH"
+          fi
+          echo "DEPLOY_PATH=$DEPLOY_PATH" >> "$GITHUB_ENV"
           test -n "$DEPLOY_HEALTH_URL" || { echo "::error::DEPLOY_HEALTH_URL is required"; exit 1; }
           case "$DEPLOY_PATH" in
             */deployments)

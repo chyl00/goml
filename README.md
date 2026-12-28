@@ -388,7 +388,7 @@ GitHub 托管的 `ubuntu-latest` runner 无法访问内网 `<prod-host>`；deplo
    ```
    workflow 通过 labels `[self-hosted, linux, x64, ml-platform-deploy]` 精确匹配该 runner。
 4. GitHub 仓库 **Settings → Secrets and variables → Actions → Variables** 配置：
-   - `DEPLOY_PATH`（**必填**，无默认值）：60 上的仓库根目录，例如 `/home/<deploy-user>/goproject`；不能是旧嵌套路径 `.../deployments`。
+   - `DEPLOY_PATH`（可选）：60 上的仓库根目录，例如 `/home/<deploy-user>/goproject`；未配置时 deploy job 默认使用 runner 用户主目录下的 `goproject`（`$HOME/goproject`）。不能是旧嵌套路径 `.../deployments`。
    - `DEPLOY_HEALTH_URL`（可选，默认 `http://127.0.0.1:8088`）。
    - 原 `DEPLOY_HOST`、`DEPLOY_USER`、`SSH_PRIVATE_KEY`、`SSH_KNOWN_HOSTS` 仅旧远程 SSH 部署用，方案 A 下 deploy job 不再读取。
 5. 若从旧布局迁移：把旧嵌套位置的 `.env` 复制到规范位置并补充指标 token（当前 60 已于 2026-12-28 完成迁移，规范路径已就绪）：
@@ -402,7 +402,7 @@ GitHub 托管的 `ubuntu-latest` runner 无法访问内网 `<prod-host>`；deplo
 
 `deploy` job 实际执行流程（`main` 分支 push 自动触发）：
 
-1. 校验本机 `docker`、`docker compose`、`rsync` 及 `DEPLOY_PATH`（拒绝以 `/deployments` 结尾的旧嵌套路径）；
+1. 校验本机 `docker`、`docker compose`、`rsync` 及 `DEPLOY_PATH`（未配置时默认 `$HOME/goproject`；拒绝以 `/deployments` 结尾的旧嵌套路径）；
 2. 本机 rsync 同步源码到 `$DEPLOY_PATH`（`--delete` 清理远端陈旧文件；排除 `.env`、`deployments/.prometheus_metrics_token`、`docs/`、`inference/`、`training/`、`bin/` 等）；
 3. 从 `.env` 的 `OBSERVABILITY_METRICS_TOKEN` 生成 `deployments/.prometheus_metrics_token`（权限 644，仅本机 Prometheus 容器可读）；为空时给出 warning，`/metrics` 按 fail-closed 保持 403；
 4. `docker compose --env-file deployments/.env ... up -d --wait postgres redis` → `build server` → `run --rm --no-deps server -migrate=all`；
