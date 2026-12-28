@@ -145,7 +145,7 @@ GO_ALLOWED: dict[str, set[str]] = {
     "bootstrap": {
         "bootstrap", "auth", "cache", "config", "eventbus", "gateway", "handler", "k8s",
         "limiter", "migration", "metrics", "mlflow", "objectstore", "queue", "ratelimit",
-        "redisx", "store", "svc", "tracing", "validation", "webhook", "worker",
+        "redisx", "routing", "store", "svc", "tracing", "validation", "webhook", "worker",
     },
     "cache": {"cache", "constants"},
     "config": {"config", "constants", "util"},
@@ -157,7 +157,7 @@ GO_ALLOWED: dict[str, set[str]] = {
     "grpcx": {"grpcx"},
     "handler": {
         "handler", "auth", "config", "constants", "errcode", "gateway", "logic", "metrics",
-        "mlflow", "model", "ports", "ratelimit", "store", "svc", "swagger", "types", "validation",
+        "mlflow", "model", "ports", "ratelimit", "routing", "store", "svc", "swagger", "types", "validation",
     },
     "k8s": {"k8s", "model", "config", "constants", "util", "metrics"},
     "limiter": {"limiter"},
@@ -176,6 +176,7 @@ GO_ALLOWED: dict[str, set[str]] = {
     "queue": {"queue", "constants"},
     "ratelimit": {"ratelimit"},
     "redisx": {"redisx", "config"},
+    "routing": {"routing"},
     "scheduler": {"scheduler", "config", "cron", "model", "store", "types", "util"},
     "store": {"store", "model", "config", "constants", "util", "errcode", "migration", "eventbus", "types"},
     "svc": {"svc", "cache", "config", "eventbus", "k8s", "mlflow", "objectstore", "ports", "provider", "queue", "store", "types"},
