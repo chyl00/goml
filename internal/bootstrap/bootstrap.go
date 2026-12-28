@@ -92,6 +92,12 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// ---- BFF / API Gateway 角色：无状态反向代理 + 内嵌前端，不访问数据库、不启动 worker ----
+	// 仅当显式请求 -migrate / -bootstrap-admin 时才走下方数据库分支。
+	if role == routing.RoleBFF && migrateTo == "" && bootstrapAdmin == "" {
+		return runBFF(ctx, *cfg)
+	}
+
 	// ---- PG 连接池 ----
 	db, err := sql.Open("pgx", cfg.Database.DSN())
 	if err != nil {
@@ -132,11 +138,6 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 			log.Printf("bootstrap admin %q created using BOOTSTRAP_ADMIN_PASSWORD", bootstrapAdmin)
 		}
 		return nil
-	}
-
-	// ---- BFF / API Gateway 角色：无状态反向代理 + 内嵌前端，不加载领域仓储与 worker ----
-	if role == routing.RoleBFF {
-		return runBFF(ctx, *cfg)
 	}
 
 	// ---- K8s Client：连不上不阻塞启动 ----

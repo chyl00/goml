@@ -1,9 +1,9 @@
 # 微服务拆分与数据归属方案
 
 - 项目：ML Platform（Go 后端 + Vue 3 WebUI，仓库 `/home/<deploy-user>/goproject/src/base`）
-- 文档版本：v2.0（取代仓库旧版 `docs/microservice-split.md`）
+- 文档版本：v2.1（v2.0 设计稿 + 2026-12-28 P0–P4 物理进程拆分落地记录）
 - 日期：2026-12-28
-- 适用阶段：架构目标态设计 + 分阶段落地路线；**当前代码仍以模块化单体运行，尚未物理拆分为独立服务进程**
+- 适用阶段：v2.1 已将单进程模块化单体拆分为「BFF + 7 领域服务 + inference 数据面 gateway + worker」多进程部署（同一镜像多角色入口）；数据仍共用单 PostgreSQL 实例、按表归属单写方
 
 ---
 
@@ -369,3 +369,44 @@
 - [ ] BFF 至各服务的 gRPC 集成测试、灰度开关与回滚演练（待各阶段实施）。
 
 > 说明：未勾选项属于**后续物理拆分工作**，本轮不做虚假声明；现有模块化单体可继续独立运行与发布。
+---
+
+## 9. v2.1 物理拆分落地记录（2026-12-28，P0–P4）
+
+> 数据基线更新：46 个迁移、40 张表（新增 `046_user_ai_provider.sql` / `user_ai_provider` 归属 ide）、OpenAPI 115 paths / 156 ops、`business_routes.go` 152 条业务路由。
+
+### 9.1 实际采用方案
+
+- **单仓库多角色二进制**：`internal/bootstrap.RunRole(role, ...)` 按角色装配；`cmd/server -role=<role>` 与 `cmd/{bff,identity,task,training,modelasset,inference,ide,governance,gateway,worker}` 均可独立启动；`role=all` 保留单进程兼容。
+- **路由单一事实源**：`internal/routing` 定义 7 个领域角色与 `ClassifyPath`；`handler.RegisterRoutesForRole` 按角色只注册归属本域的业务路由、公共 auth 路由（identity）与 `/v1`,`/v2`（gateway）。
+- **BFF 统一入口**：`role=bff` 无状态运行，不访问数据库；内嵌 Web UI（`/web/`），以 `httputil.ReverseProxy` 按 `routing.ClassifyPath` 将 `/api/v1/**` 转发到对应领域服务，`/v1`,`/v2` 转发到 gateway（`FlushInterval=-1` 支持 SSE）；服务地址由 `IDENTITY_URL`/`TASK_URL`/`TRAINING_URL`/`MODELASSET_URL`/`INFERENCE_URL`/`IDE_URL`/`GOVERNANCE_URL`/`GATEWAY_URL` 配置。
+- **worker 独立**：`role=worker` 只跑后台循环与 K8s 控制器，仅暴露 `/healthz` `/readyz`（`:8090` 宿主机端口）。
+- **镜像与编排**：`deployments/Dockerfile.runtime` 一次构建全部角色二进制到 `/app/*`；`deployments/docker-compose.prod.yml` 用同一镜像启动 `bff`、7 个领域服务、`gateway`、`worker`，并映射宿主机端口 8081–8090；Prometheus 抓取全部角色 `/metrics`。
+
+### 9.2 运行角色与直连入口（60 服务器）
+
+| 角色 | 容器名 | 宿主机端口 | 职责路由前缀 |
+|---|---|---:|---|
+| bff | compute-bff | 8088 | 统一入口 `/web/`、`/api/v1/**`、`/v1`,`/v2`、健康检查 |
+| identity | compute-identity | 8081 | `/api/v1/{auth,users,roles,permissions,user-preferences,...}` |
+| task | compute-task | 8082 | `/api/v1/{tasks,cron,templates,clusters,stats,form-options,quickstart,...}` |
+| training | compute-training | 8083 | `/api/v1/{training,training-jobs,pipelines,...}` |
+| modelasset | compute-modelasset | 8084 | `/api/v1/{models,datasets,model-versions,experiments,runs,experiment-data,exports,...}` |
+| inference | compute-inference | 8085 | `/api/v1/inference-services/**`、`/api/v1/inference/**`（除 evaluations）、`/api/v1/llm/**`、`/api/v1/models/:n/versions/:v/deploy` |
+| ide | compute-ide | 8086 | `/api/v1/{workspaces,repos,ai}/**` |
+| governance | compute-governance | 8087 | `/api/v1/{projects,audit,dashboards,favorites,webhook-templates}/**`、`/api/v1/inference/evaluations/**` |
+| gateway | compute-gateway | 8089 | `/v1/**`（OpenAI 兼容）、`/v2/**`（Triton） |
+| worker | compute-worker | 8090 | 后台循环与 K8s 控制器（仅健康检查） |
+
+### 9.3 阶段验收状态
+
+- [x] P0 路由归属单一事实源 `internal/routing` + handler 全路由归属回归测试 + 架构门禁登记。
+- [x] P1 角色化 bootstrap、BFF 代理、worker 独立健康端口、全角色 `cmd/*` 入口。
+- [x] P2 7 个领域服务路由隔离与覆盖回归测试（每个领域至少拥有业务路由）。
+- [x] P3 多角色镜像、compose 10 个服务编排、Prometheus 全角色抓取、CI 多命令构建与部署更新。
+- [x] P4 本地 `go build ./cmd/...`、`go test ./cmd/... ./internal/...`、架构门禁与 BFF 启动冒烟通过；文档同步为 40 表 / 156 ops。
+
+### 9.4 后续（未在本轮改变）
+
+- 仍为单 PostgreSQL 库逻辑拆分，未拆库；BFF→领域服务当前为 HTTP 反向代理，gRPC 服务端实现与灰度开关留在后续阶段。
+- 领域服务共享同一镜像与环境变量；每个进程仍会初始化通用依赖（Redis/K8s/Gateway 客户端），可按需继续瘦身。
