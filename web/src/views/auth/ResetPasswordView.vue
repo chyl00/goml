@@ -5,7 +5,7 @@ import { RouterLink, useRouter, useRoute } from 'vue-router'
 import message from '@/shared/utils/message'
 import type { FormInstance, Rule } from 'ant-design-vue/es/form'
 import { apiPost } from '@/shared/api/endpoints'
-import { confirmPasswordRules, passwordRules } from '@/shared/validation/user'
+import { confirmPasswordRules, passwordRules } from '@/shared/utils/validation/user'
 
 const router = useRouter()
 const route = useRoute()

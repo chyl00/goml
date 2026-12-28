@@ -6,7 +6,7 @@ import message from '@/shared/utils/message'
 import type { FormInstance, Rule } from 'ant-design-vue/es/form'
 import { useAuthStore } from '@/stores/auth'
 import { MENU, firstAccessiblePath } from '@/shared/auth/permission'
-import { loginUsernameRules, passwordRules } from '@/shared/validation/user'
+import { loginUsernameRules, passwordRules } from '@/shared/utils/validation/user'
 
 const auth = useAuthStore()
 const router = useRouter()

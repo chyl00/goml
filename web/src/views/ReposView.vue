@@ -12,7 +12,7 @@ import { useConfirm } from '@/shared/composables/useCrud'
 import { genId } from '@/shared/utils/id'
 import { getErrorMessage } from '@/shared/utils/error'
 import { languageLabel, type CodeLanguageId } from '@/shared/utils/codeFormat'
-import { mergeOptions, stringOptions, useFormOptions } from '@/shared/options/formOptions'
+import { mergeOptions, stringOptions, useFormOptions } from '@/shared/composables/formOptions'
 
 const route = useRoute()
 const router = useRouter()

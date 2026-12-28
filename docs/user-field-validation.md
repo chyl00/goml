@@ -199,7 +199,7 @@ func (l *UserLogic) checkUserFieldsUnique(excludeID int64, username, email, phon
 
 ## 3. 前端方案（Vue 3 + Ant Design Vue 4.2）
 
-- 共享规则：`web/src/shared/validation/user.ts` 导出 Ant Design Form 规则、性别/状态枚举与中文文案。
+- 共享规则：`web/src/shared/utils/validation/user.ts` 导出 Ant Design Form 规则、性别/状态枚举与中文文案。
 - 页面接入：登录、找回密码使用 `loginUsernameRules()`（兼容历史存量短用户名）；注册、重置密码、管理员新建用户、编辑用户资料使用 `usernameRules()` 等严格规则。
 - 密码输入框统一使用 `a-input-password`，不打印密码日志，提交错误只展示服务端 `msg`。
 - `web/src/shared/api/client.ts` 兼容解析后端 `msg`（同时兼容旧 `message`）。
@@ -207,7 +207,7 @@ func (l *UserLogic) checkUserFieldsUnique(excludeID int64, username, email, phon
 核心代码示例（前端规则）：
 
 ```ts
-// web/src/shared/validation/user.ts
+// web/src/shared/utils/validation/user.ts
 export const USERNAME_PATTERN = /^[A-Za-z0-9_]{4,20}$/
 export const PHONE_PATTERN = /^1[3-9][0-9]{9}$/
 export const EMAIL_PATTERN = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/
@@ -265,8 +265,8 @@ export function passwordRules(required = true): Rule[] {
 - `internal/ratelimit/ratelimit.go`（统一错误外壳）
 
 前端：
-- `web/src/shared/validation/user.ts`（新增）
-- `web/src/shared/validation/user.test.ts`（新增）
+- `web/src/shared/utils/validation/user.ts`（新增）
+- `web/src/shared/utils/validation/user.test.ts`（新增）
 - `web/src/shared/types/index.ts`
 - `web/src/shared/api/client.ts`、`web/src/shared/api/client.test.ts`
 - `web/src/shared/api/endpoints.ts`

@@ -24,7 +24,7 @@ import {
   userStatusLabel,
   userStatusRules,
   usernameRules,
-} from '@/shared/validation/user'
+} from '@/shared/utils/validation/user'
 
 const auth = useAuthStore()
 const router = useRouter()

@@ -14,7 +14,7 @@ import {
   passwordRules,
   phoneRules,
   usernameRules,
-} from '@/shared/validation/user'
+} from '@/shared/utils/validation/user'
 
 const router = useRouter()
 const formRef = ref<FormInstance>()

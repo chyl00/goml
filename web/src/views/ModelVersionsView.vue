@@ -9,7 +9,7 @@ import { formatJsonCell } from '@/shared/utils/format'
 import { parseJsonField } from '@/shared/utils/json'
 import { getErrorMessage } from '@/shared/utils/error'
 import { archiveStatusLabel } from '@/shared/constants/status'
-import { invalidateFormOptions, mergeOptions, stringOptions, useFormOptions } from '@/shared/options/formOptions'
+import { invalidateFormOptions, mergeOptions, stringOptions, useFormOptions } from '@/shared/composables/formOptions'
 import type {
   AblationCompareResp, AblationGroupSummary, CreateModelVersionReq, ModelVersion, Project, TrainingJob,
 } from '@/shared/types'

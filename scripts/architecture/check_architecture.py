@@ -132,6 +132,7 @@ def check_web() -> tuple[list[str], list[str]]:
 # 分层说明：
 #   ports/constants/util/metrics/tracing/cron/eventbus/limiter/ratelimit/redisx/queue/webhook/grpcx/migration/mlflow/swagger
 #       为基础/基础设施叶子包；util 只允许自身（仅标准库）。
+#   validation 为跨层请求契约校验叶子包，仅依赖 types，供 bootstrap/handler/logic 共用同一套字段规则。
 #   model/types/errcode  为领域模型与协议 DTO 层。
 #   provider/cache/k8s/mapping  为外部适配层，不感知业务编排。
 #   store 为唯一 SQL 写入层；gateway 为推理传输/治理层，严禁依赖 logic。
@@ -144,7 +145,7 @@ GO_ALLOWED: dict[str, set[str]] = {
     "bootstrap": {
         "bootstrap", "auth", "cache", "config", "eventbus", "gateway", "handler", "k8s",
         "limiter", "migration", "metrics", "mlflow", "objectstore", "queue", "ratelimit",
-        "redisx", "store", "svc", "tracing", "webhook", "worker",
+        "redisx", "store", "svc", "tracing", "validation", "webhook", "worker",
     },
     "cache": {"cache", "constants"},
     "config": {"config", "constants", "util"},
@@ -156,13 +157,13 @@ GO_ALLOWED: dict[str, set[str]] = {
     "grpcx": {"grpcx"},
     "handler": {
         "handler", "auth", "config", "constants", "errcode", "gateway", "logic", "metrics",
-        "mlflow", "model", "ports", "ratelimit", "store", "svc", "swagger", "types",
+        "mlflow", "model", "ports", "ratelimit", "store", "svc", "swagger", "types", "validation",
     },
     "k8s": {"k8s", "model", "config", "constants", "util", "metrics"},
     "limiter": {"limiter"},
     "logic": {
         "logic", "auth", "config", "k8s", "mapping", "metrics", "mlflow", "model", "ports",
-        "store", "svc", "types", "util", "webhook",
+        "store", "svc", "types", "util", "validation", "webhook",
     },
     "mapping": {"mapping", "k8s", "model"},
     "metrics": {"metrics"},
@@ -181,6 +182,7 @@ GO_ALLOWED: dict[str, set[str]] = {
     "swagger": {"swagger", "model", "types"},
     "tracing": {"tracing"},
     "types": {"types", "constants", "errcode", "model", "mlflow"},
+    "validation": {"validation", "types"},
     "util": {"util"},
     "webhook": {"webhook"},
     "worker": {
