@@ -1,13 +1,15 @@
-# Mini Compute Platform — 60 服务器完整部署编排
+# Mini ML Platform — 60 服务器完整部署编排（BFF + 9 个角色服务 = 10 平台容器）
 # 用法：docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d
 # 停止：docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml down
 # 直接访问（内网 IP + 端口，无需 SSH 隧道）：
-#   平台 Web：http://10.105.2.60:8088/web/
+#   平台统一入口（BFF）：http://10.105.2.60:8088/web/  （同时反代 /api/v1/**、/v1、/v2）
+#   平台角色直连（内网排障/健康检查）：bff 8088、identity 8081、task 8082、training 8091、
+#     modelasset 8084、inference 8085、ide 8086、governance 8087、gateway 8089、worker 8090（均访问 /healthz）
 #   Grafana：http://10.105.2.60:3000/   Prometheus：http://10.105.2.60:9090/
 #   Alertmanager：http://10.105.2.60:9093/   MLflow：http://10.105.2.60:5000/
 #   MinIO Console：http://10.105.2.60:9001/
-# 说明：仅上述 5 个可观测/ML 工具端口与平台 8088 对宿主机全网卡开放；
-#       PostgreSQL/Redis/MinIO S3 API/vLLM 仍只绑定 127.0.0.1，请仅在可信内网使用。
+# 说明：平台 10 角色端口（8081–8090）与可观测/ML 工具端口对宿主机全网卡开放，仅用于可信内网；
+#       PostgreSQL/Redis/MinIO S3 API/vLLM 只绑定 127.0.0.1。生产调用方应统一走 BFF 8088。
 # GPU 推理（vLLM，免费 AI 辅助默认模型 qwen-7b）：
 #   docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml --profile llm up -d
 #   curl -sf http://127.0.0.1:8001/v1/models   # 期望返回 qwen-7b
@@ -41,6 +43,7 @@ x-domain-env: &domain-env
   DB_SSLMODE: disable
   REDIS_ADDR: redis:6379
   ADDR: ":8080"
+  GRPC_ADDR: ":9090"
   AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required (use a long random string)}
   SCHEDULER_SIMULATE: "false"
   SCHEDULER_TICK_INTERVAL: "500"
@@ -59,6 +62,8 @@ x-domain-service: &domain-service
   restart: unless-stopped
   depends_on: *domain-depends
   environment: *domain-env
+  expose:
+    - "9090" # 集群内部 gRPC（HTTP 8080 仍对外映射；9090 不映射宿主机）
 
 services:
   postgres:
@@ -162,6 +167,7 @@ services:
     environment:
       <<: *domain-env
       ADDR: ":8088"
+      GRPC_ADDR: "off"
       IDENTITY_URL: http://identity:8080
       TASK_URL: http://task:8080
       TRAINING_URL: http://training:8080
@@ -170,6 +176,14 @@ services:
       IDE_URL: http://ide:8080
       GOVERNANCE_URL: http://governance:8080
       GATEWAY_URL: http://gateway:8080
+      IDENTITY_GRPC_ADDR: identity:9090
+      TASK_GRPC_ADDR: task:9090
+      TRAINING_GRPC_ADDR: training:9090
+      MODELASSET_GRPC_ADDR: modelasset:9090
+      INFERENCE_GRPC_ADDR: inference:9090
+      IDE_GRPC_ADDR: ide:9090
+      GOVERNANCE_GRPC_ADDR: governance:9090
+      GATEWAY_GRPC_ADDR: gateway:9090
     depends_on:
       identity:
         condition: service_started
@@ -251,6 +265,9 @@ services:
     <<: *domain-service
     container_name: compute-worker
     entrypoint: ["/app/worker"]
+    environment:
+      <<: *domain-env
+      MODELASSET_GRPC_ADDR: modelasset:9090
     ports:
       - "8090:8080" # 后台 worker 健康检查
 

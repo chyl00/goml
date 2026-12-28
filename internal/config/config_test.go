@@ -101,6 +101,7 @@ var moduleAbbrev = map[string]string{
 // moduleEnvOverride 无法用“包含模块名”规则表达的顶层环境变量名（云原生惯例）。
 var moduleEnvOverride = map[string]string{
 	"environment": "APP_ENV",
+	"grpcAddr":    "GRPC_ADDR",
 }
 
 // TestExtendedEnvBinding 验证重构后补全的 gateway/tracing/scheduler.elasticScaling

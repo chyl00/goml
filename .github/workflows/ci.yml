@@ -48,7 +48,7 @@ jobs:
       - name: go vet
         run: go vet ./...
       - name: go build
-        run: CGO_ENABLED=0 go build ./cmd/...
+        run: CGO_ENABLED=0 go build ./services/... ./cmd/openapi-gen
       - name: openapi drift check
         run: go run ./cmd/openapi-gen -check
       - name: proto & grpc stubs check
@@ -80,7 +80,7 @@ jobs:
           npm ci
           npm run build
       - name: go test (all command & internal packages)
-        run: go test -race -v ./cmd/... ./internal/...
+        run: go test -race -v ./services/... ./cmd/... ./internal/...
       - name: go test (integration, docker required)
         run: |
           go test -race -v ./tests/integration/ || echo "SKIP: integration environment unavailable"
@@ -239,6 +239,7 @@ jobs:
           for i in $(seq 1 30); do
             if curl -fsS --max-time 5 "$DEPLOY_HEALTH_URL/healthz" >/dev/null; then
               curl -fsS --max-time 5 "$DEPLOY_HEALTH_URL/web/" >/dev/null
+              curl -fsS --max-time 8 "$DEPLOY_HEALTH_URL/readyz" >/dev/null
               exit 0
             fi
             sleep 2

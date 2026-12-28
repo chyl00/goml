@@ -5,7 +5,7 @@ test: test-unit test-integration test-api
 
 # 单元测试（无需 Docker）
 test-unit:
-	go test -race ./cmd/... ./internal/...
+	go test -race ./services/... ./cmd/... ./internal/...
 
 # 集成测试（需 TEST_PG_DSN 环境变量）
 test-integration:
@@ -17,7 +17,7 @@ test-api:
 
 # 后端 lint
 lint-go:
-	gofmt -l . && go vet ./...
+	test -z "$(gofmt -l .)" && go vet ./...
 
 # 前端 lint
 lint-web:
@@ -48,7 +48,7 @@ proto:
 # 构建：先编译前端（供 go:embed 内嵌），再编译 Go 二进制
 build:
 	cd web && npm run build
-	CGO_ENABLED=0 go build -o bin/server ./cmd/server
+	CGO_ENABLED=0 go build -o bin/server ./services/server
 
 # Helm 模板校验
 helm-template:

@@ -74,8 +74,23 @@ func runBFF(ctx context.Context, cfg config.Config) error {
 	health := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeBFFJSON(w, http.StatusOK, map[string]any{"status": "ok", "role": routing.RoleBFF})
 	})
+	ready := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		failed := map[string]string{}
+		for role, addr := range bffGRPCTargets() {
+			if err := checkGRPCHealth(r.Context(), role, addr); err != nil {
+				failed[role] = err.Error()
+			}
+		}
+		if len(failed) > 0 {
+			writeBFFJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"status": "not_ready", "role": routing.RoleBFF, "failed": failed,
+			})
+			return
+		}
+		writeBFFJSON(w, http.StatusOK, map[string]any{"status": "ok", "role": routing.RoleBFF, "grpc": "ok"})
+	})
 	server.AddRoute(rest.Route{Method: http.MethodGet, Path: "/healthz", Handler: health})
-	server.AddRoute(rest.Route{Method: http.MethodGet, Path: "/readyz", Handler: health})
+	server.AddRoute(rest.Route{Method: http.MethodGet, Path: "/readyz", Handler: ready})
 	server.AddRoute(rest.Route{
 		Method: http.MethodGet,
 		Path:   "/metrics",

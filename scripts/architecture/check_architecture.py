@@ -143,7 +143,7 @@ def check_web() -> tuple[list[str], list[str]]:
 GO_ALLOWED: dict[str, set[str]] = {
     "auth": {"auth", "types"},
     "bootstrap": {
-        "bootstrap", "auth", "cache", "config", "eventbus", "gateway", "handler", "k8s",
+        "bootstrap", "auth", "cache", "config", "eventbus", "gateway", "grpcx", "handler", "k8s",
         "limiter", "migration", "metrics", "mlflow", "objectstore", "queue", "ratelimit",
         "redisx", "routing", "store", "svc", "tracing", "validation", "webhook", "worker",
     },

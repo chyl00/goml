@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 网关压测脚本：用 hey 打 mock provider，采集 TTFT P99 / QPS / 错误率
-# 前置：服务已启动（go run ./cmd/server），mock provider 已配置
+# 前置：服务已启动（go run ./services/server），mock provider 已配置
 # 用法：./tests/benchmark_gateway.sh [duration_seconds] [concurrency]
 set -euo pipefail
 

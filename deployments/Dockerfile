@@ -16,7 +16,7 @@ RUN go mod download
 
 COPY . .
 COPY --from=web-builder /src/web/dist ./web/dist
-RUN CGO_ENABLED=0 go build -o /server ./cmd/server
+RUN CGO_ENABLED=0 go build -o /server ./services/server
 
 # 阶段 2：运行时镜像（最小体积）
 FROM gcr.io/distroless/static-debian12:nonroot

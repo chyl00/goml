@@ -1,5 +1,5 @@
 // Package bootstrap 负责服务端启动装配（配置、数据库、Redis、K8s、鉴权、网关、路由、后台 worker 与优雅退出）。
-// cmd/server/main.go 仅保留 CLI 参数解析与错误退出的最小入口。
+// services/*/main.go 仅保留 CLI 参数解析与错误退出的最小入口。
 package bootstrap
 
 import (
@@ -218,6 +218,10 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 		log.Println("semantic cache enabled (redis backend)")
 	}
 
+	// ---- 服务间 gRPC 客户端：worker 训练流水线注册模型版本走 modelasset-service ----
+	modelRegistrar, closeModelAssetConn := newModelAssetRegistrar(role, cfg)
+	defer closeModelAssetConn()
+
 	// ---- 后台循环与控制器依赖 ----
 	workerDeps := worker.Deps{
 		Config:         cfg,
@@ -227,6 +231,7 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 		DoneCache:      doneCache,
 		K8s:            k8sClient,
 		MLflow:         mlflowClient,
+		ModelRegistrar: modelRegistrar,
 		RedisAvailable: rdb != nil,
 		TrafficStats: func(modelName string) (k8s.ModelTrafficStats, bool) {
 			snap, ok := gw.Traffic(modelName)
@@ -281,6 +286,11 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 				http.RedirectHandler("/web/", http.StatusFound).ServeHTTP(w, r)
 			},
 		})
+	}
+
+	// ---- gRPC Server（领域服务 + gateway；all 角色注册全部服务）----
+	if err := startGRPCServer(ctx, role, cfg, svcCtx, authSvc); err != nil {
+		return err
 	}
 
 	// ---- 后台循环仅在 all 单进程模式启动；生产拆分为独立 worker 角色 ----

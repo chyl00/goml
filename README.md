@@ -45,13 +45,39 @@
 | 📦 **导出工具集** | 批量/单独导出模型权重 + 实验数据，自动附带元数据说明文件，自定义格式路径 |
 | 💻 **在线 IDE** | 工作空间 + 多仓库隔离 + 文件系统 + 版本控制（commit/diff）+ 一键实验运行 |
 | 🤖 **AI 辅助编辑** | 代码补全 + 错误修复 + 逻辑生成 + 代码解释 |
-| 🌐 **Web UI 控制台** | Vue 3 + Vite 6 + TS + Ant Design Vue 4 工程化前端，19 个页面覆盖全部业务模块，响应式（1920→768）+ WCAG 无障碍，单二进制内嵌（go:embed），仅通过 `/api/v1` 交互 |
+| 🌐 **Web UI 控制台** | Vue 3 + Vite 6 + TS + Ant Design Vue 4 工程化前端，19 个页面覆盖全部业务模块，响应式（1920→768）+ WCAG 无障碍，静态资源由 BFF 二进制内嵌（go:embed），仅通过 `/api/v1` 交互 |
 
 ---
 
 ## 🏗 架构总览
 
-![架构图](docs/architecture.svg)
+> 现行生产形态为 **BFF 统一入口 + 9 个运行角色（7 个领域服务、推理网关、后台 worker）**；下方 SVG 与阶段 B/C 说明展示任务、训练、推理的业务执行链路，微服务运行拓扑见本节下方文字图与 [微服务拆分方案](docs/microservice-split.md)。
+
+### 微服务运行架构（现行生产形态）
+
+```text
+浏览器 / 客户端
+   │ HTTP / SSE / OpenAI 兼容协议
+   ▼
+compute-bff :8088  （内嵌 Web UI /web/；按路由前缀反向代理，不访问数据库）
+   ├── identity    :8081  /api/v1/{auth,users,roles,permissions}
+   ├── task        :8082  /api/v1/{tasks,cron,templates,clusters,stats,form-options,quickstart}
+   ├── training    :8091  /api/v1/{training,training-jobs,pipelines}
+   ├── modelasset  :8084  /api/v1/{experiments,runs,experiment-data,exports,datasets,model-versions,models}
+   ├── inference   :8085  /api/v1/{inference-services,inference,llm}、/api/v1/models/:n/versions/:v/deploy
+   ├── ide         :8086  /api/v1/{workspaces,repos,ai}（含 AI Provider 与辅助编程）
+   ├── governance  :8087  /api/v1/{projects,audit,dashboards,favorites,webhook-templates}、/api/v1/inference/evaluations
+   ├── gateway     :8089  /v1/**（OpenAI 兼容）、/v2/**（Triton）
+   └── worker      :8090  后台循环与 K8s Controller（仅 /healthz、/readyz）
+```
+
+- **单仓库多角色**：`services/{bff,identity,task,training,modelasset,inference,ide,governance,gateway,worker}` 各自独立目录（`main.go` + 专属 `grpcserver/`）；`services/server` 保留 `-role=all` 单进程兼容模式（本地开发/排障）。每个领域服务与 gateway 同时监听 HTTP `:8080` 与 gRPC `:9090`（`GRPC_ADDR` 可配，`off` 关闭）。
+- **路由单一事实源**：`internal/routing.ClassifyPath` 统一决定 BFF 转发目标与各角色路由注册，每个领域服务只注册归属自己的业务路由；服务间共享 PostgreSQL `compute` 库按表归属划分，尚未拆库。
+- **统一镜像**：`deployments/Dockerfile.runtime` 一次编译全部角色二进制到 `/app/*`，默认 entrypoint 为 `/app/bff`；生产 compose 用同一镜像 `mini-compute-platform:latest` 以不同 entrypoint 启动 10 个角色容器。
+
+**业务执行链路（任务 / 训练 / 推理）**：
+
+![业务执行链路架构图](docs/architecture.svg)
 
 ```
 客户端 ──HTTP──> [API Server]
@@ -176,6 +202,8 @@ docker compose -f deployments/docker-compose.yml up -d
 | Grafana | http://localhost:3000 | 匿名登录，大盘自动导入（11 面板） |
 | Prometheus | http://localhost:9090 | 指标与告警规则 |
 
+> 说明：`deployments/docker-compose.yml` 是本地开发用 all-in-one 单进程编排（`server` 监听 8080）；生产 10 角色微服务编排使用 `deployments/docker-compose.prod.yml`，统一入口为 BFF `8088`，详见「60 服务器生产部署」。
+
 ### 阶段 B 训练闭环（本地 kind，已验证）
 
 ```bash
@@ -196,7 +224,7 @@ docker run --rm --network deployments_default --entrypoint python mini-ml-traine
   /app/prepare_dataset.py --endpoint http://minio:9000 --access-key minioadmin --secret-key minioadmin
 
 # 5) 带 kubeconfig 启动平台服务（MLflow 默认 localhost:5000，Pod 访问 172.19.0.101:5000）
-KUBECONFIG=~/.kube/config SIMULATE=false go run ./cmd/server
+KUBECONFIG=~/.kube/config SIMULATE=false go run ./services/server
 ```
 
 <details>
@@ -290,14 +318,16 @@ make test-integration # 集成测试（需 TEST_PG_DSN，未设置自动 SKIP）
 make lint-go         # gofmt + go vet 门禁
 make arch-check       # 架构分层依赖 + 循环依赖 + 重复代码阈值
 make build            # 前端构建（供 go:embed）+ Go 二进制（CGO_ENABLED=0 静态）
-go run ./cmd/server   # 直接运行（需先执行 migrations/*.sql 或连上 PG 后 server -migrate）
+go run ./services/server   # all-in-one 单进程（默认 role=all，8080；需先执行 migrations/*.sql 或连上 PG 后 server -migrate）
+go run ./services/bff      # 微服务模式统一入口（默认 8088；上游地址由 IDENTITY_URL/TASK_URL/... 配置）
+go build ./services/...    # 构建全部角色（server/bff/identity/task/training/modelasset/inference/ide/governance/gateway/worker）
 ```
 
 **数据库迁移**（迁移 SQL 随二进制 `//go:embed` 内嵌，幂等可重复执行）：
 
 ```bash
-go run ./cmd/server -migrate            # 执行全部迁移（Helm hook Job 同款入口）
-go run ./cmd/server -bootstrap-admin <用户名>   # 一次性创建管理员（密码读 BOOTSTRAP_ADMIN_PASSWORD env，未设则生成一次性密码）
+go run ./services/server -migrate            # 执行全部迁移（Helm hook Job 同款入口）
+go run ./services/server -bootstrap-admin <用户名>   # 一次性创建管理员（密码读 BOOTSTRAP_ADMIN_PASSWORD env，未设则生成一次性密码）
 ```
 
 **前端**（Vue 3 + Vite 6 + TS，产物 `dist/` 由 `go:embed` 内嵌进二进制）：
@@ -310,8 +340,8 @@ npm run build    # 产物输出至 dist/，随后随 Go 二进制内嵌
 npm test         # vitest 单测
 ```
 
-启动后浏览器访问 **http://localhost:8080/web** 即可打开 Web UI 控制台（前端已 go:embed 内嵌，无需额外部署）。
-开发模式可用 `npm run dev`（vite dev server，代理 `/api/v1` 与 `/web`）。
+启动后浏览器访问 **http://localhost:8080/web**（all-in-one 单进程）或 **http://localhost:8088/web**（BFF 微服务模式）即可打开 Web UI 控制台（前端已 go:embed 内嵌进二进制，无需额外部署）。
+开发模式可用 `npm run dev`（vite dev server，代理 `/api/v1` 与 `/web`）。`make build` 目前只产出 `bin/server`（all 兼容），构建全部角色请用 `go build ./services/...` 或直接构建镜像。
 
 > **当前开发机实际情况**：后端在 WSL Ubuntu 用 Go 1.26 + `vendor/` 开发与测试；Windows 侧 Node 22（CI 使用 Node 24，可在 Windows 侧执行 `npm test` / `npm run build`）；本机 Docker Desktop 未启用 WSL integration 且未启动，因此本地不跑完整 Compose 栈，容器/数据库/监控联调统一在 60 服务器执行。Playwright E2E 不写死内网地址：`E2E_BASE_URL=http://<prod-host>:8088 npm run test:e2e`（默认 `http://localhost:8088`）。
 
@@ -319,7 +349,7 @@ npm test         # vitest 单测
 
 ### 60 服务器生产部署
 
-生产单机部署在 **60 服务器**（GPU 推理宿主，编排文件 `deployments/docker-compose.prod.yml`，端口 **8088**）。当前已统一到规范布局：部署根目录为 **`/home/<deploy-user>/goproject`**（不要再把仓库同步到 `~/goproject/deployments`，否则会形成 `deployments/deployments` 嵌套旧副本）。`.env` 位于部署根下的 `deployments/.env`（权限 600）；Compose 命令统一显式传入 `--env-file deployments/.env`，避免依赖不同 Compose 版本的默认 `.env` 加载位置。生产环境变量必须显式提供，缺失时 compose 直接报错：
+生产单机部署在 **60 服务器**，编排文件 `deployments/docker-compose.prod.yml`，采用 **BFF 统一入口 + 9 个角色服务** 形态：10 个平台容器全部使用同一镜像 `mini-compute-platform:latest`，通过不同 entrypoint 分别运行 `bff/identity/task/training/modelasset/inference/ide/governance/gateway/worker`。平台统一入口为 **8088**（BFF 同时提供 Web UI 与 API 反向代理），各领域服务另映射 8081–8090 便于内网 IP+端口直连和健康检查。部署根目录为 **`/home/<deploy-user>/goproject`**（不要把仓库同步到 `~/goproject/deployments`，否则会形成 `deployments/deployments` 嵌套旧副本）。`.env` 位于部署根下的 `deployments/.env`（权限 600）；Compose 命令统一显式传入 `--env-file deployments/.env`，避免依赖不同 Compose 版本的默认 `.env` 加载位置。生产环境变量必须显式提供，缺失时 compose 直接报错：
 
 ```bash
 # deployments/.env 必需环境变量（示例，chmod 600；模板见 deployments/.env.example）
@@ -337,38 +367,61 @@ DASHSCOPE_API_KEY=
 ARK_API_KEY=
 ```
 
-手动首次部署 / 迁移（统一使用 `--env-file deployments/.env`，避免 Compose 自动加载 `.env` 的位置歧义）：
+手动部署 / 迁移（统一使用 `--env-file deployments/.env`；`bff` 是镜像构建服务名，构建产物即全角色共用镜像）：
 
 ```bash
 cd /home/<deploy-user>/goproject
+# 如从旧单进程部署迁移，先清理旧 compute-server 容器释放 8088 端口
+docker rm -f compute-server 2>/dev/null || true
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis
-docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build server
-docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps server -migrate=all
-docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d server
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build bff
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps --entrypoint /app/server bff -migrate=all
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans \
+  bff identity task training modelasset inference ide governance gateway worker
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana mlflow minio
 ```
+
+> 角色说明：`bff` 不访问数据库，只负责静态资源与 `/api/v1/**`、`/v1`、`/v2` 反向代理；7 个领域服务与 `gateway` 监听容器内 8080（分别映射宿主机 8081–8089）；`worker` 仅暴露 8090 健康端口。所有领域服务仍校验 JWT/RBAC，绕过 BFF 直连领域端口也不会绕过鉴权。
 
 **生产直连地址**（60 服务器内网 IP + 端口，无需 SSH 隧道）：
 
 | 服务 | 直连地址 | 说明 |
 |---|---|---|
-| 平台 Web / API | http://10.105.2.60:8088/web/ | 平台账号登录，API 同端口 `/api/v1` |
+| 平台 Web / API（BFF） | http://10.105.2.60:8088/web/ | 平台账号登录，API 同端口 `/api/v1`、`/v1`、`/v2` |
+| identity | http://10.105.2.60:8081/healthz | 认证、用户、角色、权限 |
+| task | http://10.105.2.60:8082/healthz | 任务、Cron、模板、集群、统计、表单选项、快速开始 |
+| training | http://10.105.2.60:8091/healthz | 训练作业、流水线（8083 被 60 宿主其他服务占用，改用 8091） |
+| modelasset | http://10.105.2.60:8084/healthz | 数据集、实验、Run、模型版本、导出 |
+| inference | http://10.105.2.60:8085/healthz | 推理服务、部署、LLM、评测转发（除 evaluations） |
+| ide | http://10.105.2.60:8086/healthz | 工作空间、仓库、IDE、AI 辅助与 AI Provider |
+| governance | http://10.105.2.60:8087/healthz | 项目、审计、看板、收藏、Webhook 模板、推理评测 |
+| gateway | http://10.105.2.60:8089/healthz | OpenAI 兼容 `/v1`、Triton `/v2` |
+| worker | http://10.105.2.60:8090/healthz | 后台循环与 K8s Controller 健康端口 |
 | Grafana | http://10.105.2.60:3000/ | `GRAFANA_ADMIN_USER / GRAFANA_ADMIN_PASSWORD` 登录，匿名关闭 |
 | Prometheus | http://10.105.2.60:9090/ | 指标查询与告警规则，无独立登录（仅限可信内网） |
 | Alertmanager | http://10.105.2.60:9093/ | 告警路由与静默，无独立登录（仅限可信内网） |
 | MLflow | http://10.105.2.60:5000/ | 实验/Run 与模型注册，无独立登录（仅限可信内网） |
 | MinIO Console | http://10.105.2.60:9001/ | `MINIO_ROOT_USER / MINIO_ROOT_PASSWORD` 登录 |
 
-**部署栈**（平台 8088 与 Grafana 3000、Prometheus 9090、Alertmanager 9093、MLflow 5000、MinIO Console 9001 绑定宿主机 `0.0.0.0`，内网可直连；PostgreSQL 5432、Redis 6379、MinIO S3 API 9000、vLLM 8001 仍仅绑定 `127.0.0.1`，不对外暴露）：
+**部署栈**（平台角色端口 8081–8090 与 Grafana 3000、Prometheus 9090、Alertmanager 9093、MLflow 5000、MinIO Console 9001 绑定宿主机 `0.0.0.0`，内网可直连；PostgreSQL 5432、Redis 6379、MinIO S3 API 9000、vLLM 8001 仅绑定 `127.0.0.1`，不对外暴露）：
 
-| 服务 | 端口 | 说明 |
-|---|---|---|
-| compute-server | 8088 | 平台主服务（APP_ENV=production，拒绝模拟调度） |
-| compute-pg (postgres:17) | 5432 | 状态机 + 事件审计，命名卷 `pgdata` 持久化 |
-| compute-redis (redis:7) | 6379 | 队列 / 限流 / 配额原子计数 / 终态缓存 |
+| 服务 | 宿主机端口 | 说明 |
+|---|---:|---|
+| compute-bff | 8088 | BFF 统一入口：内嵌 Web UI + API 反向代理，不访问 DB |
+| compute-identity | 8081 | 身份/RBAC 领域服务（APP_ENV=production，拒绝模拟调度） |
+| compute-task | 8082 | 任务调度领域服务 |
+| compute-training | 8091 | 训练作业与流水线领域服务（避开被占用的 8083） |
+| compute-modelasset | 8084 | 模型/数据集/实验资产领域服务 |
+| compute-inference | 8085 | 推理控制面领域服务 |
+| compute-ide | 8086 | IDE/仓库/AI 辅助服务 |
+| compute-governance | 8087 | 项目/审计/看板/推理评测治理服务 |
+| compute-gateway | 8089 | OpenAI 兼容推理网关（`/v1`、`/v2`） |
+| compute-worker | 8090 | 后台 worker 与 K8s Controller（仅健康端口） |
+| compute-pg (postgres:17) | 5432（仅本机） | 状态机 + 事件审计 + 各领域表，命名卷 `pgdata` 持久化 |
+| compute-redis (redis:7) | 6379（仅本机） | 队列 / 限流 / 配额原子计数 / 终态缓存 |
 | mlflow-server | 5000 | MLflow Tracking（PG backend + MinIO artifact），独立 `mlflow` 库由 `mlflow-db-init` 幂等创建；内网直连 `http://10.105.2.60:5000` |
 | mlflow-minio | 9000（仅本机）/ 9001（内网） | 对象存储：datasets / checkpoints / models / mlflow 四 bucket（bucket 由宿主机 `mc` 预创建）；Console 直连 `http://10.105.2.60:9001` |
-| compute-prometheus | 9090 | 指标抓取（`prometheus.prod.yml`，15d 保留；Bearer 读取 `deployments/.prometheus_metrics_token`）；内网直连 `http://10.105.2.60:9090` |
+| compute-prometheus | 9090 | 指标抓取（`prometheus.prod.yml` 抓取 bff:8088 与 8 个服务 :8080，15d 保留；Bearer 读取 `deployments/.prometheus_metrics_token`）；内网直连 `http://10.105.2.60:9090` |
 | compute-alertmanager | 9093 | 告警路由（`alerting-rules.yml` 规则挂载）；内网直连 `http://10.105.2.60:9093` |
 | compute-grafana | 3000 | 大盘自动导入（provisioning），匿名关闭；内网直连 `http://10.105.2.60:3000` |
 
@@ -383,7 +436,7 @@ curl -sf http://127.0.0.1:8001/v1/models   # 期望返回 qwen-7b
 
 **CI/CD（方案 A：60 服务器 self-hosted runner）**：
 
-GitHub 托管的 `ubuntu-latest` runner 无法访问内网 `<prod-host>`；deploy job 改为在 60 服务器本机的 **self-hosted runner** 上执行，由 60 主动出站连接 GitHub，无需公网暴露 SSH。
+GitHub 托管的 `ubuntu-latest` runner 无法访问内网 `<prod-host>`；deploy job 改为在 60 服务器本机的 **self-hosted runner** 上执行。由于 60 访问 `github.com` / `codeload.github.com` 不稳定，deploy job 不使用 `actions/checkout`，而是通过可达的 `api.github.com` tarball 接口拉取当前 commit 源码快照（带 5 次重试和 180s 超时）。
 
 一次性注册（在 60 服务器上以部署用户 `<deploy-user>` 操作）：
 
@@ -413,12 +466,12 @@ GitHub 托管的 `ubuntu-latest` runner 无法访问内网 `<prod-host>`；deplo
 
 `deploy` job 实际执行流程（`main` 分支 push 自动触发）：
 
-1. 校验本机 `docker`、`docker compose`、`rsync` 及 `DEPLOY_PATH`（未配置时默认 `$HOME/goproject`；拒绝以 `/deployments` 结尾的旧嵌套路径）；
-2. 本机 rsync 同步源码到 `$DEPLOY_PATH`（`--delete` 清理远端陈旧文件；排除 `.env`、`deployments/.prometheus_metrics_token`、`docs/`、`inference/`、`training/`、`bin/` 等）；
-3. 从 `.env` 的 `OBSERVABILITY_METRICS_TOKEN` 生成 `deployments/.prometheus_metrics_token`（权限 644，仅本机 Prometheus 容器可读）；为空时给出 warning，`/metrics` 按 fail-closed 保持 403；
-4. `docker compose --env-file deployments/.env ... up -d --wait postgres redis` → `build server` → `run --rm --no-deps server -migrate=all`；
-5. `up -d server`，并 `up -d --force-recreate prometheus alertmanager grafana mlflow minio` 让监控配置、端口绑定、告警规则及 MLflow/MinIO 直连配置生效；
-6. 30 次轮询 `$DEPLOY_HEALTH_URL/healthz` 与 `/web/`。
+1. **Fetch source snapshot**：通过 `https://api.github.com/repos/<owner>/<repo>/tarball/<sha>` 下载并解压当前提交源码（失败重试，避免 `actions/checkout` 卡死）；
+2. **Validate + Sync**：校验本机 `docker`、`docker compose v2`、`rsync` 及 `DEPLOY_PATH`（拒绝以 `/deployments` 结尾的旧嵌套路径）；将源码 rsync 到 `$DEPLOY_PATH`（`--delete` 清理陈旧文件；排除 `.env`、`deployments/.prometheus_metrics_token`、`docs/`、`inference/`、`training/`、`bin/` 等）；
+3. **准备指标 token**：从 `.env` 的 `OBSERVABILITY_METRICS_TOKEN` 生成 `deployments/.prometheus_metrics_token`（权限 644，仅本机 Prometheus 容器可读）；为空时给出 warning，`/metrics` 按 fail-closed 保持 403；
+4. **构建镜像 + 迁移**：`up -d --wait postgres redis` → `build bff`（构建全角色统一镜像）→ `run --rm --no-deps --entrypoint /app/server bff -migrate=all`；
+5. **重建 10 个平台容器 + 可观测栈**：清理旧 `compute-server` 后 `up -d --remove-orphans bff identity task training modelasset inference ide governance gateway worker`，再 `up -d --force-recreate prometheus alertmanager grafana mlflow minio`；
+6. **健康检查**：轮询 BFF `http://127.0.0.1:8088/healthz` 与 `/web/`（30 次 × 2s）；各领域服务另有 `/healthz` 可单独检查（如 `curl http://10.105.2.60:8081/healthz`）。
 
 注意：手动部署时也需要先生成指标 token 文件，否则 Prometheus 无法读取 `credentials_file`：
 
@@ -437,6 +490,8 @@ helm upgrade --install mcp helm/ -n compute --create-namespace
 ---
 
 ## 📡 API 一览
+
+> 生产环境统一通过 BFF `http://<host>:8088` 访问（`/api/v1/**`、`/v1/**`、`/v2/**` 会按 `internal/routing.ClassifyPath` 转发到对应领域服务，鉴权与 RBAC 不变）；本地 all-in-one 模式默认端口为 `8080`，两者 API 路径一致。
 
 鉴权：`POST /api/v1/auth/login`（用户名/密码 → JWT），业务路由需 `Authorization: Bearer <token>`。
 
@@ -495,7 +550,7 @@ helm upgrade --install mcp helm/ -n compute --create-namespace
 | POST | `/api/v1/models/:name/versions/:version/deploy` | submit | 从 MLflow 模型版本一键部署推理服务（写入血缘） |
 | POST | `/v1/chat/completions` | API Key | OpenAI 兼容推理入口（多厂商路由/灰度/重试熔断/SSE/配额/成本） |
 | GET | `/v1/models` | API Key | OpenAI 兼容模型列表（合并本地 Running 服务与云厂商目录） |
-| GET | `/healthz` `/readyz` | — | 存活/就绪探针（免鉴权；就绪检查 DB） |
+| GET | `/healthz` `/readyz` | — | 存活/就绪探针（免鉴权；BFF `/readyz` 通过 gRPC `grpc.health.v1.Health/Check` 检查 8 个下游） |
 | GET | `/metrics` | Bearer Token | Prometheus 指标；production 配置 `OBSERVABILITY_METRICS_TOKEN` 后必须带正确 Bearer（缺失/错误返回 401），未配置 token 时 fail-closed 返回 403；Prometheus 使用 `deployments/.prometheus_metrics_token` 认证 |
 
 <details>
@@ -522,8 +577,14 @@ curl -X POST http://localhost:8080/api/v1/tasks \
 ## 📁 项目结构
 
 ```
-cmd/server/         入口：装配 + 后台循环（metrics/dispatch/reconcile + 阶段 B 训练 dispatch/reconcile）
+services/server/    all-in-one 兼容入口（默认 role=all）：装配 + 后台循环 + 全部 gRPC 服务
+services/{bff,identity,task,training,modelasset,inference,ide,governance,gateway,worker}/
+                    独立服务目录：main.go 进程入口 + grpcserver/（注册 base/gen 对应 RPC 实现）
+services/internal/rpcutil/  服务目录侧 gRPC 错误映射与 proto 转换辅助
+cmd/openapi-gen/   开发工具（OpenAPI 生成/漂移校验，非服务进程）
 internal/
+  routing/          路由归属单一事实源（BFF 反代目标 + 领域角色路由注册）
+  bootstrap/        角色装配（RunRole）、BFF 静态资源/反向代理、worker 健康端口
   handler/          go-zero handler 层（薄壳：参数绑定 + 路由注册）
   logic/            业务逻辑层（任务/训练/MLflow 代理/模型注册/训练流水线/推理服务）
   gateway/          阶段 C 推理网关（多厂商路由/灰度自动回滚/熔断重试/配额/SSE/用量成本/评测）
@@ -541,12 +602,12 @@ internal/
   errcode/          统一错误码（枚举 + HTTP 映射）
   constants/        集中常量（API 前缀 / Redis key / devToken）
 training/           PyTorch 训练项目：train.py / ml_model.py / prepare_dataset.py / config.example.yaml / Dockerfile
-migrations/         44 个 SQL 迁移（task / cron / template / sensor / audit / cluster / users / training_job / training_pipeline / inference_service / 017 网关治理：API Key/usage/评测 / 044 数据集管理：dataset + dataset_version）
-deployments/        Dockerfile / docker-compose（MinIO + MLflow + vLLM）/ Task & TrainingJob & InferenceService CRD / mlflow Dockerfile / airflow 示例 DAG / Grafana provisioning
+migrations/         46 个 SQL 迁移（40 张表：task / cron / template / sensor / audit / cluster / users / training_job / training_pipeline / inference_service / 网关治理 / dataset / user_ai_provider 等）
+deployments/        Dockerfile.runtime（全角色镜像）/ docker-compose.yml（本地 all-in-one）/ docker-compose.prod.yml（10 角色生产编排）/ CRD / mlflow / Grafana / Prometheus / airflow DAG
 inference/          阶段 C 推理后端（mock_server.py：OpenAI 兼容 + SSE + vLLM 风格 /metrics，用于 kind 弹性伸缩/滚动更新验证）
 helm/               Helm Chart（PG / Redis / server / HPA / ServiceMonitor）
 tests/              集成测试（REST API + PG 状态机 + 训练任务/MLflow 降级）
-docs/               接入文档 / 故障排查手册 / 基准报告 / 架构图
+docs/               使用手册 / 接入文档 / 故障排查 / 微服务拆分 / 运维手册 / OpenAPI / 架构图
 ```
 
 ---
@@ -557,6 +618,10 @@ docs/               接入文档 / 故障排查手册 / 基准报告 / 架构图
 - [接入文档](docs/integration.md) —— 完整请求/响应示例、部署配置
 - [故障排查手册](docs/troubleshooting.md) —— 日志关键字 → 原因 → 处理（黄金三件套）
 - [基准报告](docs/benchmark-report.html) —— 性能压测数据
+- [微服务拆分与数据归属方案](docs/microservice-split.md) —— 10 个角色服务、路由归属、端口与落地记录
+- [运维命令手册](docs/platform-runbook.md) —— 本地开发、测试、构建与一键启动命令
+- [gRPC 通信规范](docs/grpc-communication-spec.md) —— 服务间通信契约与已启用 RPC 说明
+- [在线 IDE 说明](docs/ide-workspace.md) / [实验与模型管理说明](docs/experiment-management.md) / [用户字段校验说明](docs/user-field-validation.md)
 
 ---
 

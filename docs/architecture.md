@@ -1,6 +1,8 @@
 # 代码架构调整方案（0.2.0 → 0.3.0）
 
 > 状态：清单扫描完成，公共模块抽离已落地（本提交），迁移路线与治理规范见下文。
+>
+> **现行运行架构提示（2026-12-28）**：本文记录的是 0.2.0→0.3.0 时期的代码分层与公共模块治理（逻辑单体阶段），仍作为 `internal/` 分层规范参考；当前生产形态已演进为 **BFF（:8088）+ 7 个领域服务 + gateway + worker** 的单仓库多角色微服务（同一镜像不同 entrypoint，Docker Compose 编排）。角色边界、路由归属、端口、部署与 CI 流程请以 [微服务拆分与数据归属方案](./microservice-split.md) 第 9 节、[README](../README.md) 和 [运维命令手册](./platform-runbook.md) 为准。
 
 ## 一、重复代码清单与分布统计（扫描结果）
 
@@ -16,7 +18,8 @@
 ## 二、公共模块分层体系（参考大厂 Go 分层规范）
 
 ```
-cmd/            组装层（main：依赖注入、启动编排）—— 不含业务逻辑
+services/        服务组装层（每个角色独立目录：main.go 仅参数解析；grpcserver/ 注册 gRPC 实现）—— 不含业务逻辑
+cmd/openapi-gen/ 开发工具（OpenAPI 生成，不作为服务进程部署）
 internal/
   config/       配置（唯一读 viper 的包）
   constants/    常量（APIPrefix 等）
@@ -39,7 +42,8 @@ helm/ deployments/   交付物
 ### 依赖方向（单向，禁止反向/循环）
 
 ```
-cmd → handler → logic → store → model
+services/<role> → bootstrap → handler → logic → store → model
+services/<role>/grpcserver → gen/<role>/v1 + logic + svc（bootstrap 负责装配并启动 gRPC server）
               ↘ gateway → provider/store（网关独立鉴权，不经 logic）
 k8s/scheduler → store + model（控制器层直连仓储）
 util ← 任意层（叶子包，零依赖业务包）

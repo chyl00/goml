@@ -71,7 +71,7 @@ go run ./cmd/openapi-gen -check
 # 配置校验要求 AUTH_SECRET 不能为空或默认 dev 值；本地开发用随机值注入
 export CONFIG_PATH=configs/config.yml
 export AUTH_SECRET="$(openssl rand -hex 32)"
-go run ./cmd/server
+go run ./services/server
 # 另开终端健康检查（端口以配置为准，默认 8080，configs/config.yml 的 addr 为 ":8080"）
 curl -fsS http://127.0.0.1:8080/healthz
 curl -fsS http://127.0.0.1:8080/readyz
@@ -81,7 +81,7 @@ curl -fsS http://127.0.0.1:8080/readyz
 
 ```bash
 # 方式 A：服务内置迁移（执行后退出）
-go run ./cmd/server -migrate all
+go run ./services/server -migrate all
 # 方式 B：compose 启动后由 server 启动自动处理（以实际 bootstrap 行为为准）
 ```
 
@@ -150,10 +150,52 @@ DATASET_BUCKET=datasets DATASET_KEY=synthetic-digits.npz \
 python3 training/prepare_dataset.py --samples 2048 --features 64 --classes 10 --require-upload
 ```
 
-## 4. 一键启动（Docker Compose）
+### 3.6 微服务角色本地启动（与生产同形态）
 
 ```bash
-# 仓库根目录执行；会启动 postgres/redis/server/minio/mlflow/vllm/prometheus/grafana 等
+# 全部角色构建（server/bff/identity/task/training/modelasset/inference/ide/governance/gateway/worker）
+go build ./services/...
+
+# 数据库迁移（可用 all-in-one server 或 bff 镜像执行）
+go run ./services/server -migrate all
+
+# 单角色启动示例（各进程均需同一套 DB/REDIS/AUTH_SECRET 等配置，ADDR 按角色错开）
+CONFIG_PATH=configs/config.yml AUTH_SECRET=local-dev-secret ADDR=:8081 GRPC_ADDR=:9091 go run ./services/identity &
+CONFIG_PATH=configs/config.yml AUTH_SECRET=local-dev-secret ADDR=:8082 GRPC_ADDR=:9092 go run ./services/task &
+CONFIG_PATH=configs/config.yml AUTH_SECRET=local-dev-secret ADDR=:8091 GRPC_ADDR=:9093 go run ./services/training &
+CONFIG_PATH=configs/config.yml AUTH_SECRET=local-dev-secret ADDR=:8084 GRPC_ADDR=:9094 go run ./services/modelasset &
+CONFIG_PATH=configs/config.yml AUTH_SECRET=local-dev-secret ADDR=:8085 GRPC_ADDR=:9095 go run ./services/inference &
+CONFIG_PATH=configs/config.yml AUTH_SECRET=local-dev-secret ADDR=:8086 GRPC_ADDR=:9096 go run ./services/ide &
+CONFIG_PATH=configs/config.yml AUTH_SECRET=local-dev-secret ADDR=:8087 GRPC_ADDR=:9097 go run ./services/governance &
+CONFIG_PATH=configs/config.yml AUTH_SECRET=local-dev-secret ADDR=:8089 GRPC_ADDR=:9098 go run ./services/gateway &
+CONFIG_PATH=configs/config.yml AUTH_SECRET=local-dev-secret ADDR=:8090 GRPC_ADDR=off go run ./services/worker &
+
+# BFF 指向本地各角色（统一入口 :8088，静态资源由 go:embed 提供）
+CONFIG_PATH=configs/config.yml AUTH_SECRET=local-dev-secret ADDR=:8088 \
+  IDENTITY_URL=http://127.0.0.1:8081 TASK_URL=http://127.0.0.1:8082 \
+  TRAINING_URL=http://127.0.0.1:8091 MODELASSET_URL=http://127.0.0.1:8084 \
+  INFERENCE_URL=http://127.0.0.1:8085 IDE_URL=http://127.0.0.1:8086 \
+  GOVERNANCE_URL=http://127.0.0.1:8087 GATEWAY_URL=http://127.0.0.1:8089 \
+  IDENTITY_GRPC_ADDR=127.0.0.1:9091 TASK_GRPC_ADDR=127.0.0.1:9092 \
+  TRAINING_GRPC_ADDR=127.0.0.1:9093 MODELASSET_GRPC_ADDR=127.0.0.1:9094 \
+  INFERENCE_GRPC_ADDR=127.0.0.1:9095 IDE_GRPC_ADDR=127.0.0.1:9096 \
+  GOVERNANCE_GRPC_ADDR=127.0.0.1:9097 GATEWAY_GRPC_ADDR=127.0.0.1:9098 \
+  GRPC_ADDR=off go run ./services/bff
+
+curl -fsS http://127.0.0.1:8088/healthz
+curl -fsS http://127.0.0.1:8088/readyz
+curl -fsS http://127.0.0.1:8088/web/
+```
+
+> 说明：`services/server`（`-role=all`，默认 HTTP 8080 / gRPC 9090）仍保留单进程兼容模式，本地单机调试/跑集成测试更简单；微服务模式主要用于验证 BFF 转发、角色路由隔离和生产同构行为。
+
+## 4. 一键启动（Docker Compose）
+
+### 4.1 本地开发 Compose（all-in-one）
+
+```bash
+# 仓库根目录执行；deployments/docker-compose.yml 启动 postgres/redis/server/minio/mlflow/vllm/prometheus/grafana 等
+# 注意：本地 compose 仅运行单个 server 进程（all 角色，8080），不是生产 10 角色编排
 docker compose -f deployments/docker-compose.yml up -d --build
 
 # 查看状态与日志
@@ -166,6 +208,26 @@ docker compose -f deployments/docker-compose.yml down
 # 彻底清理（含数据卷，谨慎）
 docker compose -f deployments/docker-compose.yml down -v
 ```
+
+### 4.2 生产微服务编排（10 角色，docker-compose.prod.yml）
+
+```bash
+# 生产部署根：/home/<deploy-user>/goproject；.env 位于 deployments/.env
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build bff  # 构建全角色统一镜像
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps --entrypoint /app/server bff -migrate=all
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans \
+  bff identity task training modelasset inference ide governance gateway worker
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana mlflow minio
+
+# 验证：BFF 统一入口 + 各领域服务健康端口
+for p in 8088 8081 8082 8091 8084 8085 8086 8087 8089 8090; do
+  echo -n "$p: "; curl -fsS --max-time 3 "http://10.105.2.60:$p/healthz" || echo FAIL
+done
+curl -fsS http://10.105.2.60:8088/web/ >/dev/null && echo "web ok"
+```
+
+> 端口映射：`bff 8088`、`identity 8081`、`task 8082`、`training 8091`（8083 被 60 宿主其他服务占用）、`modelasset 8084`、`inference 8085`、`ide 8086`、`governance 8087`、`gateway 8089`、`worker 8090`。CI `deploy` job 会自动完成上述 build/migrate/up/health 流程（见 `README.md` 的「60 服务器生产部署」）。
 
 构建训练与模型推理镜像（使用本仓库新增/现有 Dockerfile）：
 
@@ -257,3 +319,10 @@ kubectl get inferenceservice -o yaml                  # healthPath 默认 /v2/he
 curl -fsS $VLLM_URL/v1/completions -H 'Content-Type: application/json' -d '{"model":"...","prompt":"hi"}'
 curl -fsS $TRITON_URL/v2/models/$MODEL/infer -H 'Content-Type: application/json' -d '{...}'
 ```
+
+### 3.7 gRPC 服务端与就绪探针（2026-12-28 启用）
+
+- 每个领域服务（identity/task/training/modelasset/inference/ide/governance）与 gateway 通过 `GRPC_ADDR`（默认 `:9090`）监听 gRPC，注册 `gen/<svc>/v1` 中已实现的核心 RPC 与标准 `grpc.health.v1.Health`；`bff` 与 `worker` 不暴露 gRPC 业务服务（`GRPC_ADDR=off`）。
+- 服务端拦截器要求凭据：服务间调用携带 metadata `x-internal-token=<AUTH_SECRET>`；携带用户身份时使用 `authorization: Bearer <JWT>`（校验签名/有效期/token_version 后注入 claims）。health 探针免鉴权。
+- BFF `/readyz` 通过 `grpcx.NewClient` 调用 8 个下游 `grpc.health.v1.Health/Check`，任一不可用返回 503；地址可用 `IDENTITY_GRPC_ADDR` 等覆盖，compose 内默认 `<role>:9090`。
+- 本地多角色直跑时 8 个进程不能共用同一 `:9090`，应像上方命令一样为每个角色分配独立 `GRPC_ADDR`（如 9091–9098），并同步设置 BFF 的 `*_GRPC_ADDR`。

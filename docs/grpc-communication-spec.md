@@ -5,7 +5,6 @@
 - 日期：2026-12-28
 - 适用范围：BFF 与 7 个领域服务之间的内部同步/流式通信；不改变现有对外 REST / OpenAI 兼容接口
 - 配套文档：
-  - [接口一致性对齐校验报告](./api-alignment-report.md)
   - [微服务拆分与数据归属方案](./microservice-split.md)
 
 ---
@@ -401,7 +400,7 @@ func ServeTask(impl taskv1.TaskServiceServer) error {
 - [x] 默认不自动重试非幂等写，降低重复提交风险。
 - [x] 服务端 panic 恢复为 `codes.Internal`，不泄露堆栈。
 - [ ] 服务端 TLS/mTLS 配置接入（随各服务 `main.go` 落地）。
-- [ ] 服务端 gRPC 拦截器校验 `mcp-user-id/mcp-roles` 与 RequestMeta，并做资源归属校验（随各服务 handler 落地）。
+- [x] 服务端 gRPC 拦截器校验内部 token / Bearer JWT 并注入 claims（资源归属校验由 logic 层按 claims 执行）。
 - [ ] 审计事件 Outbox 与幂等消费（随 Phase 2 事件化落地）。
 
 ---
@@ -430,11 +429,11 @@ func ServeTask(impl taskv1.TaskServiceServer) error {
 
 ## 10. 已知约束与后续待办
 
-1. **gRPC 尚未接入业务进程**：本轮完成的是 proto、生成桩与 `internal/grpcx` 通信基线；现有业务仍走模块化单体的进程内调用，待 Phase 1 起在服务 `main.go` 注册 gRPC server 并由 BFF 切换调用。
+1. **gRPC 已接入业务进程（核心 RPC）**：`services/<role>/grpcserver/` 注册 `gen/` 服务实现，bootstrap 按角色监听 `GRPC_ADDR`（默认 `:9090`）并开启统一 JWT/内部 token 拦截器；worker→modelasset 的 `RegisterModelFromRun` 与 BFF `/readyz` 健康探针已实际走 gRPC，BFF 的 REST 反代仍保留以维持对外契约不变，其余 RPC 按领域逐步补齐。
 2. **vendor 精简影响**：vendor 无 `emptypb` 与 `grpc/health` 服务端包，分别以 `common.v1.Empty` 与自研 `HealthServer` 解决；升级 gRPC/protobuf 版本或运行 `go mod vendor` 时需复核生成物与 health 行为。
 3. **`go.mod` 间接依赖标记**：`google.golang.org/grpc`、`google.golang.org/protobuf` 目前在 `go.mod` 中仍带 `// indirect`（历史 tidy 状态），但已被业务直接 import 且 vendor 完整；后续在联网环境执行 `go mod tidy` 时应收敛为直接依赖，不要在离线 vendor 模式贸然改动。
 4. **CI 的 protoc 检查为条件执行**：GitHub runner 未预装 protoc 时会打 warning 跳过描述符编译，但仍执行 `go build ./gen/...`；建议后续在 CI 固定安装 protobuf 编译器版本并在无 protoc 时失败。
-5. **跨服务鉴权拦截器与指标待实现**：`grpcx` 当前只含 panic 恢复（服务端）与超时/重试（客户端）；服务端认证/归属校验、结构化日志、Prometheus 指标、Outbox 事件随服务化阶段补齐。
+5. **服务端拦截器现状**：已实现 panic 恢复 + 认证拦截器（health 免鉴权；`x-internal-token` 服务间凭据；`Authorization: Bearer` JWT 校验并注入 claims）；结构化日志、Prometheus gRPC 指标、Outbox 事件与全量 RPC 实现仍待后续补齐。
 6. **多语言/外部调用方**：当前生成 Go 桩；如后续有 Python/Java 调用方，直接用同一 proto 生成对应语言桩，无需改契约。
 
 ---
@@ -444,3 +443,4 @@ func ServeTask(impl taskv1.TaskServiceServer) error {
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 2026-12-28 | v2.0 | 重写：8 个 proto 文件 / 7 服务包 / 8 service / 136 RPC；新增 `internal/grpcx` 与测试；统一 `common.v1`；明确状态码映射、幂等重试、元数据、流式与版本兼容规范 |
+| 2026-12-28 | v2.1 | gRPC Server 按角色装配到 `services/<role>/grpcserver`，启用 `GRPC_ADDR`、health、JWT/内部 token 拦截器；worker→modelasset `RegisterModelFromRun` 与 BFF `/readyz` 探针接入 gRPC |

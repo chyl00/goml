@@ -289,7 +289,7 @@ export function passwordRules(required = true): Rule[] {
   - PUT `/api/v1/users/:id` 路径参数 + body 校验；
   - 登录/注册/找回/重置接口非法参数返回 400；
   - panic 中间件返回统一 500 JSON。
-- 全量：`go test ./cmd/... ./internal/...`、`go vet ./cmd/... ./internal/...`、`go run ./cmd/openapi-gen -check`。
+- 全量：`go test ./services/... ./cmd/... ./internal/...`、`go vet ./services/... ./cmd/... ./internal/...`、`go run ./cmd/openapi-gen -check`。
 
 前端测试：
 - `npm run type-check`、`npm test`（23 个测试文件 / 112 个用例）、`npm run build` 均通过。

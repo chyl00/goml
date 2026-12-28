@@ -6,7 +6,7 @@ import (
 )
 
 // FS 内嵌 Vite 构建产物（dist/），由 `npm run build` 生成后随二进制发布。
-// 构建顺序：cd web && npm run build → go build ./cmd/server
+// 构建顺序：cd web && npm run build → go build ./services/server
 //
 //go:embed all:dist
 var FS embed.FS

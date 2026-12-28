@@ -24,7 +24,7 @@
 
 | 项目 | 当前状态（2026-12-28） | 目标态 / 后续动作 |
 |---|---|---|
-| 进程形态 | 单个 Go 进程 `cmd/server`（模块化单体） | BFF + 7 个可独立部署的服务 |
+| 进程形态 | 单个 Go 进程 `services/server`（模块化单体） | BFF + 7 个可独立部署的服务 |
 | 领域边界 | `internal/{handler,logic}` 已按领域细分，路由 129 条由 `business_routes.go` 统一注册 | 每个领域独立服务进程、独立 handler/server |
 | 数据存储 | 单个 PostgreSQL 库、35 张表（迁移 001~040） | 每服务独立 schema 或独立实例，表归属见第 4 节 |
 | 服务间调用 | 进程内 Go 方法调用（logic → store） | gRPC 调用（`gen/<svc>/v1`），BFF 聚合 |
@@ -377,7 +377,7 @@
 
 ### 9.1 实际采用方案
 
-- **单仓库多角色二进制**：`internal/bootstrap.RunRole(role, ...)` 按角色装配；`cmd/server -role=<role>` 与 `cmd/{bff,identity,task,training,modelasset,inference,ide,governance,gateway,worker}` 均可独立启动；`role=all` 保留单进程兼容。
+- **单仓库多角色二进制**：`internal/bootstrap.RunRole(role, ...)` 按角色装配；`services/<role>` 为每个角色独立目录（`main.go` + 领域服务专属 `grpcserver/`）；`services/server` 保留 `role=all` 单进程兼容。
 - **路由单一事实源**：`internal/routing` 定义 7 个领域角色与 `ClassifyPath`；`handler.RegisterRoutesForRole` 按角色只注册归属本域的业务路由、公共 auth 路由（identity）与 `/v1`,`/v2`（gateway）。
 - **BFF 统一入口**：`role=bff` 无状态运行，不访问数据库；内嵌 Web UI（`/web/`），以 `httputil.ReverseProxy` 按 `routing.ClassifyPath` 将 `/api/v1/**` 转发到对应领域服务，`/v1`,`/v2` 转发到 gateway（`FlushInterval=-1` 支持 SSE）；服务地址由 `IDENTITY_URL`/`TASK_URL`/`TRAINING_URL`/`MODELASSET_URL`/`INFERENCE_URL`/`IDE_URL`/`GOVERNANCE_URL`/`GATEWAY_URL` 配置。
 - **worker 独立**：`role=worker` 只跑后台循环与 K8s 控制器，仅暴露 `/healthz` `/readyz`（`:8090` 宿主机端口）。
@@ -401,12 +401,58 @@
 ### 9.3 阶段验收状态
 
 - [x] P0 路由归属单一事实源 `internal/routing` + handler 全路由归属回归测试 + 架构门禁登记。
-- [x] P1 角色化 bootstrap、BFF 代理、worker 独立健康端口、全角色 `cmd/*` 入口。
+- [x] P1 角色化 bootstrap、BFF 代理、worker 独立健康端口、全角色 `services/*` 入口。
 - [x] P2 7 个领域服务路由隔离与覆盖回归测试（每个领域至少拥有业务路由）。
 - [x] P3 多角色镜像、compose 10 个服务编排、Prometheus 全角色抓取、CI 多命令构建与部署更新。
-- [x] P4 本地 `go build ./cmd/...`、`go test ./cmd/... ./internal/...`、架构门禁与 BFF 启动冒烟通过；文档同步为 40 表 / 156 ops。
+- [x] P4 本地 `go build ./services/...`、`go test ./services/... ./cmd/... ./internal/...`、架构门禁与 BFF 启动冒烟通过；文档同步为 40 表 / 156 ops。
 
 ### 9.4 后续（未在本轮改变）
 
-- 仍为单 PostgreSQL 库逻辑拆分，未拆库；BFF→领域服务当前为 HTTP 反向代理，gRPC 服务端实现与灰度开关留在后续阶段。
+- 仍为单 PostgreSQL 库逻辑拆分，未拆库。
+- BFF 的 REST/OpenAI 数据面仍通过 HTTP 反向代理转发（保证对外契约零变更）；gRPC 已在服务端与核心服务间调用启用（见 9.7）。
 - 领域服务共享同一镜像与环境变量；每个进程仍会初始化通用依赖（Redis/K8s/Gateway 客户端），可按需继续瘦身。
+
+### 9.5 生产部署与 CI（现行）
+
+- **编排文件**：`deployments/docker-compose.prod.yml`（10 个平台角色服务 + `postgres` / `redis` / `minio` / `mlflow` / `prometheus` / `alertmanager` / `grafana`，可选 `vllm` profile）；镜像由 `deployments/Dockerfile.runtime` 一次构建，全部二进制位于 `/app/*`，默认 entrypoint `/app/bff`，各服务用 `entrypoint: ["/app/<role>"]` 切换角色。
+- **手动部署流程**（部署目录 `/home/<deploy-user>/goproject`）：
+  1. `docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis` 拉起数据库/缓存；
+  2. `docker compose ... build bff` 构建全角色统一镜像 `mini-compute-platform:latest`；
+  3. `docker compose ... run --rm --no-deps --entrypoint /app/server bff -migrate=all` 执行内嵌迁移；
+  4. `docker compose ... up -d --remove-orphans bff identity task training modelasset inference ide governance gateway worker` 启动 10 角色；
+  5. `docker compose ... up -d --force-recreate prometheus alertmanager grafana mlflow minio` 刷新监控与基础设施；
+  6. 健康检查：`http://127.0.0.1:8088/healthz`、`http://127.0.0.1:8088/web/` 以及各角色 `8081–8090/healthz`。
+- **CI/CD**（`.github/workflows/ci.yml`）：`backend-lint`（架构门禁、gofmt、web 构建、go vet、`go build ./services/...`、OpenAPI drift、proto）、`backend-test`（`go test -race ./services/... ./cmd/... ./internal/...`）、`frontend-lint`、`docker-build`（`Dockerfile.runtime` 与 mlflow 镜像）、`deploy`（60 服务器 self-hosted runner）。`deploy` 通过 GitHub API tarball 拉取源码快照（规避 60 直接访问 codeload 超时），rsync 同步时排除 `.git`、`web/node_modules`、`web/dist`、`docs/`、`/inference/`、`/training/`、`deployments/loadtest/`、`bin/`、`deployments/.env` 与 metrics token 文件；随后执行迁移、启动 10 角色并校验 BFF `/healthz`、`/web/` 与 `/readyz`（下游 gRPC health）。
+- **监控**：`deployments/prometheus.prod.yml` 单 job `compute-server` 抓取 `bff:8088` 及 8 个领域服务 `:8080`，统一 Bearer token（`deployments/.prometheus_metrics_token`）；`vllm:8000` 为可选 profile job。
+- **验证记录**：60 服务器上 10 个容器（`compute-bff/identity/task/training/modelasset/inference/ide/governance/gateway/worker`）均 Up，对应 `8088/8081/8082/8091/8084/8085/8086/8087/8089/8090` 健康检查全部 200；BFF 统一入口 `http://10.105.2.60:8088/web/` 可访问并已通过管理员登录验证关键 API。
+
+### 9.6 文档同步与清理（2026-12-28）
+
+- 删除 46 个过时/一次性文档（`docs/project-audit/` 全部 30 个阶段性审计/对标/调试报告，以及 `api-alignment-report.md`、`architecture-audit-2026-12.md`、`architecture-iteration-plan-2026-12-28.md`、`code-audit-2026-12.md`、`feature-roadmap.md`、`issue-register-2026-12-28.md`、`optimization-roadmap-2026-12-28.md`、`platform-alignment-matrix.md`、`platform-compliance-audit.md`、`project-audit-report.md`、`project-status-analysis-2026-12-28.md`、`project-status-analysis-2026-12.md`、`self-iteration-fix-summary.md`、`technical-documentation.md`、`web-ui-rewrite.md` 和根目录学习路线文档）。
+- 同步更新现行文档：`README.md`（微服务运行架构、生产部署整节、目录结构、项目结构、CI/CD 说明）、`docs/manual.md`（2.1 版本、方式四生产微服务部署、微服务拓扑与目录结构）、`docs/platform-runbook.md`（3.6 本地多角色启动、4.1 本地 compose 与 4.2 生产编排）、`docs/integration.md`（生产运行形态、迁移命令、3.2 生产部署要点、8.2 Prometheus 多目标与 Bearer 鉴权）、`docs/architecture.md`（顶部现行微服务架构提示）、`docs/grpc-communication-spec.md` 与 `web/README.md`（清理已删除文档的失效链接）。
+
+
+### 9.7 服务目录拆分与 gRPC 启用（2026-12-28 第二轮）
+
+- **目录拆分**：服务入口从根 `cmd/<role>/main.go` 迁至独立目录：
+  ```
+  services/
+    server/        all-in-one 兼容入口（role=all，注册全部 HTTP 路由 + 全部 gRPC 服务）
+    bff/           HTTP 统一入口与反向代理（不暴露 gRPC 业务服务）
+    identity/      main.go + grpcserver/（ValidateToken）
+    task/          main.go + grpcserver/（GetTask/ListTasks/CancelTask/GetTaskStats/Clusters CRUD）
+    training/      main.go + grpcserver/（GetTraining/ListTrainings/CancelTraining/RetryTraining）
+    modelasset/    main.go + grpcserver/（RegisterModelFromRun/GetModelVersion/ListModelVersions/Registered Models/TransitionModelStage）
+    inference/     main.go + grpcserver/（GetInferenceService/ListInferenceServices/InferenceLineage + GatewayService.Models/GetGatewayStats）
+    ide/           main.go + grpcserver/（GetWorkspace/ListWorkspaces）
+    governance/    main.go + grpcserver/（GetProject/ListProjects/GetQuickStart）
+    gateway/       main.go + grpcserver/（GatewayService gRPC）
+    worker/        后台循环与 K8s 控制器（通过 gRPC 调用 modelasset）
+    internal/rpcutil/  服务目录侧 gRPC 错误映射与 proto 转换
+  cmd/openapi-gen/ 仅保留开发工具
+  ```
+- **gRPC Server 装配**：`internal/bootstrap/grpc.go` 按角色注册 `gen/` 服务实现与 `grpc.health.v1.Health`，监听 `GRPC_ADDR`（默认 `:9090`，`off` 关闭）；`bootstrap.RunRole` 在 HTTP Server 前启动 gRPC 并随信号优雅停止（`GracefulStop`，5s 超时后 `Stop`）。
+- **鉴权**：统一 unary/stream 拦截器；health 免鉴权；服务间携带 `x-internal-token`（等于 `AUTH_SECRET`，常量时间比较），外部/透传身份使用 `Authorization: Bearer <JWT>` 校验并注入 claims。
+- **实际服务间调用**：worker 训练流水线 `register` 步骤优先经 `modelasset-service.RegisterModelFromRun` 注册 MLflow 模型版本（metadata 携带 `x-internal-token`），失败时记录日志并回退直连 MLflow；BFF `/readyz` 用 `grpcx.NewClient` 并发探活 8 个下游 gRPC health，任一失败返回 503。
+- **部署**：`Dockerfile.runtime` 构建 `./services/<role>`；compose `x-domain-env` 增加 `GRPC_ADDR: ":9090"`、`x-domain-service` 增加 `expose: ["9090"]`（不映射宿主机）；BFF 设置 `GRPC_ADDR: "off"` 与 8 个 `*_GRPC_ADDR` 指向 `<role>:9090`；worker 设置 `MODELASSET_GRPC_ADDR=modelasset:9090`。
+- **BFF 仍以 HTTP 反代为主**：本轮保证现有 REST 路径与响应不变；gRPC 承载服务端提供 + worker→modelasset 调用 + 就绪探针，后续可按领域逐步把 BFF 路由切到 gRPC 客户端。

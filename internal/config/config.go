@@ -271,7 +271,8 @@ type Config struct {
 	// production 下启用启动 fail-fast：拒绝 dev 后门、默认数据库口令与模拟调度。
 	Environment string          `yaml:"environment" json:"environment"`
 	Database    DatabaseConfig  `yaml:"database" json:"database"`
-	Addr        string          `yaml:"addr" json:"addr"` // 监听地址 ":8080" 或 "0.0.0.0:8080"
+	Addr        string          `yaml:"addr" json:"addr"`         // 监听地址 ":8080" 或 "0.0.0.0:8080"
+	GRPCAddr    string          `yaml:"grpcAddr" json:"grpcAddr"` // gRPC 监听地址 ":9090"；空或 off 表示禁用
 	K8s         K8sConfig       `yaml:"k8s" json:"k8s"`
 	Redis       RedisConfig     `yaml:"redis" json:"redis"`
 	Auth        AuthConfig      `yaml:"auth" json:"auth"`
@@ -323,6 +324,7 @@ func (c *Config) EffectiveLines() []string {
 	return []string{
 		fmt.Sprintf("environment=%s", c.Environment),
 		fmt.Sprintf("addr=%s", c.Addr),
+		fmt.Sprintf("grpcAddr=%s", c.GRPCAddr),
 		fmt.Sprintf("scheduler.simulate=%v", c.Scheduler.Simulate),
 		fmt.Sprintf("scheduler.cronEnabled=%v", c.Scheduler.CronEnabled),
 		fmt.Sprintf("scheduler.tickIntervalMs=%d", c.Scheduler.TickInterval),
@@ -354,6 +356,7 @@ var envBindings = [][2]string{
 	{"database.dbname", "DB_NAME"},
 	{"database.sslmode", "DB_SSLMODE"},
 	{"addr", "ADDR"},
+	{"grpcAddr", "GRPC_ADDR"},
 	{"k8s.namespace", "K8S_NAMESPACE"},
 	{"redis.addr", "REDIS_ADDR"},
 	{"redis.password", "REDIS_PASSWORD"},
@@ -444,6 +447,7 @@ func Load() (*Config, error) {
 	viper.SetDefault("database.dbname", "compute")
 	viper.SetDefault("database.sslmode", "disable")
 	viper.SetDefault("addr", ":8080")
+	viper.SetDefault("grpcAddr", ":9090")
 	viper.SetDefault("k8s.namespace", "default")
 	viper.SetDefault("redis.addr", "localhost:6379")
 	viper.SetDefault("redis.password", "")

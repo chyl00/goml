@@ -136,7 +136,7 @@ npm run lighthouse     # 需先启动后端并监听 :8080
 
 ```bash
 cd web && npm ci && npm run build
-cd .. && go build -o server ./cmd/server
+cd .. && go build -o server ./services/server
 ./server   # 访问 http://<host>:8080/web/
 ```
 
@@ -203,4 +203,3 @@ EXPOSE 80
 - 当前构建仍有 CodeMirror 大 chunk（约 702 kB，gzip 约 247 kB）警告；该包仅在进入 IDE 路由时按需加载，不在首屏加载，后续可继续按语言包拆分。
 - 认证 token 沿用现有后端契约保存在 `localStorage.mcp_token`；如需更高 XSS 防护，可在后端支持后迁移至 `HttpOnly` Cookie + CSRF 防护。
 - 前端测试覆盖了权限菜单工具函数、请求层、格式化/响应式等单元测试；`web/e2e-ui/` 需在安装 Playwright 浏览器后运行，CI 环境建议将 `npm test`、`npm run build` 与 E2E 纳入流水线。
-- 旧文档 `docs/web-ui-rewrite.md` 记录的是上一版改造说明，目录/路由/指标以本 README 与实际代码为准。

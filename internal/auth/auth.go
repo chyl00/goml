@@ -129,6 +129,25 @@ func (s *Service) Parse(tokenStr string) (*Claims, error) {
 	return claims, nil
 }
 
+// Authenticate 校验 JWT 签名、有效期与 token_version，供 HTTP/gRPC 传输层复用。
+// s 为 nil（无密钥 dev 模式）时拒绝外部 token；token_version 查询失败按 fail-closed 拒绝。
+func (s *Service) Authenticate(ctx context.Context, tokenStr string) (*Claims, error) {
+	if s == nil || strings.TrimSpace(tokenStr) == "" {
+		return nil, ErrTokenInvalid
+	}
+	claims, err := s.Parse(tokenStr)
+	if err != nil {
+		return nil, err
+	}
+	if s.versionCheck != nil {
+		current, verr := s.versionCheck(ctx, claims.Subject)
+		if verr != nil || current != claims.TokenVersion {
+			return nil, ErrTokenInvalid
+		}
+	}
+	return claims, nil
+}
+
 // ---- 中间件 ----
 
 type contextKey string // 私有 key 类型：避免 context 键冲突

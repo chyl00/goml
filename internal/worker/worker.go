@@ -1,4 +1,4 @@
-// Package worker 承载平台侧全部后台循环与 K8s 控制器（从 cmd/server/main.go 拆出）。
+// Package worker 承载平台侧全部后台循环与 K8s 控制器（从 services/server 入口拆出）。
 // 设计目标：main 只负责装配与进程生命周期；后台任务可按需单独启停、按名字记录 panic 并参与优雅退出。
 package worker
 
@@ -32,6 +32,10 @@ import (
 const concurrencyLimit = 100
 
 // Deps 是后台工作循环运行所需的全部只读依赖（由 bootstrap/main 装配后注入）。
+// ModelRegistrar 注册训练产出的模型版本；生产环境由 bootstrap 通过 gRPC 调用 modelasset-service。
+// 返回 MLflow 模型版本号；nil 时流水线回退为直连 MLflow 注册（本地单进程/测试）。
+type ModelRegistrar func(ctx context.Context, name, runID, source, description string) (string, error)
+
 type Deps struct {
 	Config         *config.Config
 	Store          store.Store
@@ -40,6 +44,7 @@ type Deps struct {
 	DoneCache      *cache.Cache
 	K8s            *k8s.Client
 	MLflow         *mlflow.Client
+	ModelRegistrar ModelRegistrar
 	RedisAvailable bool
 	TrafficStats   func(modelName string) (k8s.ModelTrafficStats, bool)
 }
@@ -96,7 +101,7 @@ func Start(ctx context.Context, d Deps) *Group {
 		run("training-dispatch", func() { runTrainingDispatchLoop(ctx, d.Store, kc, cfg, trainNS) })
 		run("training-reconcile", func() { runTrainingReconcileLoop(ctx, d.Store, kc, d.MLflow, trainNS) })
 		// 阶段 B4：训练流水线编排循环（数据准备 → 训练 → 评估 → 注册）。
-		run("pipeline", func() { runPipelineLoop(ctx, d.Store, cfg, d.MLflow, d.Queue) })
+		run("pipeline", func() { runPipelineLoop(ctx, d.Store, cfg, d.MLflow, d.Queue, d.ModelRegistrar) })
 		// 阶段 C：Inference Controller + 自定义弹性伸缩 + 推理服务调度/对账循环。
 		run("inference-controller", func() {
 			k8s.RunInferenceController(ctx, kc, cfg.K8s.Namespace, d.TrafficStats)
@@ -579,7 +584,7 @@ func fillTrainingArtifacts(ctx context.Context, st store.Store, ml *mlflow.Clien
 
 // runPipelineLoop 每 2s 驱动非终态流水线推进四个步骤（data_prepare → train → evaluate → register）。
 // 组件级重试由 Task/TrainingJob 自身 backoff 负责；流水线级失败后可通过 retry API 整体重跑。
-func runPipelineLoop(ctx context.Context, st store.Store, cfg *config.Config, ml *mlflow.Client, q *queue.Queue) {
+func runPipelineLoop(ctx context.Context, st store.Store, cfg *config.Config, ml *mlflow.Client, q *queue.Queue, registrar ModelRegistrar) {
 	log.Println("pipeline loop started")
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -595,13 +600,13 @@ func runPipelineLoop(ctx context.Context, st store.Store, cfg *config.Config, ml
 				continue
 			}
 			for _, p := range pipelines {
-				drivePipeline(ctx, st, cfg, ml, q, p)
+				drivePipeline(ctx, st, cfg, ml, q, p, registrar)
 			}
 		}
 	}
 }
 
-func drivePipeline(ctx context.Context, st store.Store, cfg *config.Config, ml *mlflow.Client, q *queue.Queue, p *model.Pipeline) {
+func drivePipeline(ctx context.Context, st store.Store, cfg *config.Config, ml *mlflow.Client, q *queue.Queue, p *model.Pipeline, registrar ModelRegistrar) {
 	switch p.Phase {
 	case model.PhasePending:
 		p.Phase = model.PhaseRunning
@@ -775,8 +780,29 @@ func drivePipeline(ctx context.Context, st store.Store, cfg *config.Config, ml *
 				}
 			}
 		}
-		mv, err := ml.CreateModelVersion(ctx, p.ModelName, p.MLflowRunID, "",
-			fmt.Sprintf("pipeline %s eval val_accuracy=%.4f", p.ID, p.EvalScore))
+		desc := fmt.Sprintf("pipeline %s eval val_accuracy=%.4f", p.ID, p.EvalScore)
+		var (
+			mvVersion string
+			err       error
+		)
+		if registrar != nil {
+			// 优先走 modelasset-service gRPC 注册（服务间调用，统一模型资产领域入口）
+			mvVersion, err = registrar(ctx, p.ModelName, p.MLflowRunID, "", desc)
+			if err != nil {
+				log.Printf("pipeline %s: modelasset grpc register failed, fallback to direct MLflow: %v", p.ID, err)
+				var mv *mlflow.ModelVersion
+				mv, err = ml.CreateModelVersion(ctx, p.ModelName, p.MLflowRunID, "", desc)
+				if err == nil && mv != nil {
+					mvVersion = mv.Version
+				}
+			}
+		} else {
+			var mv *mlflow.ModelVersion
+			mv, err = ml.CreateModelVersion(ctx, p.ModelName, p.MLflowRunID, "", desc)
+			if err == nil && mv != nil {
+				mvVersion = mv.Version
+			}
+		}
 		if err != nil {
 			failPipeline(ctx, st, p, p.CurrentStep, "register model: "+err.Error())
 			return
@@ -787,10 +813,10 @@ func drivePipeline(ctx context.Context, st store.Store, cfg *config.Config, ml *
 				log.Printf("pipeline %s: set training_image tag: %v", p.ID, err)
 			}
 		}
-		p.ModelVersion = mv.Version
+		p.ModelVersion = mvVersion
 		p.Phase = model.PhaseSucceeded
 		p.Message = fmt.Sprintf("model %s version %s registered (val_accuracy=%.4f)",
-			p.ModelName, mv.Version, p.EvalScore)
+			p.ModelName, mvVersion, p.EvalScore)
 		if err := st.AdvancePipelineStep(ctx, p, p.CurrentStep, "Succeeded", p.Message); err != nil {
 			log.Printf("pipeline %s: finish: %v", p.ID, err)
 		}

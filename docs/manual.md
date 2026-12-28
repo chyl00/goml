@@ -1,7 +1,7 @@
-# Mini Compute Platform 使用手册
+# Mini ML Platform 使用手册
 
-> 版本：0.5.0+ · 适用读者：终端用户（运营/算法工程师）与开发者（二次开发/维护）
-> 交叉引用：[架构方案](architecture.md) · [OpenAPI 契约](openapi.yaml) · [CHANGELOG](/CHANGELOG.md)
+> 版本：2.1（2026-12-28，BFF + 微服务角色运行形态）· 适用读者：终端用户（运营/算法工程师）与开发者（二次开发/维护）
+> 交叉引用：[微服务拆分与数据归属方案](microservice-split.md) · [架构方案](architecture.md) · [OpenAPI 契约](openapi.yaml) · [CHANGELOG](/CHANGELOG.md)
 
 **目录**
 
@@ -36,7 +36,7 @@
 
 ## 1.2 安装部署
 
-### 方式一：Docker Compose（本地全栈，推荐入门）
+### 方式一：Docker Compose（本地开发全栈，all-in-one 单进程）
 
 ```bash
 docker compose -f deployments/docker-compose.yml up -d
@@ -44,11 +44,13 @@ docker compose -f deployments/docker-compose.yml up -d
 
 | 服务 | 地址 | 凭据 |
 |---|---|---|
-| API Server | http://localhost:8080 | `POST /api/v1/auth/login` |
+| API Server（all-in-one，8080） | http://localhost:8080/web/ | `POST /api/v1/auth/login` |
 | MLflow UI | http://localhost:5000 | — |
 | MinIO Console | http://localhost:9001 | `minioadmin / minioadmin` |
 | Grafana | http://localhost:3000 | 匿名登录 |
 | Prometheus | http://localhost:9090 | — |
+
+> 本编排用于本地开发，只有一个 `server` 进程（`role=all`）。生产 10 角色微服务编排见「方式四」。
 
 ### 方式二：Helm Chart（生产集群）
 
@@ -62,7 +64,23 @@ PG 定时备份 CronJob（`postgresql.backup.enabled`）默认每天凌晨 2 点
 ### 方式三：本地开发直跑
 
 ```bash
-go run ./cmd/server   # 需先执行 migrations/*.sql 建表
+go run ./services/server   # all-in-one 单进程（role=all，默认 8080）；需先执行 migrations/*.sql 建表
+go run ./services/bff      # 微服务模式统一入口（默认 8088；上游地址由 IDENTITY_URL/TASK_URL/... 配置）
+go build ./services/...    # 构建全部角色（server/bff/identity/task/training/modelasset/inference/ide/governance/gateway/worker）
+```
+
+### 方式四：生产微服务部署（Docker Compose，10 角色，现行生产形态）
+
+生产编排 `deployments/docker-compose.prod.yml` 使用同一镜像 `mini-compute-platform:latest`，以不同 entrypoint 启动 10 个角色容器；统一入口为 BFF `http://<host>:8088/web/`（同时代理 `/api/v1/**`、`/v1/**`、`/v2/**`），7 个领域服务 + `gateway` 映射宿主机 8081–8089，`worker` 映射 8090 健康端口。详细端口、地址与 CI 流程见 [README「60 服务器生产部署」](../README.md#60-服务器生产部署)。
+
+```bash
+cd /home/<deploy-user>/goproject
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build bff
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps --entrypoint /app/server bff -migrate=all
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans \
+  bff identity task training modelasset inference ide governance gateway worker
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana mlflow minio
 ```
 
 ## 1.3 操作流程
@@ -271,7 +289,7 @@ curl -X POST http://localhost:8080/api/v1/ai/assist \
 | 任务卡 Pending | `GET /api/v1/tasks/:id` 看 message | Redis 挂时降级直发；K8s 不可用时平台停止派发，恢复后 5s 对账自动收敛 |
 | 训练 Pod 起不来 | 训练日志（`?rank=0`） | 常见：镜像未 `kind load`、MinIO/MLflow 静态 IP 不可达（`podEndpoint` 配置） |
 | 推理 503 | `GET /api/v1/llm/providers` 看 Healthy | 上游熔断中（自动重试 + 主备降级），或冷却期内的 Canary 回滚 |
-| 指标缺失 | Grafana 数据源 | Prometheus 抓 `GET /metrics`（免鉴权） |
+| 指标缺失 | Grafana 数据源 | Prometheus 抓 `GET /metrics`（生产需 Bearer Token `OBSERVABILITY_METRICS_TOKEN`；未配置时 fail-closed 403） |
 | 详细诊断 | [故障排查手册](troubleshooting.md) | 日志关键字 → 原因 → 处理黄金三件套 |
 
 **降级行为（重要）**：Redis 挂 → 直发 K8s · K8s 挂 → 停 Pending · `auth.secret` 空 → dev 免鉴权 · MLflow 挂 → 训练降级（RunID 留空）。平台永不因依赖故障崩溃。
@@ -308,13 +326,36 @@ k8s/scheduler → store + model
 util ← 任意层（叶子包，仅标准库）
 ```
 
+**微服务运行拓扑（现行生产部署）**：
+
+```
+浏览器/客户端 ──> BFF :8088（内嵌 Web UI /web/ + 按路由前缀反向代理，不访问 DB）
+                    ├── identity    :8081   认证 / 用户 / 角色 / 权限
+                    ├── task        :8082   任务 / Cron / 模板 / 集群 / 统计 / 表单选项
+                    ├── training    :8091   训练作业 / 流水线
+                    ├── modelasset  :8084   数据集 / 实验 / Run / 模型版本 / 导出
+                    ├── inference   :8085   推理服务 / 部署 / LLM（evaluations 归 governance）
+                    ├── ide         :8086   工作空间 / 仓库 / IDE / AI 辅助与 AI Provider
+                    ├── governance  :8087   项目 / 审计 / 看板 / Webhook / 推理评测
+                    ├── gateway     :8089   OpenAI 兼容 /v1 与 Triton /v2
+                    └── worker      :8090   后台循环与 K8s Controller（仅健康端口）
+```
+
+- 单仓库多角色：`services/{bff,identity,task,training,modelasset,inference,ide,governance,gateway,worker}` 独立目录启动，领域服务 + gateway 同时监听 HTTP `:8080` 与 gRPC `:9090`；`services/server -role=all` 保留单进程兼容（本地开发/排障）。
+- 路由归属单一事实源：`internal/routing.ClassifyPath` 同时驱动 BFF 转发与各角色路由注册；领域服务只注册归属本域的业务路由。
+- 数据仍共用 PostgreSQL `compute` 库，按表归属划分业务域（尚未拆库）；完整设计、数据归属与 gRPC 落地说明见 [微服务拆分与数据归属方案](microservice-split.md) 与 [gRPC 通信规范](grpc-communication-spec.md)。
+
 完整分层体系与依赖铁律见 [架构方案](architecture.md) 第二节。
 
 ## 2.2 代码目录结构
 
 ```
-cmd/server/         入口：装配 + 后台循环（-migrate 子命令执行迁移）
+services/server/    all-in-one 兼容入口（默认 role=all；-migrate 执行迁移）
+services/{bff,identity,task,training,modelasset,inference,ide,governance,gateway,worker}/
+                    独立服务目录（main.go + grpcserver/；同一镜像不同 entrypoint）
 internal/
+  bootstrap/        角色装配（RunRole）、BFF 静态资源/反向代理、worker 健康端口
+  routing/          路由归属单一事实源（ClassifyPath / RegisterRoutesForRole）
   types/            HTTP 契约（请求/响应 DTO，无逻辑）
   handler/          HTTP 适配（参数绑定 → logic → errcode；routes.go 集中注册）
   logic/            业务逻辑（编排 store + 校验，返回哨兵错误）
@@ -328,8 +369,8 @@ internal/
   queue/ limiter/ cache/ redisx/ config/ constants/ errcode/ svc/ cron/
   util/             公共工具（分页/JSON/请求 ID；准入：≥3 处调用、仅标准库）
 training/           PyTorch 训练项目（train.py / Dockerfile / config 示例）
-migrations/         SQL 迁移（go:embed 内嵌，019 起含 spot/网关治理列）
-deployments/        compose / CRD yaml / Grafana / Airflow DAG
+migrations/         SQL 迁移（46 个，go:embed 内嵌；40 张表）
+deployments/        Dockerfile.runtime（全角色镜像）/ docker-compose.prod.yml（10 角色）/ CRD / Grafana / Airflow DAG
 helm/               Chart（server/PG/Redis/HPA/Alertmanager/PDB/备份/迁移 hook）
 tests/              集成测试（REST + PG 状态机 + 训练降级）
 docs/               本手册 / OpenAPI / 架构方案 / 故障排查
@@ -354,12 +395,12 @@ docs/               本手册 / OpenAPI / 架构方案 / 故障排查
 
 ```bash
 # 依赖：Go 1.25+、Docker（PG/Redis service 容器）、kubectl + kind（可选）
-go run ./cmd/server                    # 启动（读 configs/config.yml）
+go run ./services/server                    # 启动（读 configs/config.yml）
 go test ./tests/ -v -count=1           # 集成测试（自动起 PG/Redis 容器）
 go test -race ./...                    # 全量竞态测试
 
 # 配置优先级：环境变量 > configs/config.yml > 默认值
-AUTH_SECRET=xxx DB_HOST=localhost go run ./cmd/server
+AUTH_SECRET=xxx DB_HOST=localhost go run ./services/server
 ```
 
 调试开关：`gateway.providers[].type: mock`（无云厂商密钥联调）、`scheduler.simulate: true`（不真下发 K8s）、`tracing.exporter: stdout`（本地看 span）。
