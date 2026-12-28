@@ -4,7 +4,7 @@
 
 | 字段 | 必填 | 规则 | 默认值 |
 |---|---|---|---|
-| username 用户名 | 是（登录/注册/创建） | 4-20 位字母、数字、下划线；不允许纯数字；全局唯一 | 无 |
+| username 用户名 | 是（登录/注册/创建） | 新注册/创建/修改：4-20 位字母、数字、下划线，不允许纯数字；登录/找回兼容历史存量用户名（1-20 位，规则同上）；全局唯一 | 无 |
 | password 密码 | 是（登录/注册/创建/重置） | 6-30 位；禁止日志打印与错误回显 | 无 |
 | phone 手机号 | 否 | 11 位大陆手机号 `^1[3-9][0-9]{9}$`；非空时全局唯一 | 空 |
 | email 邮箱 | 否 | 标准邮箱格式，最长 254，统一转小写；非空时全局唯一 | 空 |
@@ -200,7 +200,7 @@ func (l *UserLogic) checkUserFieldsUnique(excludeID int64, username, email, phon
 ## 3. 前端方案（Vue 3 + Ant Design Vue 4.2）
 
 - 共享规则：`web/src/shared/validation/user.ts` 导出 Ant Design Form 规则、性别/状态枚举与中文文案。
-- 页面接入：登录、注册、找回密码、重置密码、管理员新建用户、编辑用户资料均使用同一套规则。
+- 页面接入：登录、找回密码使用 `loginUsernameRules()`（兼容历史存量短用户名）；注册、重置密码、管理员新建用户、编辑用户资料使用 `usernameRules()` 等严格规则。
 - 密码输入框统一使用 `a-input-password`，不打印密码日志，提交错误只展示服务端 `msg`。
 - `web/src/shared/api/client.ts` 兼容解析后端 `msg`（同时兼容旧 `message`）。
 
@@ -292,11 +292,11 @@ export function passwordRules(required = true): Rule[] {
 - 全量：`go test ./cmd/... ./internal/...`、`go vet ./cmd/... ./internal/...`、`go run ./cmd/openapi-gen -check`。
 
 前端测试：
-- `npm run type-check`、`npm test`（23 个测试文件 / 111 个用例）、`npm run build` 均通过。
+- `npm run type-check`、`npm test`（23 个测试文件 / 112 个用例）、`npm run build` 均通过。
 - 新增前端用例覆盖：用户名/密码/手机号/邮箱/年龄/性别/状态规则与后端一致；API 客户端解析 `msg` 字段。
 
 ## 6. 迁移注意事项
 
 1. 部署前执行迁移 `045_user_profile_validation.sql`。若历史数据存在重复邮箱（忽略大小写）或重复手机号，唯一索引会创建失败，需先清理重复数据。
-2. 历史 3 位用户名的账号在新规则下无法通过登录/找回的用户名格式校验；如存在此类账号，应先将用户名迁移到 4-20 位合规值。
+2. 历史存量用户名（例如生产库中 3 位管理员用户名 `bob`）仍可通过登录/找回密码，不会被新规则锁定；新建/注册/资料修改仍强制 4-20 位，建议后续在用户管理页将历史短用户名迁移到合规值。
 3. `BOOTSTRAP_ADMIN_PASSWORD` 若显式设置，长度需为 12-30 位；未设置时自动生成 24 位随机密码。

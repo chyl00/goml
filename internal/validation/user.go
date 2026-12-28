@@ -33,12 +33,13 @@ const (
 )
 
 var (
-	usernamePattern   = regexp.MustCompile(`^[A-Za-z0-9_]{4,20}$`)
-	digitsOnlyPattern = regexp.MustCompile(`^[0-9]+$`)
-	phonePattern      = regexp.MustCompile(`^1[3-9][0-9]{9}$`)
-	emailPattern      = regexp.MustCompile(`^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$`)
-	validGenders      = map[string]bool{GenderMale: true, GenderFemale: true, GenderOther: true, GenderUnknown: true}
-	validUserStatuses = map[string]bool{StatusActive: true, StatusDisabled: true}
+	usernamePattern         = regexp.MustCompile(`^[A-Za-z0-9_]{4,20}$`)
+	existingUsernamePattern = regexp.MustCompile(`^[A-Za-z0-9_]{1,20}$`)
+	digitsOnlyPattern       = regexp.MustCompile(`^[0-9]+$`)
+	phonePattern            = regexp.MustCompile(`^1[3-9][0-9]{9}$`)
+	emailPattern            = regexp.MustCompile(`^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$`)
+	validGenders            = map[string]bool{GenderMale: true, GenderFemale: true, GenderOther: true, GenderUnknown: true}
+	validUserStatuses       = map[string]bool{StatusActive: true, StatusDisabled: true}
 )
 
 // Error 是统一字段校验错误；Error() 只返回可展示的错误信息，不携带任何密码等敏感值。
@@ -100,7 +101,7 @@ func ValidateRequest(data any) error {
 		req.Status = status
 		return nil
 	case *types.ForgotReq:
-		username, err := ValidateUsername(req.Username)
+		username, err := ValidateExistingUsername(req.Username)
 		if err != nil {
 			return err
 		}
@@ -168,7 +169,8 @@ func ValidateRequest(data any) error {
 }
 
 func validateLogin(req *types.LoginReq) error {
-	username, err := ValidateUsername(req.Username)
+	// 登录兼容历史存量用户名（例如 3 位管理员账号 bob）；新建/注册仍严格使用 ValidateUsername。
+	username, err := ValidateExistingUsername(req.Username)
 	if err != nil {
 		return err
 	}
@@ -227,6 +229,26 @@ func ValidateUsername(raw string) (string, error) {
 		return "", fieldErr("username", fmt.Sprintf("用户名长度需为 %d-%d 位", UsernameMinLen, UsernameMaxLen))
 	}
 	if !usernamePattern.MatchString(name) {
+		return "", fieldErr("username", "用户名仅支持字母、数字、下划线")
+	}
+	if digitsOnlyPattern.MatchString(name) {
+		return "", fieldErr("username", "用户名不能为纯数字")
+	}
+	return name, nil
+}
+
+// ValidateExistingUsername 校验存量账号用户名（登录、找回密码场景使用）：
+// 兼容历史 1-3 位用户名（如已存在的管理员 bob），其余字符规则与新建账号一致；
+// 用户名 4-20 位的严格规则仍由 ValidateUsername 用于注册、创建与资料更新。
+func ValidateExistingUsername(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return "", fieldErr("username", "请输入用户名")
+	}
+	if utf8.RuneCountInString(name) > UsernameMaxLen {
+		return "", fieldErr("username", fmt.Sprintf("用户名长度不能超过 %d 位", UsernameMaxLen))
+	}
+	if !existingUsernamePattern.MatchString(name) {
 		return "", fieldErr("username", "用户名仅支持字母、数字、下划线")
 	}
 	if digitsOnlyPattern.MatchString(name) {

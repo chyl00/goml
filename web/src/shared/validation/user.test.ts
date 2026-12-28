@@ -5,6 +5,7 @@ import {
   ageRules,
   emailRules,
   genderRules,
+  loginUsernameRules,
   passwordRules,
   phoneRules,
   userStatusRules,
@@ -32,6 +33,15 @@ describe('用户字段前端校验规则（与后端同口径）', () => {
     await expectInvalid(usernameRules(), 'a'.repeat(21), '用户名长度需为 4-20 位')
     await expectInvalid(usernameRules(), 'bad-name', '用户名仅支持字母、数字、下划线')
     await expectInvalid(usernameRules(), '', '请输入用户名')
+  })
+
+  it('登录用户名兼容历史存量账号，同时沿用字符规则', async () => {
+    await expectValid(loginUsernameRules(), 'bob')
+    await expectValid(loginUsernameRules(), 'alice_1')
+    await expectInvalid(loginUsernameRules(), '1234', '用户名不能为纯数字')
+    await expectInvalid(loginUsernameRules(), 'a'.repeat(21), '用户名长度不能超过 20 位')
+    await expectInvalid(loginUsernameRules(), 'bad-name', '用户名仅支持字母、数字、下划线')
+    await expectInvalid(loginUsernameRules(), '', '请输入用户名')
   })
 
   it('密码 6-30 位', async () => {

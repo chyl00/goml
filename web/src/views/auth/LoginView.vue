@@ -6,7 +6,7 @@ import message from '@/shared/utils/message'
 import type { FormInstance, Rule } from 'ant-design-vue/es/form'
 import { useAuthStore } from '@/stores/auth'
 import { MENU, firstAccessiblePath } from '@/shared/auth/permission'
-import { passwordRules, usernameRules } from '@/shared/validation/user'
+import { loginUsernameRules, passwordRules } from '@/shared/validation/user'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -16,9 +16,9 @@ const formRef = ref<FormInstance>()
 const submitting = ref(false)
 const form = reactive({ username: '', password: '' })
 
-// 表单校验规则（与后端 internal/validation/user.go 同口径；后端仍为最终边界）
+// 登录兼容历史存量用户名（后端 validateLogin 同口径）；注册/资料修改仍走 4-20 位严格规则。
 const rules: Record<string, Rule[]> = {
-  username: usernameRules(),
+  username: loginUsernameRules(),
   password: passwordRules(),
 }
 
@@ -64,7 +64,7 @@ async function onSubmit() {
   </div>
   <a-form ref="formRef" :model="form" :rules="rules" layout="vertical" @finish="onSubmit">
     <a-form-item label="用户名" name="username">
-      <a-input v-model:value="form.username" size="large" placeholder="4-20 位字母/数字/下划线，非纯数字" autocomplete="username" />
+      <a-input v-model:value="form.username" size="large" placeholder="请输入用户名" autocomplete="username" />
     </a-form-item>
     <a-form-item label="密码" name="password">
       <a-input-password v-model:value="form.password" size="large" placeholder="6-30 位密码" autocomplete="current-password" />

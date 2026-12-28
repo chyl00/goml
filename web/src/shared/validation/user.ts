@@ -10,6 +10,7 @@ export const AGE_MIN = 0
 export const AGE_MAX = 150
 
 export const USERNAME_PATTERN = /^[A-Za-z0-9_]{4,20}$/
+export const EXISTING_USERNAME_PATTERN = /^[A-Za-z0-9_]{1,20}$/
 export const DIGITS_ONLY_PATTERN = /^[0-9]+$/
 export const PHONE_PATTERN = /^1[3-9][0-9]{9}$/
 export const EMAIL_PATTERN = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/
@@ -53,6 +54,31 @@ export function usernameRules(required = true): Rule[] {
           return Promise.reject(new Error(`用户名长度需为 ${USERNAME_MIN}-${USERNAME_MAX} 位`))
         }
         if (!USERNAME_PATTERN.test(name)) {
+          return Promise.reject(new Error('用户名仅支持字母、数字、下划线'))
+        }
+        if (DIGITS_ONLY_PATTERN.test(name)) {
+          return Promise.reject(new Error('用户名不能为纯数字'))
+        }
+        return Promise.resolve()
+      },
+      trigger: 'blur',
+    },
+  ]
+}
+
+// 登录/找回密码使用：兼容历史存量账号（如 3 位管理员用户名），其余规则与新建账号一致；
+// 注册、创建用户、资料修改仍使用 usernameRules() 的 4-20 位严格规则。
+export function loginUsernameRules(required = true): Rule[] {
+  return [
+    {
+      required,
+      validator: (_rule: unknown, value: unknown) => {
+        const name = String(value ?? '').trim()
+        if (!name) return required ? Promise.reject(new Error('请输入用户名')) : Promise.resolve()
+        if (charLength(name) > USERNAME_MAX) {
+          return Promise.reject(new Error(`用户名长度不能超过 ${USERNAME_MAX} 位`))
+        }
+        if (!EXISTING_USERNAME_PATTERN.test(name)) {
           return Promise.reject(new Error('用户名仅支持字母、数字、下划线'))
         }
         if (DIGITS_ONLY_PATTERN.test(name)) {

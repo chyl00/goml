@@ -140,4 +140,17 @@ func TestValidateRequestUserContracts(t *testing.T) {
 	if err := ValidateRequest(&types.LoginReq{Username: "1234", Password: "123456"}); err == nil {
 		t.Fatal("all-digit username should fail")
 	}
+	// 登录/找回密码兼容历史存量短用户名（生产库存在 3 位管理员账号 bob），新建账号仍严格要求 4-20 位。
+	if err := ValidateRequest(&types.LoginReq{Username: "bob", Password: "bob-pass"}); err != nil {
+		t.Fatalf("legacy 3-char username login should pass: %v", err)
+	}
+	if err := ValidateRequest(&types.ForgotReq{Username: "bob"}); err != nil {
+		t.Fatalf("legacy 3-char username forgot should pass: %v", err)
+	}
+	if _, err := ValidateExistingUsername("bad-name"); err == nil {
+		t.Fatal("legacy username must still only allow letters/digits/underscore")
+	}
+	if _, err := ValidateExistingUsername(strings.Repeat("a", 21)); err == nil {
+		t.Fatal("legacy username longer than 20 should fail")
+	}
 }
