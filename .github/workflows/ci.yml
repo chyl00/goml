@@ -139,7 +139,35 @@ jobs:
     env:
       DEPLOY_HEALTH_URL: ${{ vars.DEPLOY_HEALTH_URL || 'http://127.0.0.1:8088' }}
     steps:
-      - uses: actions/checkout@v4
+      # 60 服务器访问 github.com / codeload.github.com 不稳定（actions/checkout 会卡住），
+      # 但 api.github.com 可达；改为通过 GitHub API tarball 拉取源码快照（带重试与超时）。
+      - name: Fetch source snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SRC="$RUNNER_TEMP/source"
+          rm -rf "$SRC"; mkdir -p "$SRC"
+          url="https://api.github.com/repos/${{ github.repository }}/tarball/${{ github.sha }}"
+          ok=0
+          for i in 1 2 3 4 5; do
+            rm -f "$RUNNER_TEMP/src.tar.gz"
+            if curl -fsSL --connect-timeout 15 --max-time 180 \
+                 -H "Authorization: Bearer ${GH_TOKEN}" \
+                 -H "Accept: application/vnd.github+json" \
+                 -o "$RUNNER_TEMP/src.tar.gz" "$url" \
+               && tar -xzf "$RUNNER_TEMP/src.tar.gz" -C "$SRC" --strip-components=1; then
+              ok=1
+              break
+            fi
+            echo "source snapshot attempt $i failed; retrying..."
+            sleep 5
+          done
+          if [ "$ok" != "1" ]; then
+            echo "::error::failed to fetch source snapshot from $url"
+            exit 1
+          fi
+          echo "SOURCE_DIR=$SRC" >> "$GITHUB_ENV"
       - name: Validate deploy configuration
         env:
           # 优先读取仓库 Variables（如 /home/<deploy-user>/goproject）；未配置时默认 $HOME/goproject，不要在仓库中写死个人路径
@@ -171,7 +199,7 @@ jobs:
             --exclude 'web/tsconfig.tsbuildinfo' --exclude 'docs/' \
             --exclude '/inference/' --exclude '/training/' --exclude 'deployments/loadtest/' \
             --exclude 'bin/' --exclude 'deployments/.env' --exclude 'deployments/.prometheus_metrics_token' \
-            ./ "$DEPLOY_PATH/"
+            "$SOURCE_DIR"/ "$DEPLOY_PATH/"
           test -f "$DEPLOY_PATH/deployments/docker-compose.prod.yml" || { echo "::error::$DEPLOY_PATH/deployments/docker-compose.prod.yml not found after sync"; exit 1; }
           test -f "$DEPLOY_PATH/deployments/.env" || { echo "::error::$DEPLOY_PATH/deployments/.env is required on 60 (copy from legacy deployments/deployments/.env if migrating)"; exit 1; }
       - name: Prepare Prometheus metrics token file
