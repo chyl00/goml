@@ -486,3 +486,26 @@
 **验证结果**：`go test -mod=vendor -count=1 ./internal/config ./internal/handler` 通过。
 
 **部署提醒**：生产启用 `/metrics` 抓取需设置 `OBSERVABILITY_METRICS_TOKEN` 并在 Prometheus scrape config 配置 `authorization: {type: Bearer, credentials: <token>}`（或 credentials_file）；旧部署未设置 token 时 `/metrics` 将返回 403 及 Swagger/OpenAPI 404，属预期 fail-closed 行为。
+
+## 第 29 轮 — 2026-12-28（推理网关生产化：预算/限流一致性、路由策略、异常检测、可观测与多租户增强）
+
+**响应的问题**：按网关逐行审阅发现的 P0/P1 缺口进行最小闭环改造，保持默认行为向后兼容（`routingStrategy` 缺省为 priority，旧 Breaker 构造器语义不变）。
+
+**修改内容**：
+1. **P0 配额预留泄漏修复**（`internal/gateway/quota/quota.go`）：`checkRedis` 增加 `reservedDay/reservedMonth` + `defer` 统一回滚，项目日/月预算预留后任何 Key 级 RPM/TokenBudget/TPM 或项目 TPM/成本拒绝均不再泄漏 1 token；内存路径同样在后续 Key 检查拒绝时回滚项目预留。
+2. **P0 模型级 RPM 多副本一致**：`Manager.AllowModelRequest` 使用 Redis Lua 原子分钟桶（`quota:modelrpm:<model>:<minute>`），Redis 不可用时降级内存滑动窗口；Gateway `allowModelRPM` 改为委托 Manager。
+3. **P1 预算控制补齐**（`internal/config/config.go`、`quota.go`、`bootstrap.go`）：ProjectQuotaConfig 新增 `tokenBudgetMonthly`、`costBudgetDaily`、`costBudgetMonthly`、`softLimitRatio`；GatewayConfig 新增 `budgetAlertWebhookUrl`。Redis 与内存路径均支持月 token、日/月成本硬限（INCRBYFLOAT Lua 累加）；达到软限（默认 80%）按项目/类型/周期去重触发回调，bootstrap 记录日志、`llm_budget_soft_limit_total` 指标，配置 Webhook 时经既有 SSRF 安全校验异步发送。
+4. **P1 路由策略**（`gateway.go`）：GatewayConfig 新增 `routingStrategy`：`priority`（默认，保留原顺序 fallback 与 Canary 随机）、`weighted`（平滑加权轮询）、`least_latency`（按 stats provider EWMA 延迟选优）、`lowest_cost`（按目录单价选优）；`PlaygroundCall` 改为复用 `orderRoutes`（r 可为 nil），显式 `X-Provider` 仍覆盖策略，Canary 回滚路由继续过滤。
+5. **P1 熔断升级为异常检测**（`internal/provider/breaker.go`、`gateway.go`、`config.go`）：新增 `BreakerOptions`/`NewBreakerWithOptions` 与 `RecordFailureStatus`：5xx/网络连续失败 + 滑动窗口错误率（默认 30s/≥10 样本/20%）触发；429 使用短冷却（默认 5s）不计入长期驱逐；半开探测失败指数退避（上限 300s）；`maxEjectionPercent`（默认 50%）保护多上游不被同时剔除。旧 `NewBreaker` 保持旧语义兼容测试。
+6. **P1 Canary 滑动窗口**（`canary.go`、`config.go`）：`canaryWindow` 改为带时间戳事件切片滑窗（`canaryWindowSeconds` 默认 60s），按时间淘汰过期样本，替换原 `requests > minRequests*10` 整窗清零逻辑。
+7. **P1 可观测性**（`internal/ports/inference.go`、`stats/stats.go`、`metrics/metrics.go`、`gateway.go`）：`StatsSnapshot` 新增 P50/P99、P95 TTFT/TPOT、错误率、近 10s QPS（线性插值分位）；新增 provider 维度 EWMA 延迟；缓存命中记录 `llm_cache_hits_total` 与 `llm_cache_saved_tokens_total`（解析原 usage，不计费）；异步日志/用量落库失败记录 `llm_usage_write_errors_total`；软限告警指标 `llm_budget_soft_limit_total`。
+8. **P1 多租户**（`gateway.go`、`security.go`）：支持 `X-Project-Id` 指定目标项目，仅当 Key 的 `AllowedProjects` 显式包含目标项目才允许跨项目（空白名单不放行），审计/配额/缓存分区统一绑定目标项目；API Key 失效改为本地清理 + Redis Pub/Sub `gateway:apikey:invalidate` 跨副本同步（`SetQuotaRedis` 注入 Redis 时自动订阅）。
+9. **配置示例**（`configs/config.yml`）：补充熔断异常检测、路由策略、Canary 窗口、预算告警与月/成本预算注释示例。
+10. **新增/扩展测试**：`quota_redis_test.go`（预留回滚、模型 RPM 多副本、成本/月预算/软限）、`breaker_outlier_test.go`、`stats_test.go`、`routing_strategy_test.go`（策略/Playground/目标项目/PubSub 失效）。
+
+**验证结果**：
+- `go build -mod=vendor ./...`、`go vet -mod=vendor ./...`、`go test -mod=vendor -count=1 ./...` 全部通过；
+- `go test -mod=vendor -race -count=1 ./internal/provider ./internal/gateway/...` 通过；
+- 前端（含工作区并行数据集改动）`npx vitest run` 21 文件 101/101 通过，`npx vue-tsc -b && npx vite build` 通过（仅既有 codemirror chunk 体积告警）。
+
+**尚未落地（后续）**：预算超额 FallbackModel 自动降级（避免直接绕过硬预算需单独设计）；真正 Embedding 语义缓存、缓存主动失效 API 与 saved_cost 指标；Hedge Request；多副本共享熔断/灰度状态；`ChatCompletionsHandler` 插件链拆分。

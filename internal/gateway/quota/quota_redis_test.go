@@ -125,3 +125,118 @@ func TestRedisFallbackToMemory(t *testing.T) {
 		t.Fatalf("memory fallback RPM limit must still apply, got %d", code)
 	}
 }
+
+// TestRedisCheckRollsBackProjectReservationsOnLaterReject 回归：checkRedis 在后续 Key 级检查拒绝时，
+// 必须回滚已经预留的项目日/月 token 位，避免失败请求泄漏项目预算。
+func TestRedisCheckRollsBackProjectReservationsOnLaterReject(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	ident := gwauth.Identity{APIKeyID: "k-leak", Project: "proj", RPMLimit: 1}
+	q, mr := newRedisQuota(t, map[string]config.ProjectQuotaConfig{
+		"proj": {TokenBudgetDaily: 10, TokenBudgetMonthly: 100},
+	})
+	if code, msg := q.AllowRequest("k-leak", ident, now); code != 0 {
+		t.Fatalf("first request should pass: %d %s", code, msg)
+	}
+	// 第二次：项目日/月预算已先 +1，随后 Key RPM=1 拒绝，必须回滚两个预留位。
+	if code, _ := q.AllowRequest("k-leak", ident, now); code != http.StatusTooManyRequests {
+		t.Fatalf("second request should be rejected by key rpm, got %d", code)
+	}
+	dayVal, err := mr.Get(dayKey("proj", now.Format("2006-01-02")))
+	if err != nil || dayVal != "1" {
+		t.Fatalf("daily reservation leaked: value=%q err=%v, want 1", dayVal, err)
+	}
+	monthVal, err := mr.Get(monthKey("proj", now.Format("2006-01")))
+	if err != nil || monthVal != "1" {
+		t.Fatalf("monthly reservation leaked: value=%q err=%v, want 1", monthVal, err)
+	}
+	// 构造 Key TokenBudget 拒绝分支：同样不得泄漏后续预留位。
+	ident2 := gwauth.Identity{APIKeyID: "k-budget", Project: "proj", TokenBudget: 1}
+	if code, msg := q.Check("k-budget", ident2, now); code != 0 {
+		t.Fatalf("initial k-budget check should pass: %d %s", code, msg)
+	}
+	q.Record("k-budget", 1, 0, 0, now)
+	before, _ := mr.Get(dayKey("proj", now.Format("2006-01-02")))
+	if code, msg := q.Check("k-budget", ident2, now); code != http.StatusTooManyRequests || msg == "" {
+		t.Fatalf("token budget check should reject, got %d %q", code, msg)
+	}
+	after, _ := mr.Get(dayKey("proj", now.Format("2006-01-02")))
+	if before != after {
+		t.Fatalf("token-budget rejection leaked daily reservation: before=%q after=%q", before, after)
+	}
+}
+
+// TestRedisModelRPMMultiReplicaConsistency 回归：模型级 RPM 必须跨副本共享 Redis 原子桶。
+func TestRedisModelRPMMultiReplicaConsistency(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	mr := miniredis.RunT(t)
+	cli := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	ra, rb := New(nil, cli), New(nil, cli)
+	if !ra.AllowModelRequest("qwen-plus", 2, now) {
+		t.Fatal("first model request should pass")
+	}
+	if !rb.AllowModelRequest("qwen-plus", 2, now) {
+		t.Fatal("second model request should pass across replica")
+	}
+	if ra.AllowModelRequest("qwen-plus", 2, now) {
+		t.Fatal("third model request must be rejected across replicas")
+	}
+	// 下一分钟桶自动恢复
+	if !ra.AllowModelRequest("qwen-plus", 2, now.Add(time.Minute)) {
+		t.Fatal("next minute bucket should allow model request")
+	}
+}
+
+// TestRedisCostAndMonthlyBudgetsWithSoftHook 回归：成本日/月预算、月 token 预算与软限回调。
+func TestRedisCostAndMonthlyBudgetsWithSoftHook(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	ident := gwauth.Identity{APIKeyID: "k-cost", Project: "proj"}
+	q, _ := newRedisQuota(t, map[string]config.ProjectQuotaConfig{
+		"proj": {CostBudgetDaily: 1.0, CostBudgetMonthly: 2.0, TokenBudgetMonthly: 100, SoftLimitRatio: 0.5},
+	})
+	softCh := make(chan string, 4)
+	q.SetSoftLimitHook(func(project, kind string, used, limit, ratio float64) {
+		softCh <- kind
+	})
+	if code, msg := q.Check("k-cost", ident, now); code != 0 {
+		t.Fatalf("initial check should pass: %d %s", code, msg)
+	}
+	q.Record("k-cost", 0, 0, 0.6, now)
+	if code, msg := q.Check("k-cost", ident, now); code != 0 {
+		t.Fatalf("under daily cost budget should pass: %d %s", code, msg)
+	}
+	select {
+	case kind := <-softCh:
+		if kind != "daily_cost" {
+			t.Fatalf("want daily_cost soft alert, got %q", kind)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected daily_cost soft limit hook")
+	}
+	q.Record("k-cost", 0, 0, 0.5, now)
+	if code, _ := q.Check("k-cost", ident, now); code != http.StatusTooManyRequests {
+		t.Fatalf("daily cost budget should reject after exceeding, got %d", code)
+	}
+	nextDay := now.Add(24 * time.Hour)
+	if code, msg := q.Check("k-cost", ident, nextDay); code != 0 {
+		t.Fatalf("next day should pass daily budget but monthly remains: %d %s", code, msg)
+	}
+	q.Record("k-cost", 0, 0, 0.95, nextDay)
+	if code, _ := q.Check("k-cost", ident, nextDay); code != http.StatusTooManyRequests {
+		t.Fatalf("monthly cost budget should reject, got %d", code)
+	}
+	// 月 token 预算：新项目仅启用 TokenBudgetMonthly，按预留-结算语义生效。
+	identTok := gwauth.Identity{APIKeyID: "k-mtok", Project: "p-mtok"}
+	q2, mr2 := newRedisQuota(t, map[string]config.ProjectQuotaConfig{"p-mtok": {TokenBudgetMonthly: 5}})
+	for i := 0; i < 4; i++ {
+		if code, msg := q2.Check("k-mtok", identTok, now); code != 0 {
+			t.Fatalf("month check %d should pass: %d %s", i, code, msg)
+		}
+		q2.Record("k-mtok", 1, 0, 0, now)
+	}
+	if code, _ := q2.Check("k-mtok", identTok, now); code != http.StatusTooManyRequests {
+		t.Fatalf("monthly token budget should reject, got %d", code)
+	}
+	if v, err := mr2.Get(monthKey("p-mtok", now.Format("2006-01"))); err != nil || v != "4" {
+		t.Fatalf("monthly token counter = %q err=%v, want 4", v, err)
+	}
+}

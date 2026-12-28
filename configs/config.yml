@@ -88,20 +88,33 @@ gateway:
   defaultMaxConcurrency: 8 # 单模型默认并发上限（InferenceService.maxConcurrency 可覆盖）
   # ---- 阶段 C 优化：多厂商 Provider Registry + 模型目录 + 熔断/重试/路由缓存 ----
   circuitBreakerFailureThreshold: 3 # 连续失败多少次打开熔断
-  circuitBreakerOpenSeconds: 15 # 熔断打开持续时间（秒），到期进入 half-open 探测
+  circuitBreakerOpenSeconds: 15 # 熔断打开基础持续时间（秒），到期进入 half-open 探测
+  circuitBreakerMaxOpenSeconds: 300 # 指数退避最长冷却（秒，上限 300）
+  circuitBreakerWindowSeconds: 30 # 异常检测统计窗口（秒）
+  circuitBreakerMinWindowRequests: 10 # 错误率检测最小样本数
+  circuitBreakerErrorRateThreshold: 0.2 # 窗口错误率阈值（0-1，默认 0.2）
+  circuitBreakerMaxEjectionPercent: 50 # 最大驱逐比例（多上游至少保留可用上游）
+  circuitBreakerRateLimitCooldownSeconds: 5 # 429 短冷却时间（秒）
+  routingStrategy: priority # priority（顺序 fallback+灰度随机）| weighted | least_latency | lowest_cost
+  budgetAlertWebhookUrl: "" # 项目预算软限（默认 80%）告警 Webhook，空则仅日志/Prometheus
   maxRetries: 1 # 同一 Provider 首字节前失败重试次数（建议 0/1）
   retryBackoffMs: 50 # 重试退避毫秒
   routeCacheTtlMs: 1000 # PG 本地服务路由缓存 TTL（毫秒）
-  # 灰度自动门禁：Canary 窗口错误率/延迟超阈值自动回滚（权重归零 + 冷却期）
+  # 灰度自动门禁：Canary 滑动窗口错误率/延迟超阈值自动回滚（权重归零 + 冷却期）
   canaryAutoRollback: true
   canaryMinRequests: 5 # 最少样本数
   canaryMaxErrorRate: 0.5 # 错误率阈值（0-1）
   canaryMaxAvgLatencyMs: 0 # 平均延迟阈值（0=关闭延迟门禁）
   canaryCooldownSeconds: 60 # 自动回滚冷却时间（秒）
+  canaryWindowSeconds: 60 # 滑动统计窗口（秒）
   # 项目级多租户配额（key=project，聚合该项目全部 API Key 用量）
   projectQuota:
     team-a:
       tokenBudgetDaily: 5000000 # 每日 500 万 token 预算（0=不限）
+      # tokenBudgetMonthly: 100000000 # 每月 token 预算（0=不限）
+      # costBudgetDaily: 100 # 每日成本预算（0=不限，按模型目录单价累计）
+      # costBudgetMonthly: 2000 # 每月成本预算（0=不限）
+      # softLimitRatio: 0.8 # 软限告警比例（默认 0.8）
       tpmLimit: 1000000         # 每分钟 100 万 token 上限（0=不限）
   providers:
     - name: bailian

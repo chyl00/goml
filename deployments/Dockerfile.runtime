@@ -10,7 +10,9 @@ RUN npm run build
 FROM golang:1.26 AS builder
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+# GOPROXY 默认走 goproxy.cn（国内构建可达），CI/其他网络可用 --build-arg GOPROXY 覆盖
+ARG GOPROXY=https://goproxy.cn,direct
+RUN GOPROXY=${GOPROXY} go mod download
 COPY . .
 COPY --from=web-builder /src/web/dist ./web/dist
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /server ./cmd/server

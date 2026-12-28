@@ -171,9 +171,15 @@ type StatsSnapshot struct {
 	Model         string    `json:"model"`
 	Inflight      int       `json:"inflight"`
 	QueueDepth    int       `json:"queueDepth"`
+	P50LatencyMs  float64   `json:"p50LatencyMs"`
 	P95LatencyMs  float64   `json:"p95LatencyMs"`
+	P99LatencyMs  float64   `json:"p99LatencyMs"`
 	AvgTTFTMs     float64   `json:"avgTtftMs"`
+	P95TTFTMs     float64   `json:"p95TtftMs"`
 	AvgTPOTMs     float64   `json:"avgTpotMs"`
+	P95TPOTMs     float64   `json:"p95TpotMs"`
+	ErrorRate     float64   `json:"errorRate"`
+	QPS           float64   `json:"qps"`
 	Requests      int64     `json:"requests"`
 	Errors        int64     `json:"errors"`
 	Tokens        int64     `json:"tokens"`

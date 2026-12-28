@@ -209,3 +209,18 @@
 4. P2/P3：训练超参搜索（网格/随机/Bayesian）与 ETA、checkpoint 清理策略、模型自动部署开关、Ingress 公网端点模板、日志集中检索（Loki/ES）、成本趋势与预算预警、审计哈希链、调用链 span 业务属性增强等。
 
 **部署提醒**：生产启用 `/metrics` 需设置 `OBSERVABILITY_METRICS_TOKEN` 并在 Prometheus 配置 Bearer token；未设置时 `/metrics` 返回 403、Swagger/OpenAPI 返回 404，属预期 fail-closed 基线。
+---
+
+## 8. 第 29 轮续（2026-12-28）：推理网关生产化增强
+
+在完成 21–28 轮后，基于网关逐行审阅落地以下改造（默认配置向后兼容）：
+
+- **P0**：修复 `internal/gateway/quota/quota.go` `checkRedis` 拒绝分支项目日/月预算预留泄漏；模型级 RPM 迁入 Redis Lua（`quota:modelrpm:*`），Redis 故障降级内存窗口。
+- **P1 预算**：新增月 token 预算、日/月成本预算（`INCRBYFLOAT` 结算）、软限比例（默认 80%）与去重告警回调（日志 + `llm_budget_soft_limit_total` + 可选 `budgetAlertWebhookUrl` SSRF 安全 Webhook）。
+- **P1 路由**：`routingStrategy` 支持 `priority`/`weighted`（平滑加权轮询）/`least_latency`（provider EWMA）/`lowest_cost`；`PlaygroundCall` 统一走 `orderRoutes`；`X-Provider` 覆盖保留。
+- **P1 熔断**：`BreakerOptions` 支持滑窗错误率异常检测（默认 30s/≥10 样本/20%）、429 短冷却（5s）、半开失败指数退避（上限 300s）、最大驱逐比例（默认 50%）；`RecordFailureStatus` 区分 429 与 5xx。
+- **P1 灰度**：`canaryGuard` 改滑动时间窗口（`canaryWindowSeconds` 默认 60s），按项目/类型去重统计。
+- **P1 可观测**：`StatsSnapshot` 新增 P50/P99、TTFT/TPOT P95、错误率、近 10s QPS；新增 `llm_cache_saved_tokens_total`、`llm_usage_write_errors_total`、`llm_budget_soft_limit_total` 指标并接入缓存命中与异步落库失败路径。
+- **P1 多租户**：`X-Project-Id` 跨项目需 `AllowedProjects` 显式授权；API Key 缓存失效通过 Redis Pub/Sub 同步到多副本。
+- **验证**：全量 Go build/vet/test、相关包 `-race`、前端 vitest（101/101）与 vite build 均通过。
+- **仍未覆盖（P2/后续）**：预算超额 FallbackModel 降级、Embedding 语义缓存/主动失效 API、Hedge Request、多副本共享熔断状态、Handler 插件链拆分。

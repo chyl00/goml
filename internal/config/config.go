@@ -84,8 +84,25 @@ type GatewayConfig struct {
 	Models []ModelConfig `yaml:"models" json:"models"`
 	// CircuitBreakerFailureThreshold 熔断失败阈值（默认 3）
 	CircuitBreakerFailureThreshold int `yaml:"circuitBreakerFailureThreshold" json:"circuitBreakerFailureThreshold"`
-	// CircuitBreakerOpenSeconds 熔断打开持续时间（秒，默认 15）
+	// CircuitBreakerOpenSeconds 熔断打开基础持续时间（秒，默认 15）
 	CircuitBreakerOpenSeconds int `yaml:"circuitBreakerOpenSeconds" json:"circuitBreakerOpenSeconds"`
+	// CircuitBreakerMaxOpenSeconds 指数退避熔断最长冷却时间（秒，默认 300）
+	CircuitBreakerMaxOpenSeconds int `yaml:"circuitBreakerMaxOpenSeconds" json:"circuitBreakerMaxOpenSeconds"`
+	// CircuitBreakerWindowSeconds 异常检测统计窗口（秒，默认 30）
+	CircuitBreakerWindowSeconds int `yaml:"circuitBreakerWindowSeconds" json:"circuitBreakerWindowSeconds"`
+	// CircuitBreakerMinWindowRequests 错误率检测最小样本数（默认 10）
+	CircuitBreakerMinWindowRequests int `yaml:"circuitBreakerMinWindowRequests" json:"circuitBreakerMinWindowRequests"`
+	// CircuitBreakerErrorRateThreshold 窗口错误率阈值（0-1，默认 0.2）
+	CircuitBreakerErrorRateThreshold float64 `yaml:"circuitBreakerErrorRateThreshold" json:"circuitBreakerErrorRateThreshold"`
+	// CircuitBreakerMaxEjectionPercent 最大驱逐比例（1-100，默认 50；多上游时至少保留可用上游）
+	CircuitBreakerMaxEjectionPercent int `yaml:"circuitBreakerMaxEjectionPercent" json:"circuitBreakerMaxEjectionPercent"`
+	// CircuitBreakerRateLimitCooldownSeconds 429 短冷却时间（秒，默认 5，不超过 openSeconds）
+	CircuitBreakerRateLimitCooldownSeconds int `yaml:"circuitBreakerRateLimitCooldownSeconds" json:"circuitBreakerRateLimitCooldownSeconds"`
+	// RoutingStrategy 路由策略：priority（默认，顺序 fallback；灰度按权重随机）/ weighted（平滑加权轮询）/
+	// least_latency（按近期 provider EWMA 延迟选优）/ lowest_cost（按目录单价选优）
+	RoutingStrategy string `yaml:"routingStrategy" json:"routingStrategy"`
+	// BudgetAlertWebhookURL 项目预算软限告警 Webhook（空=仅日志/Prometheus 指标告警；需通过 SSRF 校验）
+	BudgetAlertWebhookURL string `yaml:"budgetAlertWebhookUrl" json:"budgetAlertWebhookUrl"`
 	// MaxRetries 同一上游失败时的额外重试次数（仅首字节前，默认 0）
 	MaxRetries int `yaml:"maxRetries" json:"maxRetries"`
 	// RetryBackoffMs 重试退避（毫秒，默认 50）
@@ -102,14 +119,20 @@ type GatewayConfig struct {
 	CanaryMaxAvgLatencyMs float64 `yaml:"canaryMaxAvgLatencyMs" json:"canaryMaxAvgLatencyMs"`
 	// CanaryCooldownSeconds Canary 自动回滚后冷却时间（秒，期间不向该 Canary 分流）
 	CanaryCooldownSeconds int `yaml:"canaryCooldownSeconds" json:"canaryCooldownSeconds"`
+	// CanaryWindowSeconds Canary 统计滑动窗口时间（秒，默认 60；窗口内样本超阈值触发回滚）
+	CanaryWindowSeconds int `yaml:"canaryWindowSeconds" json:"canaryWindowSeconds"`
 	// ProjectQuota 项目级多租户配额（key=project，聚合该 project 全部 API Key 用量）
 	ProjectQuota map[string]ProjectQuotaConfig `yaml:"projectQuota" json:"projectQuota"`
 }
 
-// ProjectQuotaConfig 单个项目的配额（日 token 预算 + TPM 上限）
+// ProjectQuotaConfig 单个项目的配额（token 日/月预算、成本日/月预算、TPM 上限与软限告警阈值）
 type ProjectQuotaConfig struct {
-	TokenBudgetDaily int64 `yaml:"tokenBudgetDaily" json:"tokenBudgetDaily"` // 每日 token 预算（0=不限）
-	TPMLimit         int   `yaml:"tpmLimit" json:"tpmLimit"`                 // 每分钟 token 上限（0=不限）
+	TokenBudgetDaily   int64   `yaml:"tokenBudgetDaily" json:"tokenBudgetDaily"`     // 每日 token 预算（0=不限）
+	TokenBudgetMonthly int64   `yaml:"tokenBudgetMonthly" json:"tokenBudgetMonthly"` // 每月 token 预算（0=不限）
+	CostBudgetDaily    float64 `yaml:"costBudgetDaily" json:"costBudgetDaily"`       // 每日成本预算（目录价格计量单位，0=不限）
+	CostBudgetMonthly  float64 `yaml:"costBudgetMonthly" json:"costBudgetMonthly"`   // 每月成本预算（0=不限）
+	SoftLimitRatio     float64 `yaml:"softLimitRatio" json:"softLimitRatio"`         // 软限告警比例（0-1，默认 0.8）
+	TPMLimit           int     `yaml:"tpmLimit" json:"tpmLimit"`                     // 每分钟 token 上限（0=不限）
 }
 
 // ProviderConfig 单个模型厂商/推理后端接入配置

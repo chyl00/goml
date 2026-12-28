@@ -13,6 +13,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,8 +62,9 @@ type Gateway struct {
 	limMu   sync.Mutex
 	limiter map[string]chan struct{}
 
-	modelRateMu     sync.Mutex
-	modelRateEvents map[string][]time.Time // model alias → 1 分钟窗口请求时间戳（模型级 RPM）
+	// 路由策略状态：平滑加权轮询（weighted）与最近延迟选择需要的轻量运行态
+	rrMu    sync.Mutex
+	rrState map[string]map[string]int
 
 	svcCacheMu sync.RWMutex
 	svcCache   map[string]svcCacheEntry
@@ -71,6 +73,10 @@ type Gateway struct {
 	keyCache   map[string]keyCacheEntry
 	keyTTL     time.Duration
 	routeTTL   time.Duration
+	// API Key 吊销/更新跨副本失效（Redis Pub/Sub）
+	keySubMu      sync.Mutex
+	keySubStarted bool
+	keyRedis      *redis.Client
 }
 
 // New 创建推理网关（兼容旧签名：st 为 store.Store 或 nil）
@@ -85,9 +91,19 @@ func New(cfg config.GatewayConfig, st Store) *Gateway {
 		st:       st,
 		stats:    NewStats(),
 		registry: provider.NewRegistry(cfg),
-		breaker:  provider.NewBreaker(cfg.CircuitBreakerFailureThreshold, cfg.CircuitBreakerOpenSeconds),
-		canary:   newCanaryGuard(cfg),
-		quota:    gwquota.New(cfg.ProjectQuota, nil),
+		breaker: provider.NewBreakerWithOptions(provider.BreakerOptions{
+			FailureThreshold:         cfg.CircuitBreakerFailureThreshold,
+			OpenSeconds:              cfg.CircuitBreakerOpenSeconds,
+			MaxOpenSeconds:           cfg.CircuitBreakerMaxOpenSeconds,
+			WindowSeconds:            cfg.CircuitBreakerWindowSeconds,
+			MinWindowRequests:        cfg.CircuitBreakerMinWindowRequests,
+			ErrorRateThreshold:       cfg.CircuitBreakerErrorRateThreshold,
+			MaxEjectionPercent:       cfg.CircuitBreakerMaxEjectionPercent,
+			RateLimitCooldownSeconds: cfg.CircuitBreakerRateLimitCooldownSeconds,
+			ExponentialBackoff:       true,
+		}),
+		canary: newCanaryGuard(cfg),
+		quota:  gwquota.New(cfg.ProjectQuota, nil),
 		client: &http.Client{
 			Transport: &http.Transport{
 				MaxIdleConns:        100,
@@ -96,6 +112,7 @@ func New(cfg config.GatewayConfig, st Store) *Gateway {
 			},
 		},
 		limiter:  map[string]chan struct{}{},
+		rrState:  map[string]map[string]int{},
 		svcCache: map[string]svcCacheEntry{},
 		keyCache: map[string]keyCacheEntry{},
 		keyTTL:   5 * time.Second,
@@ -125,8 +142,17 @@ func (g *Gateway) Stats() ports.GatewayStats { return g.stats }
 // SetSemanticCache 注入语义缓存（main 在 Redis 可用时创建；nil = 关闭）
 func (g *Gateway) SetSemanticCache(c *SemanticCache) { g.semCache = c }
 
-// SetQuotaRedis 注入配额 Redis 后端（Redis 可用时多副本共享计数；nil = 内存降级）
-func (g *Gateway) SetQuotaRedis(cli *redis.Client) { g.quota.SetRedis(cli) }
+// SetQuotaRedis 注入配额 Redis 后端（Redis 可用时多副本共享计数；nil = 内存降级），
+// 同时启动 API Key 缓存失效 Pub/Sub 订阅（多副本吊销 ≤5s 窗口降为近实时）。
+func (g *Gateway) SetQuotaRedis(cli *redis.Client) {
+	g.quota.SetRedis(cli)
+	g.startAPIKeyInvalidationSubscriber(cli)
+}
+
+// SetQuotaSoftLimitHook 注册项目预算软限告警回调（80% 阈值、按项目/类型/周期去重）。
+func (g *Gateway) SetQuotaSoftLimitHook(fn func(project, kind string, used, limit, ratio float64)) {
+	g.quota.SetSoftLimitHook(fn)
+}
 
 // Traffic 返回单模型流量快照（供 main 适配为 k8s.TrafficStatsProvider）
 func (g *Gateway) Traffic(modelName string) (Snapshot, bool) { return g.stats.Snapshot(modelName) }
@@ -501,7 +527,8 @@ func (g *Gateway) resolveRoutes(ctx context.Context, modelName string) (routes [
 	return routes, localSvc, notReady, nil
 }
 
-// orderRoutes 按 X-Provider / X-Canary / 权重选择候选顺序；其余保持配置顺序用于 fallback
+// orderRoutes 按 X-Provider / X-Canary 与路由策略（priority/weighted/least_latency/lowest_cost）选择候选顺序。
+// 不论何种策略，首路由之后的候选仍按配置/策略顺序作为 fallback；r 可为 nil（PlaygroundCall 内部调用）。
 func (g *Gateway) orderRoutes(routes []provider.Route, r *http.Request, modelName string) []provider.Route {
 	out := make([]provider.Route, 0, len(routes))
 	for _, rt := range routes {
@@ -514,7 +541,11 @@ func (g *Gateway) orderRoutes(routes []provider.Route, r *http.Request, modelNam
 	if len(out) == 0 {
 		return nil
 	}
-	force := strings.TrimSpace(r.Header.Get("X-Provider"))
+	var force, canaryHeader string
+	if r != nil {
+		force = strings.TrimSpace(r.Header.Get("X-Provider"))
+		canaryHeader = strings.TrimSpace(r.Header.Get("X-Canary"))
+	}
 	if force != "" {
 		for i := range out {
 			if strings.EqualFold(out[i].Provider, force) {
@@ -527,7 +558,7 @@ func (g *Gateway) orderRoutes(routes []provider.Route, r *http.Request, modelNam
 			}
 		}
 	}
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Canary")), "true") {
+	if strings.EqualFold(canaryHeader, "true") {
 		canary := make([]provider.Route, 0, len(out))
 		normal := make([]provider.Route, 0, len(out))
 		for _, rt := range out {
@@ -539,6 +570,34 @@ func (g *Gateway) orderRoutes(routes []provider.Route, r *http.Request, modelNam
 		}
 		return append(canary, normal...)
 	}
+	if len(out) == 1 {
+		return out
+	}
+	switch strings.ToLower(strings.TrimSpace(g.cfg.RoutingStrategy)) {
+	case "weighted":
+		return g.weightedOrder(out, modelName)
+	case "least_latency":
+		sort.SliceStable(out, func(i, j int) bool {
+			li, oki := g.stats.ProviderLatency(modelName, out[i].Provider)
+			lj, okj := g.stats.ProviderLatency(modelName, out[j].Provider)
+			if oki != okj {
+				return oki
+			}
+			if !oki {
+				return false
+			}
+			return li < lj
+		})
+		return out
+	case "lowest_cost":
+		sort.SliceStable(out, func(i, j int) bool {
+			ci := out[i].Price.InputPerMillion + out[i].Price.OutputPerMillion
+			cj := out[j].Price.InputPerMillion + out[j].Price.OutputPerMillion
+			return ci < cj
+		})
+		return out
+	}
+	// priority（默认）：仅在存在 Canary 时按权重随机选主，其余保持配置顺序 fallback
 	hasCanary := false
 	totalWeight := 0
 	for _, rt := range out {
@@ -569,6 +628,44 @@ func (g *Gateway) orderRoutes(routes []provider.Route, r *http.Request, modelNam
 			copy(out[1:primary+1], out[0:primary])
 			out[0] = chosen
 		}
+	}
+	return out
+}
+
+// weightedOrder 平滑加权轮询：按模型维护各 provider 的当前权重，选主后减总权重，避免瞬时突发。
+func (g *Gateway) weightedOrder(out []provider.Route, modelName string) []provider.Route {
+	g.rrMu.Lock()
+	defer g.rrMu.Unlock()
+	if g.rrState == nil {
+		g.rrState = map[string]map[string]int{}
+	}
+	state := g.rrState[modelName]
+	if state == nil {
+		state = map[string]int{}
+		g.rrState[modelName] = state
+	}
+	total := 0
+	best := 0
+	bestWeight := 0
+	weights := make([]int, len(out))
+	for i, rt := range out {
+		w := rt.Weight
+		if w <= 0 {
+			w = 100
+		}
+		weights[i] = w
+		total += w
+		state[rt.Provider] += w
+		if i == 0 || state[rt.Provider] > bestWeight {
+			best = i
+			bestWeight = state[rt.Provider]
+		}
+	}
+	state[out[best].Provider] -= total
+	if best > 0 {
+		chosen := out[best]
+		copy(out[1:best+1], out[0:best])
+		out[0] = chosen
 	}
 	return out
 }
@@ -689,10 +786,12 @@ func (g *Gateway) readOpenAIRequest(w http.ResponseWriter, r *http.Request) (*op
 		writeOpenAIError(w, http.StatusForbidden, "api key missing required scope "+ports.ScopeInferenceInvoke, "permission_error", "insufficient_scope")
 		return nil, false
 	}
-	if !ident.AllowsProject(ident.Project) {
+	targetProject, projectOK := resolveTargetProject(ident, r.Header.Get("X-Project-Id"))
+	if !projectOK {
 		writeOpenAIError(w, http.StatusForbidden, "project not allowed for this api key", "permission_error", "project_not_allowed")
 		return nil, false
 	}
+	ident.Project = targetProject
 	body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "read request body failed", "invalid_request_error", "invalid_body")
@@ -833,6 +932,9 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 					inflight := g.stats.Finish(rec.Model, rec.LatencyMs, rec.TTFTMs, rec.TPOTMs, rec.Status, rec.PromptTokens, rec.CompletionTokens)
 					metrics.SetInferenceInflight(rec.Model, inflight)
 				}
+				if rec.Provider != "" && rec.Provider != "cache" {
+					g.stats.ObserveProvider(rec.Model, rec.Provider, rec.LatencyMs, rec.Status >= 200 && rec.Status < 400)
+				}
 				g.recordCanaryOutcome(rec)
 				if startedReq {
 					g.quota.Record(rec.APIKeyID, rec.PromptTokens, rec.CompletionTokens, rec.TotalCost, time.Now())
@@ -852,10 +954,12 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 						ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 						defer cancel()
 						if err := g.st.LogInferenceRequest(ctx, &logCopy); err != nil {
+							metrics.IncInferenceUsageWriteError("request_log")
 							log.Printf("gateway: log inference request failed: %v", err)
 						}
 						if rec.Provider != "" || rec.Status == http.StatusOK {
 							if err := g.st.SaveInferenceUsage(ctx, usage); err != nil {
+								metrics.IncInferenceUsageWriteError("usage")
 								log.Printf("gateway: save inference usage failed: %v", err)
 							}
 						}
@@ -871,6 +975,15 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 			if body, ok := g.semCache.Get(r.Context(), cacheScope, modelName, payload); ok {
 				rec.Status = http.StatusOK
 				rec.Provider = "cache"
+				// 命中不计费、不扣配额；解析原 usage 仅用于缓存 ROI 指标（saved tokens）。
+				var cached struct {
+					Usage *chatUsageJSON `json:"usage"`
+				}
+				if json.Unmarshal(body, &cached) == nil && cached.Usage != nil {
+					u := cached.Usage.toUsage()
+					metrics.AddInferenceCacheSavedTokens(modelName, u.PromptTokens+u.CompletionTokens)
+				}
+				metrics.IncInferenceCacheHit(modelName, "exact")
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("X-Cache", "HIT")
 				w.WriteHeader(http.StatusOK)
@@ -1033,7 +1146,7 @@ func (g *Gateway) ChatCompletionsHandler() http.HandlerFunc {
 						g.recordCanaryAttempt(modelName, route.Provider, false, float64(time.Since(start).Microseconds())/1000)
 					}
 					if isRetryableStatus(resp.StatusCode) {
-						st := g.breaker.RecordFailure(route.Provider, modelName)
+						st := g.breaker.RecordFailureStatus(route.Provider, modelName, resp.StatusCode)
 						g.updateCircuitMetric(route.Provider, modelName, st)
 						if fallbackFrom == "" {
 							fallbackFrom = route.Provider
@@ -1289,7 +1402,9 @@ func (g *Gateway) PlaygroundCall(ctx context.Context, req types.PlaygroundReq) (
 		finalBody  []byte
 		lastErr    string
 	)
-	for _, route := range routes {
+	// 复用统一路由策略（weighted / least_latency / lowest_cost / priority），不再绕过 orderRoutes。
+	ordered := g.orderRoutes(routes, nil, modelName)
+	for _, route := range ordered {
 		allowed, _ := g.breaker.Allow(route.Provider, modelName)
 		if !allowed {
 			lastErr = "provider circuit open: " + route.Provider
@@ -1315,7 +1430,7 @@ func (g *Gateway) PlaygroundCall(ctx context.Context, req types.PlaygroundReq) (
 			cancel()
 			lastErr = fmt.Sprintf("upstream status %d", resp.StatusCode)
 			if isRetryableStatus(resp.StatusCode) {
-				if st := g.breaker.RecordFailure(route.Provider, modelName); st == provider.BreakerOpen {
+				if st := g.breaker.RecordFailureStatus(route.Provider, modelName, resp.StatusCode); st == provider.BreakerOpen {
 					g.updateCircuitMetric(route.Provider, modelName, st)
 				}
 			}
@@ -1338,6 +1453,7 @@ func (g *Gateway) PlaygroundCall(ctx context.Context, req types.PlaygroundReq) (
 	}
 
 	latencyMs := float64(time.Since(start).Microseconds()) / 1000
+	g.stats.ObserveProvider(modelName, finalRoute.Provider, latencyMs, true)
 	var content string
 	promptTokens := estimatePromptTokens(func() []byte { b, _ := json.Marshal(payload); return b }())
 	completionTokens := 0
@@ -1457,31 +1573,28 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// allowModelRPM 模型级 RPM 限流（进程内 1 分钟滑动窗口）。
+// allowModelRPM 模型级 RPM 限流（优先 Redis 原子分钟桶，多副本一致；Redis 不可用时降级内存滑动窗口）。
 // 模型目录中的 rateLimitRpm 是可执行上限，而非仅展示字段；0 表示未配置、跳过。
 func (g *Gateway) allowModelRPM(modelName string, rpm int, now time.Time) bool {
-	if rpm <= 0 {
-		return true
+	return g.quota.AllowModelRequest(modelName, rpm, now)
+}
+
+// resolveTargetProject 解析 X-Project-Id 跨项目调用目标：
+//   - 未指定或与 Key 默认项目一致：沿用默认项目（仍需通过 AllowsProject 校验）；
+//   - 指定其他项目：仅当 Key 的 AllowedProjects 显式包含目标项目时允许（空白名单不放行跨项目，
+//     避免默认 Key 伪造 X-Project-Id 读取/写入其他项目配额、审计与缓存分区）。
+func resolveTargetProject(ident Identity, requested string) (string, bool) {
+	requested = strings.TrimSpace(requested)
+	if requested == "" || requested == ident.Project {
+		return ident.Project, ident.AllowsProject(ident.Project)
 	}
-	g.modelRateMu.Lock()
-	defer g.modelRateMu.Unlock()
-	if g.modelRateEvents == nil {
-		g.modelRateEvents = map[string][]time.Time{}
+	if len(ident.AllowedProjects) == 0 {
+		return "", false
 	}
-	cutoff := now.Add(-time.Minute)
-	events := g.modelRateEvents[modelName]
-	kept := events[:0]
-	for _, t := range events {
-		if t.After(cutoff) {
-			kept = append(kept, t)
-		}
+	if !ident.AllowsProject(requested) {
+		return "", false
 	}
-	if len(kept) >= rpm {
-		g.modelRateEvents[modelName] = kept
-		return false
-	}
-	g.modelRateEvents[modelName] = append(kept, now)
-	return true
+	return requested, true
 }
 
 // cachePartition 生成网关响应缓存的租户隔离分区（project + apiKey）。

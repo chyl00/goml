@@ -19,12 +19,16 @@ import (
 
 // key 前缀：配额键与限流键命名空间隔离，便于运维排查与批量清理
 const (
-	rpmPrefix    = "quota:rpm:"      // API Key RPM 分钟桶
-	tpmPrefix    = "quota:tpm:"      // API Key TPM 分钟桶
-	tokenPrefix  = "quota:tokens:"   // API Key 累计 token（生命周期预算）
-	dayPrefix    = "quota:day:"      // 项目日 token 预算（按天分桶）
-	keyTTL       = 120 * time.Second // 分钟桶 TTL（窗口 60s + 60s 余量）
-	dayTTLBuffer = 60 * time.Second  // 日桶过期余量（跨秒边界保护）
+	rpmPrefix       = "quota:rpm:"        // API Key RPM 分钟桶
+	tpmPrefix       = "quota:tpm:"        // API Key TPM 分钟桶
+	tokenPrefix     = "quota:tokens:"     // API Key 累计 token（生命周期预算）
+	dayPrefix       = "quota:day:"        // 项目日 token 预算（按天分桶）
+	monthPrefix     = "quota:month:"      // 项目月 token 预算（按月分桶）
+	costDayPrefix   = "quota:cost:day:"   // 项目日成本预算
+	costMonthPrefix = "quota:cost:month:" // 项目月成本预算
+	modelRPMPrefix  = "quota:modelrpm:"   // 模型级 RPM 分钟桶（多副本共享）
+	keyTTL          = 120 * time.Second   // 分钟桶 TTL（窗口 60s + 60s 余量）
+	dayTTLBuffer    = 60 * time.Second    // 日桶过期余量（跨秒边界保护）
 )
 
 type tokenEvent struct {
@@ -44,10 +48,14 @@ type quotaState struct {
 	tokenBudget int64
 }
 
-// projectQuotaState 项目级配额状态（日 token 预算按天重置 + TPM 窗口）
+// projectQuotaState 项目级配额状态（日/月 token 预算 + 日/月成本预算 + TPM 窗口）
 type projectQuotaState struct {
 	day       string
+	month     string
 	tokens    int64
+	monthToks int64
+	costDay   float64
+	costMonth float64
 	tpmEvents []tokenEvent
 }
 
@@ -68,6 +76,13 @@ if tonumber(ARGV[2]) > 0 then redis.call("PEXPIRE", KEYS[1], ARGV[2]) end
 return redis.call("GET", KEYS[1])
 `)
 
+// chargeFloatScript 成本预算结算：INCRBYFLOAT 累加成本并刷新 TTL（0 = 不设置过期）。
+var chargeFloatScript = redis.NewScript(`
+redis.call("INCRBYFLOAT", KEYS[1], ARGV[1])
+if tonumber(ARGV[2]) > 0 then redis.call("PEXPIRE", KEYS[1], ARGV[2]) end
+return redis.call("GET", KEYS[1])
+`)
+
 // settleDayScript 项目日预算结算：撤销 Check 时预留的 1，加回实际用量。
 var settleDayScript = redis.NewScript(`
 redis.call("DECRBY", KEYS[1], 1)
@@ -84,15 +99,53 @@ type Manager struct {
 	limits   map[string]config.ProjectQuotaConfig
 	cli      *redis.Client // nil = 内存模式
 	degraded bool          // Redis 调用失败后置位：持续降级内存路径，直到重新注入客户端
+
+	// 模型级 RPM 内存降级窗口（Redis 不可用时生效）
+	modelRPM map[string][]time.Time
+
+	softMu       sync.Mutex
+	softNotified map[string]bool
+	softHook     func(project, kind string, used, limit, ratio float64)
 }
 
 // New 创建配额管理器（limits 为 project → 配额配置；cli 为 nil 时退化为单副本内存计数）。
 func New(limits map[string]config.ProjectQuotaConfig, cli *redis.Client) *Manager {
 	return &Manager{
-		states:   map[string]*quotaState{},
-		projects: map[string]*projectQuotaState{},
-		limits:   limits,
-		cli:      cli,
+		states:       map[string]*quotaState{},
+		projects:     map[string]*projectQuotaState{},
+		limits:       limits,
+		cli:          cli,
+		modelRPM:     map[string][]time.Time{},
+		softNotified: map[string]bool{},
+	}
+}
+
+// SetSoftLimitHook 注册预算软限告警回调（达到 SoftLimitRatio 时按项目/类型/周期去重触发一次）。
+func (q *Manager) SetSoftLimitHook(fn func(project, kind string, used, limit, ratio float64)) {
+	q.softMu.Lock()
+	q.softHook = fn
+	q.softMu.Unlock()
+}
+
+// maybeNotifySoft 触发一次软限回调（按项目+类型+周期去重，回调异步执行避免阻塞请求路径）。
+func (q *Manager) maybeNotifySoft(project, kind string, used, limit, ratio float64, period string) {
+	if limit <= 0 || ratio <= 0 || used < limit*ratio {
+		return
+	}
+	key := project + "|" + kind + "|" + period
+	q.softMu.Lock()
+	if q.softNotified == nil {
+		q.softNotified = map[string]bool{}
+	}
+	if q.softNotified[key] {
+		q.softMu.Unlock()
+		return
+	}
+	q.softNotified[key] = true
+	hook := q.softHook
+	q.softMu.Unlock()
+	if hook != nil {
+		go hook(project, kind, used, limit, used/limit)
 	}
 }
 
@@ -137,14 +190,32 @@ func dayKey(project, day string) string {
 	return dayPrefix + project + ":" + day
 }
 
+// monthKey 计算项目月预算 key（按月分桶，跨月自动重置）。
+func monthKey(project, month string) string {
+	return monthPrefix + project + ":" + month
+}
+
 // dayTTL 返回日 key 应设置的过期时长（距次日 0 点 + 余量）。
 func dayTTL(now time.Time) time.Duration {
 	next := time.Date(now.Year(), now.Month(), now.Day(), 24, 0, 0, 0, now.Location())
 	return next.Sub(now) + dayTTLBuffer
 }
 
-// Check 请求前检查 RPM / TPM / Token 预算；返回状态码（0=通过，429=限流）与错误信息
-// 项目级日预算：Redis 模式 Check 时原子预留 1 token（防并发突破），Record 时结算实际值
+// monthTTL 返回月 key 应设置的过期时长（距下月 1 日 0 点 + 余量）。
+func monthTTL(now time.Time) time.Duration {
+	next := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, now.Location())
+	return next.Sub(now) + dayTTLBuffer
+}
+
+func effectiveSoftRatio(limit config.ProjectQuotaConfig) float64 {
+	if limit.SoftLimitRatio > 0 && limit.SoftLimitRatio < 1 {
+		return limit.SoftLimitRatio
+	}
+	return 0.8
+}
+
+// Check 请求前检查 RPM / TPM / Token / 成本预算；返回状态码（0=通过，429=限流）与错误信息
+// 项目级日/月预算：Redis 模式 Check 时原子预留 1 token（防并发突破），Record 时结算实际值
 func (q *Manager) Check(id string, ident auth.Identity, now time.Time) (int, string) {
 	if id == "" {
 		return 0, ""
@@ -159,13 +230,52 @@ func (q *Manager) Check(id string, ident auth.Identity, now time.Time) (int, str
 	return q.checkMemory(id, ident, now)
 }
 
-// checkRedis Redis 原子后端检查：项目日预算预留 → RPM 预留 → Token 预算 → TPM
-func (q *Manager) checkRedis(id string, ident auth.Identity, now time.Time) (int, string) {
+// checkRedis Redis 原子后端检查：项目成本/月预算/日预算预留 → TPM → Key RPM/预算/TPM。
+// 任一后续检查拒绝时通过 defer 统一回滚已预留的日/月 token 位，避免失败请求泄漏预算。
+func (q *Manager) checkRedis(id string, ident auth.Identity, now time.Time) (status int, msg string) {
 	limit, hasProjectLimit := q.limits[ident.Project]
-	if hasProjectLimit && (limit.TokenBudgetDaily > 0 || limit.TPMLimit > 0) {
-		day := now.Format("2006-01-02")
-		// 预留语义：tokens+1 >= budget 等价 tokens >= budget-1，用 budget-1 作为预留阈值
+	day := now.Format("2006-01-02")
+	month := now.Format("2006-01")
+	var reservedDay, reservedMonth bool
+	success := false
+	defer func() {
+		if success {
+			return
+		}
+		if reservedDay {
+			q.rollbackKey(dayKey(ident.Project, day), dayTTL(now))
+		}
+		if reservedMonth {
+			q.rollbackKey(monthKey(ident.Project, month), monthTTL(now))
+		}
+	}()
+	if hasProjectLimit {
+		soft := effectiveSoftRatio(limit)
+		// 成本预算先读后判（成本在 Record 结算时累加，不在 Check 预留）
+		if limit.CostBudgetDaily > 0 {
+			used, err := q.cli.Get(context.Background(), costDayPrefix+ident.Project+":"+day).Float64()
+			if err != nil && !errors.Is(err, redis.Nil) {
+				q.markDegraded()
+				return 0, ""
+			}
+			if used >= limit.CostBudgetDaily {
+				return http.StatusTooManyRequests, "project " + ident.Project + " daily cost budget exhausted"
+			}
+			q.maybeNotifySoft(ident.Project, "daily_cost", used, limit.CostBudgetDaily, soft, day)
+		}
+		if limit.CostBudgetMonthly > 0 {
+			used, err := q.cli.Get(context.Background(), costMonthPrefix+ident.Project+":"+month).Float64()
+			if err != nil && !errors.Is(err, redis.Nil) {
+				q.markDegraded()
+				return 0, ""
+			}
+			if used >= limit.CostBudgetMonthly {
+				return http.StatusTooManyRequests, "project " + ident.Project + " monthly cost budget exhausted"
+			}
+			q.maybeNotifySoft(ident.Project, "monthly_cost", used, limit.CostBudgetMonthly, soft, month)
+		}
 		if limit.TokenBudgetDaily > 0 {
+			// 预留语义：tokens+1 >= budget 等价 tokens >= budget-1，用 budget-1 作为预留阈值
 			threshold := limit.TokenBudgetDaily - 1
 			ok, err := reserveScript.Run(context.Background(), q.cli,
 				[]string{dayKey(ident.Project, day)}, threshold, dayTTL(now).Milliseconds()).Int64()
@@ -176,15 +286,34 @@ func (q *Manager) checkRedis(id string, ident auth.Identity, now time.Time) (int
 			if ok == 0 {
 				return http.StatusTooManyRequests, "project " + ident.Project + " daily token budget exhausted"
 			}
+			reservedDay = true
+			if used, err := q.cli.Get(context.Background(), dayKey(ident.Project, day)).Int64(); err == nil {
+				q.maybeNotifySoft(ident.Project, "daily_token", float64(used), float64(limit.TokenBudgetDaily), soft, day)
+			}
+		}
+		if limit.TokenBudgetMonthly > 0 {
+			threshold := limit.TokenBudgetMonthly - 1
+			ok, err := reserveScript.Run(context.Background(), q.cli,
+				[]string{monthKey(ident.Project, month)}, threshold, monthTTL(now).Milliseconds()).Int64()
+			if err != nil {
+				q.markDegraded()
+				return 0, ""
+			}
+			if ok == 0 {
+				return http.StatusTooManyRequests, "project " + ident.Project + " monthly token budget exhausted"
+			}
+			reservedMonth = true
+			if used, err := q.cli.Get(context.Background(), monthKey(ident.Project, month)).Int64(); err == nil {
+				q.maybeNotifySoft(ident.Project, "monthly_token", float64(used), float64(limit.TokenBudgetMonthly), soft, month)
+			}
 		}
 		if limit.TPMLimit > 0 {
 			used, err := q.cli.Get(context.Background(), minuteBucket(tpmPrefix, ident.Project, now)).Int64()
 			if err != nil && !errors.Is(err, redis.Nil) {
+				q.markDegraded()
 				return 0, "" // 触发上层降级
 			}
 			if int(used) >= limit.TPMLimit {
-				// 回滚项目预留，避免失败请求也消耗预算
-				q.rollbackDay(ident.Project, day, now)
 				return http.StatusTooManyRequests, "project " + ident.Project + " tpm limit exceeded"
 			}
 		}
@@ -203,6 +332,7 @@ func (q *Manager) checkRedis(id string, ident auth.Identity, now time.Time) (int
 	if ident.TokenBudget > 0 {
 		used, err := q.cli.Get(context.Background(), tokenPrefix+id).Int64()
 		if err != nil && !errors.Is(err, redis.Nil) {
+			q.markDegraded()
 			return 0, "" // 触发上层降级
 		}
 		if used >= ident.TokenBudget {
@@ -212,23 +342,59 @@ func (q *Manager) checkRedis(id string, ident auth.Identity, now time.Time) (int
 	if ident.TPMLimit > 0 {
 		used, err := q.cli.Get(context.Background(), minuteBucket(tpmPrefix, id, now)).Int64()
 		if err != nil && !errors.Is(err, redis.Nil) {
+			q.markDegraded()
 			return 0, "" // 触发上层降级
 		}
 		if int(used) >= ident.TPMLimit {
 			return http.StatusTooManyRequests, "api key tpm limit exceeded"
 		}
 	}
+	success = true
 	q.cacheIdentityLimits(id, ident) // 缓存限额供 Record 结算
 	return 0, ""
 }
 
-// rollbackDay 撤销项目日预算预留（检查后续项失败时回滚，公平计费）
-func (q *Manager) rollbackDay(project, day string, now time.Time) {
-	_ = settleDayScript.Run(context.Background(), q.cli, []string{dayKey(project, day)}, 0, dayTTL(now).Milliseconds()).Err()
+// rollbackKey 撤销一次 1 token 预留（检查后续项失败时回滚，公平计费）。
+func (q *Manager) rollbackKey(key string, ttl time.Duration) {
+	_ = settleDayScript.Run(context.Background(), q.cli, []string{key}, 0, ttl.Milliseconds()).Err()
 }
 
-// Record 记录一次请求的 token/成本占用，并记入 RPM/TPM 窗口与项目级日预算
-// Redis 模式：token 预算/TPM/项目日预算全部原子结算；RPM 已在 Check 时预留
+// AllowModelRequest 模型级 RPM 限流（Redis 原子分钟桶；Redis 不可用时降级内存滑动窗口）。
+func (q *Manager) AllowModelRequest(modelName string, rpm int, now time.Time) bool {
+	if rpm <= 0 {
+		return true
+	}
+	if q.redisOK() {
+		ok, err := reserveScript.Run(context.Background(), q.cli,
+			[]string{minuteBucket(modelRPMPrefix, modelName, now)}, rpm, keyTTL.Milliseconds()).Int64()
+		if err == nil {
+			return ok == 1
+		}
+		q.markDegraded()
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.modelRPM == nil {
+		q.modelRPM = map[string][]time.Time{}
+	}
+	cutoff := now.Add(-time.Minute)
+	events := q.modelRPM[modelName]
+	kept := events[:0]
+	for _, t := range events {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= rpm {
+		q.modelRPM[modelName] = kept
+		return false
+	}
+	q.modelRPM[modelName] = append(kept, now)
+	return true
+}
+
+// Record 记录一次请求的 token/成本占用，并记入 RPM/TPM 窗口与项目级日/月预算
+// Redis 模式：token 预算/TPM/项目预算全部原子结算；RPM 已在 Check 时预留
 func (q *Manager) Record(id string, promptTokens, completionTokens int, cost float64, now time.Time) {
 	if id == "" {
 		return
@@ -238,25 +404,42 @@ func (q *Manager) Record(id string, promptTokens, completionTokens int, cost flo
 		q.recordMemory(id, total, cost, now)
 		return
 	}
+	ident, cached := q.lookupIdentity(id)
 	if total > 0 {
-		if ident, ok := q.lookupIdentity(id); ok && ident.TokenBudget > 0 {
+		if cached && ident.TokenBudget > 0 {
 			_, _ = chargeScript.Run(context.Background(), q.cli,
 				[]string{tokenPrefix + id}, total, 0).Int64()
 		}
-		if ident, ok := q.lookupIdentity(id); ok && ident.TPMLimit > 0 {
+		if cached && ident.TPMLimit > 0 {
 			_, _ = chargeScript.Run(context.Background(), q.cli,
 				[]string{minuteBucket(tpmPrefix, id, now)}, total, keyTTL.Milliseconds()).Int64()
 		}
 	}
-	// 项目级日预算结算（Check 时预留 1，这里撤销预留并加实际）
-	if st := q.state(id); st != nil && st.project != "" {
-		if limit, ok := q.limits[st.project]; ok && limit.TokenBudgetDaily > 0 {
+	if cached && ident.Project != "" {
+		if limit, ok := q.limits[ident.Project]; ok {
 			day := now.Format("2006-01-02")
-			_, _ = settleDayScript.Run(context.Background(), q.cli,
-				[]string{dayKey(st.project, day)}, total, dayTTL(now).Milliseconds()).Int64()
+			month := now.Format("2006-01")
+			if limit.TokenBudgetDaily > 0 {
+				_, _ = settleDayScript.Run(context.Background(), q.cli,
+					[]string{dayKey(ident.Project, day)}, total, dayTTL(now).Milliseconds()).Int64()
+			}
+			if limit.TokenBudgetMonthly > 0 {
+				_, _ = settleDayScript.Run(context.Background(), q.cli,
+					[]string{monthKey(ident.Project, month)}, total, monthTTL(now).Milliseconds()).Int64()
+			}
+			if cost > 0 {
+				if limit.CostBudgetDaily > 0 {
+					_, _ = chargeFloatScript.Run(context.Background(), q.cli,
+						[]string{costDayPrefix + ident.Project + ":" + day}, cost, dayTTL(now).Milliseconds()).Float64()
+				}
+				if limit.CostBudgetMonthly > 0 {
+					_, _ = chargeFloatScript.Run(context.Background(), q.cli,
+						[]string{costMonthPrefix + ident.Project + ":" + month}, cost, monthTTL(now).Milliseconds()).Float64()
+				}
+			}
 		}
 	}
-	// 成本仅内存观测（不入 Redis：预算判定以 token 为口径）
+	// 进程内成本观测（Redis 模式仅作本地快照，不参与预算判定）
 	q.mu.Lock()
 	st := q.state(id)
 	st.costUsed += cost
@@ -286,7 +469,7 @@ func (q *Manager) cacheIdentityLimits(id string, ident auth.Identity) {
 	st.lastSeen = time.Now()
 }
 
-// recordMemory 内存降级路径记账（与旧版语义一致）
+// recordMemory 内存降级路径记账（与旧版语义一致，并计入月 token/日成本/月成本）。
 func (q *Manager) recordMemory(id string, total int, cost float64, now time.Time) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -298,12 +481,49 @@ func (q *Manager) recordMemory(id string, total int, cost float64, now time.Time
 	}
 	st.lastSeen = now
 	if st.project != "" {
-		if ps := q.projects[st.project]; ps != nil {
-			ps.tokens += int64(total)
-			if total > 0 {
-				ps.tpmEvents = append(ps.tpmEvents, tokenEvent{at: now, tokens: total})
-			}
+		day := now.Format("2006-01-02")
+		month := now.Format("2006-01")
+		ps := q.projects[st.project]
+		if ps == nil {
+			ps = &projectQuotaState{day: day, month: month}
+			q.projects[st.project] = ps
 		}
+		if ps.day != day {
+			ps.day = day
+			ps.tokens = 0
+			ps.costDay = 0
+			ps.tpmEvents = nil
+		}
+		if ps.month != month {
+			ps.month = month
+			ps.monthToks = 0
+			ps.costMonth = 0
+		}
+		ps.tokens += int64(total)
+		ps.monthToks += int64(total)
+		ps.costDay += cost
+		ps.costMonth += cost
+		if total > 0 {
+			ps.tpmEvents = append(ps.tpmEvents, tokenEvent{at: now, tokens: total})
+		}
+	}
+}
+
+// rollbackProjectMemoryLocked 撤销内存路径下 Check 阶段对项目预算的 1 token 预留。
+func (q *Manager) rollbackProjectMemoryLocked(ident auth.Identity, now time.Time) {
+	limit, ok := q.limits[ident.Project]
+	if !ok {
+		return
+	}
+	ps := q.projects[ident.Project]
+	if ps == nil || ps.day != now.Format("2006-01-02") {
+		return
+	}
+	if limit.TokenBudgetDaily > 0 && ps.tokens > 0 {
+		ps.tokens--
+	}
+	if limit.TokenBudgetMonthly > 0 && ps.monthToks > 0 {
+		ps.monthToks--
 	}
 }
 
@@ -327,6 +547,12 @@ func (q *Manager) checkMemory(id string, ident auth.Identity, now time.Time) (in
 	if status, msg := q.checkProjectQuotaMemory(ident, now); status != 0 {
 		return status, msg
 	}
+	passed := false
+	defer func() {
+		if !passed {
+			q.rollbackProjectMemoryLocked(ident, now)
+		}
+	}()
 	cutoff := now.Add(-time.Minute)
 	// 清理过期窗口
 	rpm := st.rpmEvents[:0]
@@ -358,23 +584,59 @@ func (q *Manager) checkMemory(id string, ident auth.Identity, now time.Time) (in
 			return http.StatusTooManyRequests, "api key tpm limit exceeded"
 		}
 	}
+	passed = true
 	return 0, ""
 }
 
-// checkProjectQuotaMemory 项目级配额检查（内存降级路径）
+// checkProjectQuotaMemory 项目级配额检查（内存降级路径：日/月 token、日/月成本、TPM、软限告警）
 func (q *Manager) checkProjectQuotaMemory(ident auth.Identity, now time.Time) (int, string) {
 	limit, ok := q.limits[ident.Project]
-	if !ok || (limit.TokenBudgetDaily <= 0 && limit.TPMLimit <= 0) {
+	if !ok || (limit.TokenBudgetDaily <= 0 && limit.TokenBudgetMonthly <= 0 &&
+		limit.CostBudgetDaily <= 0 && limit.CostBudgetMonthly <= 0 && limit.TPMLimit <= 0) {
 		return 0, ""
 	}
 	day := now.Format("2006-01-02")
+	month := now.Format("2006-01")
 	ps := q.projects[ident.Project]
-	if ps == nil || ps.day != day {
-		ps = &projectQuotaState{day: day}
+	if ps == nil {
+		ps = &projectQuotaState{day: day, month: month}
 		q.projects[ident.Project] = ps
 	}
-	if limit.TokenBudgetDaily > 0 && ps.tokens+1 >= limit.TokenBudgetDaily {
-		return http.StatusTooManyRequests, "project " + ident.Project + " daily token budget exhausted"
+	if ps.day != day {
+		ps.day = day
+		ps.tokens = 0
+		ps.costDay = 0
+		ps.tpmEvents = nil
+	}
+	if ps.month != month {
+		ps.month = month
+		ps.monthToks = 0
+		ps.costMonth = 0
+	}
+	soft := effectiveSoftRatio(limit)
+	if limit.CostBudgetDaily > 0 {
+		if ps.costDay >= limit.CostBudgetDaily {
+			return http.StatusTooManyRequests, "project " + ident.Project + " daily cost budget exhausted"
+		}
+		q.maybeNotifySoft(ident.Project, "daily_cost", ps.costDay, limit.CostBudgetDaily, soft, day)
+	}
+	if limit.CostBudgetMonthly > 0 {
+		if ps.costMonth >= limit.CostBudgetMonthly {
+			return http.StatusTooManyRequests, "project " + ident.Project + " monthly cost budget exhausted"
+		}
+		q.maybeNotifySoft(ident.Project, "monthly_cost", ps.costMonth, limit.CostBudgetMonthly, soft, month)
+	}
+	if limit.TokenBudgetDaily > 0 {
+		if ps.tokens+1 >= limit.TokenBudgetDaily {
+			return http.StatusTooManyRequests, "project " + ident.Project + " daily token budget exhausted"
+		}
+		q.maybeNotifySoft(ident.Project, "daily_token", float64(ps.tokens), float64(limit.TokenBudgetDaily), soft, day)
+	}
+	if limit.TokenBudgetMonthly > 0 {
+		if ps.monthToks+1 >= limit.TokenBudgetMonthly {
+			return http.StatusTooManyRequests, "project " + ident.Project + " monthly token budget exhausted"
+		}
+		q.maybeNotifySoft(ident.Project, "monthly_token", float64(ps.monthToks), float64(limit.TokenBudgetMonthly), soft, month)
 	}
 	if limit.TPMLimit > 0 {
 		cutoff := now.Add(-time.Minute)
@@ -393,9 +655,12 @@ func (q *Manager) checkProjectQuotaMemory(ident auth.Identity, now time.Time) (i
 			return http.StatusTooManyRequests, "project " + ident.Project + " tpm limit exceeded"
 		}
 	}
-	// 预扣 1 token 预留（防并发突破日预算）
+	// 预扣 1 token 预留（防并发突破日/月预算）
 	if limit.TokenBudgetDaily > 0 {
 		ps.tokens++
+	}
+	if limit.TokenBudgetMonthly > 0 {
+		ps.monthToks++
 	}
 	return 0, ""
 }

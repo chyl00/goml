@@ -249,6 +249,30 @@ var inferenceCacheHitsTotal = prometheus.NewCounterVec(
 	[]string{"model", "type"},
 )
 
+var inferenceCacheSavedTokensTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "llm_cache_saved_tokens_total",
+		Help: "Tokens saved by inference response cache hits (not billed, for cache ROI).",
+	},
+	[]string{"model"},
+)
+
+var inferenceUsageWriteErrorsTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "llm_usage_write_errors_total",
+		Help: "Async inference request log/usage persistence failures by kind.",
+	},
+	[]string{"kind"},
+)
+
+var inferenceBudgetSoftLimitTotal = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "llm_budget_soft_limit_total",
+		Help: "Project budget soft-limit alerts (deduplicated per project/kind/period).",
+	},
+	[]string{"project", "kind"},
+)
+
 // ---- AI 辅助（免费本地 Qwen /v1/ai/assist）专属指标 ----
 // 与推理网关 llm_* 指标解耦：AI 辅助走 JWT + RBAC，不经过 API Key/配额台账，
 // 需要独立观测端到端体验、免费额度拒绝、联网检索降级与上游不可用。
@@ -341,6 +365,9 @@ func init() {
 		inferenceFallbacksTotal,
 		inferenceCircuitState,
 		inferenceCacheHitsTotal,
+		inferenceCacheSavedTokensTotal,
+		inferenceUsageWriteErrorsTotal,
+		inferenceBudgetSoftLimitTotal,
 		aiAssistRequestsTotal,
 		aiAssistRequestDuration,
 		aiAssistTokensTotal,
@@ -457,6 +484,26 @@ func SetInferenceCircuitState(provider, model, state string) {
 // IncInferenceCacheHit 记录缓存命中
 func IncInferenceCacheHit(model, cacheType string) {
 	inferenceCacheHitsTotal.WithLabelValues(model, cacheType).Inc()
+}
+
+// AddInferenceCacheSavedTokens 记录缓存命中节省的 token（不计费，用于评估缓存 ROI）。
+func AddInferenceCacheSavedTokens(model string, tokens int) {
+	if tokens > 0 {
+		inferenceCacheSavedTokensTotal.WithLabelValues(model).Add(float64(tokens))
+	}
+}
+
+// IncInferenceUsageWriteError 记录异步推理日志/用量落库失败。
+func IncInferenceUsageWriteError(kind string) {
+	if kind == "" {
+		kind = "unknown"
+	}
+	inferenceUsageWriteErrorsTotal.WithLabelValues(kind).Inc()
+}
+
+// IncInferenceBudgetSoftLimit 记录项目预算软限告警触发。
+func IncInferenceBudgetSoftLimit(project, kind string) {
+	inferenceBudgetSoftLimitTotal.WithLabelValues(project, kind).Inc()
 }
 
 // ObserveAIAssistRequest 记录一次 AI 辅助请求：最终状态、端到端延迟与 token 消耗。

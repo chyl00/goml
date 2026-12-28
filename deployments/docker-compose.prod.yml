@@ -103,6 +103,8 @@ services:
     build:
       context: ..
       dockerfile: deployments/Dockerfile.runtime
+      args:
+        GOPROXY: ${GOPROXY:-https://goproxy.cn,direct} # 国内网络构建走 goproxy.cn 镜像，CI 可用 GOPROXY 覆盖
     container_name: compute-server
     depends_on:
       postgres:

@@ -11,7 +11,11 @@ import (
 	"base/internal/model"
 	"base/internal/ports"
 	"base/internal/store"
+
+	"github.com/redis/go-redis/v9"
 )
+
+const apiKeyInvalidateChannel = "gateway:apikey:invalidate"
 
 // Identity 推理调用方身份（类型别名：实现位于子包 gateway/auth）。
 type Identity = gwauth.Identity
@@ -108,9 +112,47 @@ func (g *Gateway) lookupAPIKeyByCache(ctx context.Context, plaintext string) (*m
 	return key, true
 }
 
-// InvalidateAPIKeyCache 清理 API Key 缓存（吊销/创建后调用，保证立即生效）
-func (g *Gateway) InvalidateAPIKeyCache() {
+// invalidateLocalAPIKeyCache 仅清空本进程 API Key 缓存（供 Pub/Sub 订阅回调使用，不再次发布）。
+func (g *Gateway) invalidateLocalAPIKeyCache() {
 	g.keyCacheMu.Lock()
 	g.keyCache = map[string]keyCacheEntry{}
 	g.keyCacheMu.Unlock()
+}
+
+// InvalidateAPIKeyCache 清理 API Key 缓存（吊销/创建/轮转后调用，保证立即生效），
+// 并通过 Redis Pub/Sub 通知所有网关副本同步清理本地缓存（Redis 未启用时仅清本机）。
+func (g *Gateway) InvalidateAPIKeyCache() {
+	g.invalidateLocalAPIKeyCache()
+	g.keySubMu.Lock()
+	cli := g.keyRedis
+	g.keySubMu.Unlock()
+	if cli != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = cli.Publish(ctx, apiKeyInvalidateChannel, "invalidate").Err()
+	}
+}
+
+// startAPIKeyInvalidationSubscriber 启动跨副本 API Key 缓存失效订阅（go-redis PubSub 自动重连）。
+func (g *Gateway) startAPIKeyInvalidationSubscriber(cli *redis.Client) {
+	if cli == nil {
+		return
+	}
+	g.keySubMu.Lock()
+	if g.keySubStarted {
+		g.keyRedis = cli
+		g.keySubMu.Unlock()
+		return
+	}
+	g.keySubStarted = true
+	g.keyRedis = cli
+	g.keySubMu.Unlock()
+	pubsub := cli.Subscribe(context.Background(), apiKeyInvalidateChannel)
+	go func() {
+		for msg := range pubsub.Channel() {
+			if msg != nil {
+				g.invalidateLocalAPIKeyCache()
+			}
+		}
+	}()
 }
