@@ -169,7 +169,7 @@ jobs:
           rsync -avz --delete \
             --exclude '.git' --exclude 'web/node_modules' --exclude 'web/dist' \
             --exclude 'web/tsconfig.tsbuildinfo' --exclude 'docs/' \
-            --exclude 'inference/' --exclude 'training/' --exclude 'deployments/loadtest/' \
+            --exclude '/inference/' --exclude '/training/' --exclude 'deployments/loadtest/' \
             --exclude 'bin/' --exclude 'deployments/.env' --exclude 'deployments/.prometheus_metrics_token' \
             ./ "$DEPLOY_PATH/"
           test -f "$DEPLOY_PATH/deployments/docker-compose.prod.yml" || { echo "::error::$DEPLOY_PATH/deployments/docker-compose.prod.yml not found after sync"; exit 1; }
