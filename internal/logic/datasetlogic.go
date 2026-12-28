@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -413,7 +414,15 @@ func parseJSONLStats(r io.Reader) (model.DatasetStats, []model.DatasetColumn, er
 		}
 		if sampled < schemaSampleRows {
 			sampled++
-			for k, v := range row {
+			// JSON 对象反序列化到 map 会丢失键顺序，按列名排序保证 Schema 顺序确定
+			// （否则 map 遍历随机性会导致同一文件每次上传得到不同列序，预览/导出不稳定）。
+			keys := make([]string, 0, len(row))
+			for k := range row {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				v := row[k]
 				st := states[k]
 				if st == nil {
 					st = &colTypeCount{}
