@@ -151,6 +151,15 @@ func businessRoutes(svcCtx *svc.ServiceContext, authSvc *auth.Service) []rest.Ro
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/exports", Handler: ExportListHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/exports/:id/download", Handler: ExportDownloadHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/exports/:id", Handler: ExportGetHandler(svcCtx)},
+		// ---- 数据集管理（注册 / 上传版本 / 版本快照 / 预览）----
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/datasets", Handler: DatasetCreateHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/datasets", Handler: DatasetListHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/datasets/:id", Handler: DatasetGetHandler(svcCtx)},
+		{Method: http.MethodDelete, Path: constants.APIPrefix + "/datasets/:id", Handler: DatasetDeleteHandler(svcCtx)},
+		{Method: http.MethodPost, Path: constants.APIPrefix + "/datasets/:id/versions", Handler: DatasetUploadVersionHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/datasets/:id/versions", Handler: DatasetListVersionsHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/datasets/:id/versions/:version", Handler: DatasetVersionHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/datasets/:id/versions/:version/preview", Handler: DatasetPreviewHandler(svcCtx)},
 		// ---- IDE：工作空间 ----
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/workspaces", Handler: WorkspaceCreateHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/workspaces", Handler: WorkspaceListHandler(svcCtx)},
