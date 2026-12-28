@@ -1,6 +1,6 @@
 # 技术债务分析与整改规划（REFACTOR_PLAN）
 
-- 项目：`/home/cyl/goproject/src/base`（Go 后端 + Vue 3 WebUI），`HEAD e4ffe35`
+- 项目：`/home/<deploy-user>/goproject/src/base`（Go 后端 + Vue 3 WebUI），`HEAD e4ffe35`
 - 编制日期：2026-12-28
 - 输入依据：已读取 `docs/project-audit/` 下全部文档：
   - 本轮审计（2026-12-28）：`PROJECT_OVERVIEW.md`、`MODULE_INVENTORY.md`、`DEPENDENCY_MAP.md`、`CODE_QUALITY_AUDIT.md`、`FUNCTION_AUDIT.md`、`RISK_REGISTER.md`
@@ -267,11 +267,11 @@ flowchart TD
   - `Makefile`、`.github/workflows/ci.yml`、`.github/workflows/release.yml`（如适用）、`deployments/Dockerfile`、`deployments/Dockerfile.runtime`、`.dockerignore`、`deployments/docker-compose.yml`、`deployments/docker-compose.prod.yml`
   - `helm/values.yaml`、`helm/templates/configmap.yaml`、`helm/templates/server-deployment.yaml`、`helm/templates/secret.yaml`（以及与用户选定的唯一 Chart 相关文件）
   - `configs/config.yml`、`internal/config/config.go`、`internal/config/config_test.go`、`internal/bootstrap/bootstrap.go`（仅移除不可达分支/日志一致）、`README.md`（启动环境变量/路径修正）
-- **预计修改范围**：小-中（约 10-15 个工程/部署文件 + 1 个配置测试文件；不改业务 handler/logic/store 逻辑）。内容包括：前端构建前置/共享 artifact、Docker 多阶段与 Go 版本对齐、CI 部署参数化（主机 `10.105.2.240`/secrets/known_hosts/健康检查）、Helm/Compose 注入 `AUTH_SECRET`/`GATEWAY_API_KEYS`/渲染 `extraEnv`、`simulate` 默认 false 与 K8s 互斥校验、最小默认配置清理、部署模板 CI 校验步骤。
+- **预计修改范围**：小-中（约 10-15 个工程/部署文件 + 1 个配置测试文件；不改业务 handler/logic/store 逻辑）。内容包括：前端构建前置/共享 artifact、Docker 多阶段与 Go 版本对齐、CI 部署参数化（主机 `<dev-host>`/secrets/known_hosts/健康检查）、Helm/Compose 注入 `AUTH_SECRET`/`GATEWAY_API_KEYS`/渲染 `extraEnv`、`simulate` 默认 false 与 K8s 互斥校验、最小默认配置清理、部署模板 CI 校验步骤。
 - **前置条件**：
-  - 用户确认部署目标主机（新主机 `10.105.2.240`）、SSH 用户/端口/密钥、生产 Compose/Helm 路径与健康检查地址；
+  - 用户确认部署目标主机（新主机 `<dev-host>`）、SSH 用户/端口/密钥、生产 Compose/Helm 路径与健康检查地址；
   - 用户确认保留的唯一 Helm Chart（本阶段先修选定 Chart；另一套在 S14 处置）；
-  - CI 具备 Docker/Node/Go 环境或可添加 setup 步骤；不触碰旧主机 `10.105.2.60`。
+  - CI 具备 Docker/Node/Go 环境或可添加 setup 步骤；不触碰旧主机 `<prod-host>`。
 - **可能影响**：CI 时长/构建上下文变化；镜像构建方式变化（不再依赖本地 `bin/server`）；部署不再接受默认弱配置；Helm 默认关闭模拟模式（演示需显式开启）；无业务 API 行为变化。
 - **回归测试要求**：
   - 现有后端 `go test ./...`、`go vet ./...`、前端 `vue-tsc -b --force`、`vitest run`、`vite build`；
@@ -618,7 +618,7 @@ flowchart TD
 
 | 决策项 | 可选方案 | 阻断阶段 | 不决策的影响 |
 |---|---|---|---|
-| 部署目标/唯一 Helm Chart | 确认新主机 `10.105.2.240` SSH/Compose/健康检查参数；选 `helm/` 还是旧 Chart | S0 | 无法参数化发布、双 Chart 二义 |
+| 部署目标/唯一 Helm Chart | 确认新主机 `<dev-host>` SSH/Compose/健康检查参数；选 `helm/` 还是旧 Chart | S0 | 无法参数化发布、双 Chart 二义 |
 | external 推理端点策略 | 仅 admin 可配 external / 管理员 allowlist 域名/IP | S2 | 无法兼顾合法本地 vLLM 与 SSRF 防护 |
 | 无 K8s 模式定位 | A. 补全完整演示模拟执行器；B. 明确仅 K8s，Compose 只启动管理面并拒绝任务 | S8 | 取消/任务/训练/流水线仍静默卡死 |
 | Redis 故障策略 | 生产 fail-fast 启动失败 / PG 降级队列（不引入新组件） | S8 | 限流 fail-open/派发停摆无法收口 |

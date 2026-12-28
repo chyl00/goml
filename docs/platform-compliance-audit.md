@@ -1,7 +1,7 @@
 # Mini ML Platform 生产级增量构建与合规审计报告
 
 > 审计日期：2026-12-28  
-> 仓库：`/home/cyl/goproject/src/base`  
+> 仓库：`/home/<deploy-user>/goproject/src/base`  
 > 角色：Builder（增量实现） + Auditor（对标 MLflow 2.17 / Kubeflow Training Operator / SageMaker / Vertex AI / vLLM / Triton / 项目分层铁律）  
 > 结论：**3 轮迭代后通过本轮红线门禁**；无新增 P0/P1；已识别 2 项需真实平台联调的 🟡 待验证项（见第 5 节）。
 

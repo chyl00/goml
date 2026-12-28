@@ -1,7 +1,7 @@
 # 模块-平台对齐矩阵（最终版）
 
 > 编制时间：2026-12-28（Phase 1 初稿；Phase 3 审计后更新落地状态）  
-> 仓库：`/home/cyl/goproject/src/base`（Mini ML Platform）  
+> 仓库：`/home/<deploy-user>/goproject/src/base`（Mini ML Platform）  
 > 对齐基准：MLflow 2.17（Tracking + Model Registry）、Kubeflow Training Operator（TrainingJob CRD + Operator 模式）、Amazon SageMaker `SM_*` / `SM_HP_*` 规范、Google Vertex AI `AIP_*` 注入规范、vLLM OpenAI 兼容 API、NVIDIA Triton Inference Server HTTP/REST v2 协议，以及项目 `handler → logic → store → model` 单向分层铁律。  
 > 状态口径：✅ 已实现并有自动化测试；🟡 已实现但需真实平台/集群集成验证；⛔ 不在本轮范围或按既有台账另阶段处理。
 

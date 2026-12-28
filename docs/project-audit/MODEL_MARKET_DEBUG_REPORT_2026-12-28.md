@@ -3,7 +3,7 @@
 > 日期：2026-12-28  
 > 视角：模型平台产品经理 + 源码级逐项调试  
 > 项目：`mini-ml-platform`（Go + go-zero 后端 / Vue 3.5 + Ant Design Vue 4.2 前端）  
-> 仓库：`/home/cyl/goproject/src/base`  
+> 仓库：`/home/<deploy-user>/goproject/src/base`  
 > 任务性质：只读源码调试，**本轮未修改任何代码、未执行构建或提交**  
 > 证据边界：百炼侧依据公开产品能力与既有调研 `docs/project-audit/MAAS_RESEARCH_AND_MIGRATION_2026-12-28.md`、`BAILIAN_GAP_MAP_2026-12-28.md`；本项目侧全部结论以当前工作区源码为准，精确到 `文件:行号`。
 

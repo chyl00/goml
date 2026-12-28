@@ -3,7 +3,7 @@
 > 日期：2026-12-28  
 > 视角：AI 应用编排工程师 + 源码级逐项调试  
 > 项目：`mini-ml-platform`（Go + go-zero 后端 / Vue 3.5 + Ant Design Vue 4.2 前端）  
-> 仓库：`/home/cyl/goproject/src/base`  
+> 仓库：`/home/<deploy-user>/goproject/src/base`  
 > 任务性质：只读源码核查与对标调试，**本轮未修改任何代码、未执行构建/测试、未连接运行环境**  
 > 证据边界：百炼能力依据公开产品能力及仓库既有调研 `docs/project-audit/BAILIAN_GAP_MAP_2026-12-28.md`、`stage-b-optimization-plan.md`；本项目结论全部来自当前工作区源码，精确到 `文件:行号`。
 
@@ -142,7 +142,7 @@
 - 门户/权限测试集中于现有角色权限，无 apps/knowledge/workflows 权限测试。
 
 **改造后建议验证：**
-1. 后端：`go test ./...`、`go vet ./...`、`go build ./...`（WSL `/home/cyl/goproject/src/base`）。
+1. 后端：`go test ./...`、`go vet ./...`、`go build ./...`（WSL `/home/<deploy-user>/goproject/src/base`）。
 2. 前端：`npm test`、`vue-tsc --noEmit`（或项目脚本）、`npm run build`（`web/`）。
 3. 契约测试：`/v1/embeddings` mock upstream 请求/响应/usage/超时/429；`/v1/chat/completions` `tools` 与 `tool_calls` 非流式/流式透传；`ChatCompletions` 缓存 key 对 `tools/tool_choice` 的行为；Agent 工具循环的 mock 上游 + mock HTTP 工具（成功/超时/非法 JSON/SSRF 拒绝/max_steps 终止）。
 4. RAG 集成冒烟：上传 Markdown/TXT → 解析切片数正确 → 向量维度/索引写入 → 检索命中目标片段 → RAG 回答含 citations 且引用片段匹配原文 → 删除文档后检索不到；跨项目/KB 检索被拒绝。

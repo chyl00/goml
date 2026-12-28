@@ -1,6 +1,6 @@
 # 推理网关模块对标分析与改进方案（2026-12-28）
 
-> 分析范围：`/home/cyl/goproject/src/base/internal/gateway/`（`gateway.go`、`completions.go`、`triton.go`、`playground_stream.go`、`canary.go`、`security.go`、`eval.go`、`quota/`、`semcache/`、`stats/`、`auth/`、`cache_alias.go`、`stats_alias.go`），并联动检查 `internal/provider/`（`registry.go`、`breaker.go`）、`internal/metrics/metrics.go`、`internal/bootstrap/bootstrap.go`、`internal/config/config.go`、`internal/model/inference.go`、`internal/model/project.go`、`internal/logic/governance_logic.go`、`internal/logic/projectlogic.go`、`configs/config.yml`。
+> 分析范围：`/home/<deploy-user>/goproject/src/base/internal/gateway/`（`gateway.go`、`completions.go`、`triton.go`、`playground_stream.go`、`canary.go`、`security.go`、`eval.go`、`quota/`、`semcache/`、`stats/`、`auth/`、`cache_alias.go`、`stats_alias.go`），并联动检查 `internal/provider/`（`registry.go`、`breaker.go`）、`internal/metrics/metrics.go`、`internal/bootstrap/bootstrap.go`、`internal/config/config.go`、`internal/model/inference.go`、`internal/model/project.go`、`internal/logic/governance_logic.go`、`internal/logic/projectlogic.go`、`configs/config.yml`。
 > 对标：LiteLLM（`BerriAI/litellm` main）、OpenRouter（闭源平台，参考官方公开文档与 API）、Kong（`Kong/kong` master）、Envoy（`envoyproxy/envoy` main）。
 > 说明：本次为只读源码审计，未修改任何源码。行号以当前工作区源码为准；参考项目路径与文档 URL 已通过 curl 核实可达。现有测试基线：`go test ./internal/gateway/... ./internal/provider/...` 全部通过（`quota`、`semcache`、`stats` 子包当前无独立测试文件）。
 

@@ -1,6 +1,6 @@
 # 模块依赖关系与核心调用链（DEPENDENCY_MAP）
 
-- 基线：`/home/cyl/goproject/src/base`，`HEAD e4ffe35`，2026-12-28
+- 基线：`/home/<deploy-user>/goproject/src/base`，`HEAD e4ffe35`，2026-12-28
 - 方法：用 `go list -f '{{.ImportPath}}|{{join .Imports " "}}' ./cmd/... ./internal/... ./gen/...` 获取包级 import 边，结合源码阅读还原运行时调用链。Go 编译器保证**无包级循环依赖**，但存在**概念层倒置/回指耦合**（见第 3 节）。
 
 ## 1. 包级依赖总览（内部包）

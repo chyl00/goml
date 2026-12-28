@@ -3,7 +3,7 @@
 > 日期：2026-12-28  
 > 视角：MLOps 工程师 + 源码级逐项调试  
 > 项目：Mini ML Platform（Go + go-zero 后端 / Vue 3.5 + Ant Design Vue 4.2 前端）  
-> 仓库：`/home/cyl/goproject/src/base`  
+> 仓库：`/home/<deploy-user>/goproject/src/base`  
 > 任务性质：只读源码核查与对标调试，**未修改代码、未编译、未运行测试、未连接外部服务**  
 > 证据边界：百炼能力依据公开产品能力及仓库既有调研 `docs/project-audit/BAILIAN_GAP_MAP_2026-12-28.md:21-22`；本项目结论全部来自当前工作区源码，精确到 `文件:行号`。本报告只评估**训练微调模块**，不重复评测推理、数据管理、应用编排等其他模块。
 

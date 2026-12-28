@@ -1,6 +1,6 @@
 # 模块清单（MODULE_INVENTORY）
 
-- 审计基线：`/home/cyl/goproject/src/base`，`HEAD e4ffe35`，2026-12-28
+- 审计基线：`/home/<deploy-user>/goproject/src/base`，`HEAD e4ffe35`，2026-12-28
 - 统计口径：Go 包 46 个（`internal` 32 个顶层包 + `gateway` 4 个子包 + `cmd` 2 个 + `gen` 8 个）；前端 42 个 `.vue`、26 个视图。
 - 深度标记：**已核验**＝本轮逐行/关键段阅读并有证据；**部分**＝仅读入口/函数清单/引用；**未核验**＝仅按包名/路由/文档归类，结论需后续确认（不能在整改时当作定论）。
 

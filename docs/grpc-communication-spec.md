@@ -1,6 +1,6 @@
 # gRPC 通信规范与契约说明
 
-- 项目：ML Platform（Go 后端 + Vue 3 WebUI，仓库 `/home/cyl/goproject/src/base`）
+- 项目：ML Platform（Go 后端 + Vue 3 WebUI，仓库 `/home/<deploy-user>/goproject/src/base`）
 - 文档版本：v2.0（取代仓库旧版 `docs/grpc-communication-spec.md`）
 - 日期：2026-12-28
 - 适用范围：BFF 与 7 个领域服务之间的内部同步/流式通信；不改变现有对外 REST / OpenAI 兼容接口

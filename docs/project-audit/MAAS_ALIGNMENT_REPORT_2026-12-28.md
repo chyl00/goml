@@ -190,7 +190,7 @@
 
 ## 7. 最终验证结果
 
-执行环境：WSL Ubuntu 24.04，Go `/usr/local/go/bin/go`，Node v24.18.1（`/home/cyl/goproject/src/base`）。
+执行环境：WSL Ubuntu 24.04，Go `/usr/local/go/bin/go`，Node v24.18.1（`/home/<deploy-user>/goproject/src/base`）。
 
 | 校验项 | 命令 | 结果 |
 |---|---|---|

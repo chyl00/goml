@@ -1,7 +1,7 @@
 # Mini ML Platform 20 轮自检迭代与主流 MaaS 对标报告
 
 - 日期：2026-12-28
-- 范围：`/home/cyl/goproject/src/base`（Go 1.26 + go-zero 后端、Vue 3.5 + Vite 6 + Ant Design Vue 4.2 前端、PostgreSQL/Redis/K8s/MLflow 集成）
+- 范围：`/home/<deploy-user>/goproject/src/base`（Go 1.26 + go-zero 后端、Vue 3.5 + Vite 6 + Ant Design Vue 4.2 前端、PostgreSQL/Redis/K8s/MLflow 集成）
 - 方法：每轮执行「代码质检 → 主流平台/开源项目检索对标 → 最小可验证改动 → 定向测试」；第 13–20 轮结束后执行全量 `go build` / `go vet` / `go test` 与前端 `npm run build` / `vitest`。所有改动均基于磁盘源码核实，不覆盖历史 `ITERATION_LOG.md` 第 1–12 轮记录。
 
 ## 1. 对标对象：公开技术栈与可借鉴设计思想

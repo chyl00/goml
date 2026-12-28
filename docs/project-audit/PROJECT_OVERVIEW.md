@@ -1,6 +1,6 @@
 # 项目整体审计总览（PROJECT_OVERVIEW）
 
-- 审计对象：`/home/cyl/goproject/src/base`（Go 后端 + Vue 3 WebUI）
+- 审计对象：`/home/<deploy-user>/goproject/src/base`（Go 后端 + Vue 3 WebUI）
 - 审计日期：2026-12-28
 - 代码基线：`HEAD = e4ffe35`（`fix(web): 侧边栏选中样式不随页面切换 — 改用 selected-keys`）
 - 工作区状态：`git status --porcelain` 共 **200** 条未提交/未跟踪变更（审计期间未做任何修改）
@@ -135,7 +135,7 @@
 | `proto/` `gen/` | gRPC proto 与生成桩 | 生产零引用 |
 | `migrations/` | PostgreSQL 迁移 SQL（40 个） | 启动/Job 重复执行依赖幂等写法；含清理型 DELETE |
 | `deployments/` `helm/` | 容器、Compose、K8s 部署清单与 Chart | 构建/启动/密钥/模拟模式缺陷集中；双 Chart 不一致 |
-| `.github/workflows/` `Makefile` | CI/CD 与本地构建入口 | 干净检出构建失败；deploy 指向旧主机 `10.105.2.60` 与固定 SSH key |
+| `.github/workflows/` `Makefile` | CI/CD 与本地构建入口 | 干净检出构建失败；deploy 指向旧主机 `<prod-host>` 与固定 SSH key |
 | `scripts/architecture/` | 架构依赖门禁与重复代码扫描 | `check_architecture.py` 有白名单；`duplicate_scan.py` 阈值 min-lines 14 / fail-above 2 |
 | `tests/` | 集成/API 测试脚本 | `test-integration` 需 `TEST_PG_DSN`，CI 未运行；`test-api.sh` 需运行中服务 |
 | `docs/project-audit/` | 本轮审计文档目录 | 由本轮新文档覆盖旧版 |
@@ -164,8 +164,8 @@
 
 ### 5.3 部署流程
 
-- CI `deploy` job：SSH 到 `10.105.2.60`，使用本机固定私钥 `~/.ssh/id_ed25519xd`，`StrictHostKeyChecking=no`，`rsync` 排除 `web/dist`，远端执行 `docker compose -f deployments/docker-compose.prod.yml up -d --build server`。
-- 旧主机 `10.105.2.60` 已送修停用，当前项目主机为 `10.105.2.240`（见用户长期记忆/交接信息，代码中未体现）；`Makefile:58-63` 同样硬编码旧主机与 key。
+- CI `deploy` job：SSH 到 `<prod-host>`，使用本机固定私钥 `~/.ssh/id_ed25519xd`，`StrictHostKeyChecking=no`，`rsync` 排除 `web/dist`，远端执行 `docker compose -f deployments/docker-compose.prod.yml up -d --build server`。
+- 旧主机 `<prod-host>` 已送修停用，当前项目主机为 `<dev-host>`（见用户长期记忆/交接信息，代码中未体现）；`Makefile:58-63` 同样硬编码旧主机与 key。
 - Helm：根 `helm/` Chart 默认 `configmap.simulate: true`、资源默认值弱口令、缺少 gateway 配置；另一套 `deployments/helm/mini-ml-platform/` 与根 Chart 并存且版本/模板不一致。
 
 ---

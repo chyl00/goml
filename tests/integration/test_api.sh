@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # API 集成测试：对运行中的服务实例做端到端验证
-# 用法：API_BASE=http://10.105.2.60:8088 ./tests/integration/test_api.sh
+# 用法：API_BASE=http://<prod-host>:8088 ./tests/integration/test_api.sh
 set -uo pipefail
 
 API_BASE="${API_BASE:-http://localhost:8088}"

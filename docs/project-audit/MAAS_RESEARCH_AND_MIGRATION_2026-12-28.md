@@ -1,7 +1,7 @@
 # MaaS 竞品深度调研与迁移落地报告（2026-12-28 第二轮）
 
 > 项目：Mini Compute Platform（Go + go-zero 后端 / Vue 3.5 + Vite 6 + TypeScript 5.9 + Ant Design Vue 4.2 + Pinia 3 前端）
-> 仓库：`/home/cyl/goproject/src/base`（WSL Ubuntu），HEAD `e4ffe35`，工作区保留此前未提交改动，未执行 `git reset / checkout`
+> 仓库：`/home/<deploy-user>/goproject/src/base`（WSL Ubuntu），HEAD `e4ffe35`，工作区保留此前未提交改动，未执行 `git reset / checkout`
 > 范围：阿里云百炼、火山方舟（火山引擎大模型服务平台）公开文档与产品页面深度调研；本轮前后端生产级能力迁移落地；自迭代质量审计与验证
 
 ---

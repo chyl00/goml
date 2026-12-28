@@ -131,6 +131,8 @@ services:
       SCHEDULER_CRON_ENABLED: "true"
       GATEWAY_API_KEYS: ${GATEWAY_API_KEYS:?GATEWAY_API_KEYS is required}
       GATEWAY_QUEUE_TIMEOUT_MS: "2000"
+      # 生产 /metrics 默认 fail-closed（403）；设置后 Prometheus 通过 Bearer token 抓取
+      OBSERVABILITY_METRICS_TOKEN: ${OBSERVABILITY_METRICS_TOKEN:-}
       # 可选：云端模型 Provider 密钥（免费 AI 辅助默认只用本地 qwen-7b，不强制需要）
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
       ARK_API_KEY: ${ARK_API_KEY:-}
@@ -146,6 +148,7 @@ services:
     volumes:
       - ./prometheus.prod.yml:/etc/prometheus/prometheus.yml:ro # 生产抓取配置（server:8088）
       - ./alerting-rules.yml:/etc/prometheus/alerting-rules.yml:ro # 告警规则（缺失会导致 /api/v1/rules 为空）
+      - ./.prometheus_metrics_token:/etc/prometheus/metrics_token:ro # 由 CI/部署流程从 .env 生成，供 Bearer 抓取 /metrics
       - promdata:/prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -201,7 +204,7 @@ services:
       - /dev/nvidia-uvm-tools
     ipc: host
     volumes:
-      - /home/cyl/vLLM-Qwen/models:/models:ro # 60 服务器本地模型（只读挂载）
+      - ${VLLM_MODEL_DIR:-/opt/vllm/models}:/models:ro # 模型目录由 .env 的 VLLM_MODEL_DIR 指定（实际部署时设为 60 上的模型目录）
       - /usr/lib/x86_64-linux-gnu/libcuda.so.1:/usr/lib/x86_64-linux-gnu/libcuda.so.1:ro # 宿主驱动库透传
       - /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1:/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1:ro
       - hf-cache:/root/.cache/huggingface
@@ -222,7 +225,7 @@ services:
       - --max-model-len
       - "4096"
       - --gpu-memory-utilization
-      - "0.72" # 共享 GPU：wangtao 进程占 ~6.4GB，0.72×23.56≈16.9GB < 空闲 17.1GB
+      - "0.72" # 共享 GPU：同机其他 GPU 进程占 ~6.4GB，0.72×23.56≈16.9GB < 空闲 17.1GB
       - --enable-prefix-caching
       - --enforce-eager # 共享 GPU 规避 CUDA graphs 显存挤占
     ports:

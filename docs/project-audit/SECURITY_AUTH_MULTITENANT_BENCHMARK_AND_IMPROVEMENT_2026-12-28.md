@@ -2,7 +2,7 @@
 
 > 对标对象：AWS IAM、Kubernetes RBAC、OPA Gatekeeper、Casbin、HashiCorp Vault  
 > 审计日期：2026-12-28  
-> 审计范围：`/home/cyl/goproject/src/base` 的鉴权与多租户链路：`internal/auth/`、`internal/handler/`（认证/RBAC/限流/审计中间件与具体 handler）、`internal/logic/`（用户、角色、项目、API Key、导出、评测、推理、任务、训练、IDE 工作区、仓库）、`internal/store/`、`internal/config/`、`configs/`、`migrations/`、`internal/gateway/`、`internal/ports/inference.go`、`internal/k8s/`、`internal/webhook/`、`deployments/`、`helm/`、`web/src/stores/auth.ts` 与 `web/src/shared/api/client.ts`  
+> 审计范围：`/home/<deploy-user>/goproject/src/base` 的鉴权与多租户链路：`internal/auth/`、`internal/handler/`（认证/RBAC/限流/审计中间件与具体 handler）、`internal/logic/`（用户、角色、项目、API Key、导出、评测、推理、任务、训练、IDE 工作区、仓库）、`internal/store/`、`internal/config/`、`configs/`、`migrations/`、`internal/gateway/`、`internal/ports/inference.go`、`internal/k8s/`、`internal/webhook/`、`deployments/`、`helm/`、`web/src/stores/auth.ts` 与 `web/src/shared/api/client.ts`  
 > 审计方式：只读静态源码与部署配置审计（未修改任何源码）；定向测试基线已执行；对标文档与源码路径已逐一核验 HTTP 200。**未做动态渗透、数据库实跑 IDOR 复现或 K8s 集群侧验证**，文中“可利用”均指基于代码路径的静态可推导结论。
 
 ---

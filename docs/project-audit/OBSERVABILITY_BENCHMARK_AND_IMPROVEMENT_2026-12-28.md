@@ -2,7 +2,7 @@
 
 > 对标对象：Prometheus、Grafana、OpenTelemetry、Langfuse、Arize Phoenix  
 > 审计日期：2026-12-28  
-> 审计范围：`/home/cyl/goproject/src/base` 的可观测性模块（`internal/metrics/`、`internal/tracing/`、网关/Worker/审计/日志链路、Prometheus/Alertmanager/Grafana 部署与仪表盘）  
+> 审计范围：`/home/<deploy-user>/goproject/src/base` 的可观测性模块（`internal/metrics/`、`internal/tracing/`、网关/Worker/审计/日志链路、Prometheus/Alertmanager/Grafana 部署与仪表盘）  
 > 审计方式：只读源码与部署清单审计（未修改任何源码）；对标项目官方文档与 GitHub 源码路径已逐一核实可达（HTTP 200）；定向测试基线已执行
 
 ---

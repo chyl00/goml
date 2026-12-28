@@ -1,6 +1,6 @@
 # 风险登记册（RISK_REGISTER）
 
-- 审计基线：`/home/cyl/goproject/src/base`，`HEAD e4ffe35`，2026-12-28
+- 审计基线：`/home/<deploy-user>/goproject/src/base`，`HEAD e4ffe35`，2026-12-28
 - 排序：按严重程度 P0 → P1 → P2 → P3；同级别按对核心链路/安全的影响与修复紧迫度排序。
 - 统计：**P0 = 4，P1 = 12，P2 = 14，P3 = 3，合计 33 项**（其中标注“需进一步验证=是”的条目属于有源码线索但需运行/测试确认的风险，不写成既成 Bug）。
 - 评级定义沿用任务口径：
@@ -35,10 +35,10 @@
 - **具体问题**：
   1. `Dockerfile.runtime` 只 `COPY bin/server /server`，但 CI `docker-build` job 在独立 runner 上 checkout 后未构建 `bin/server`（`backend-lint` 所在 job 的产物不会保留），`docker build` 必失败。
   2. `deploy` job 未 `setup-go`/`setup-node`/`npm ci`，先 `go build` 后 `npx vite build`（顺序错误且缺前端依赖），rsync 排除 `web/dist`，远端 `docker compose ... --build server` 只复用刚构建的 `bin/server`。
-  3. `deploy` job 与 Makefile 硬编码旧主机 `10.105.2.60`（已送修停用）、私钥路径 `~/.ssh/id_ed25519xd`；CI 使用 `ssh-keyscan` + `StrictHostKeyChecking=no`，健康检查也固定旧 IP `http://10.105.2.60:8088/...`。
+  3. `deploy` job 与 Makefile 硬编码旧主机 `<prod-host>`（已送修停用）、私钥路径 `~/.ssh/id_ed25519xd`；CI 使用 `ssh-keyscan` + `StrictHostKeyChecking=no`，健康检查也固定旧 IP `http://<prod-host>:8088/...`。
 - **产生原因**：构建产物假设本地预构建 `bin/server`；发布脚本长期未随服务器迁移更新；CI 多 job 共享产物缺失；安全校验为省事关闭。
 - **可能影响的功能**：镜像发布、自动部署、线上服务可达性、部署链路安全性（MITM/错误主机）。
-- **修复建议**：`Dockerfile.runtime` 改为多阶段自行构建（或 CI 用 artifact 传递 `bin/server` 并在 build 前显式检查）；`deploy` 改为依赖统一 build job artifact、补齐 setup-node/go；服务器地址/用户/端口/key 改为 GitHub environment/secrets 变量（新主机 `10.105.2.240`）；移除 `StrictHostKeyChecking=no`，用固定 `known_hosts` 或 SSH host key 校验；健康检查 URL 同步参数化；Makefile deploy 读取环境变量并给出废弃警告或删除。
+- **修复建议**：`Dockerfile.runtime` 改为多阶段自行构建（或 CI 用 artifact 传递 `bin/server` 并在 build 前显式检查）；`deploy` 改为依赖统一 build job artifact、补齐 setup-node/go；服务器地址/用户/端口/key 改为 GitHub environment/secrets 变量（新主机 `<dev-host>`）；移除 `StrictHostKeyChecking=no`，用固定 `known_hosts` 或 SSH host key 校验；健康检查 URL 同步参数化；Makefile deploy 读取环境变量并给出废弃警告或删除。
 - **修复风险**：中；涉及 CI/CD 环境与远端主机变更，需先在测试环境验证部署流程；修改 secrets 名称需同步仓库配置。
 - **是否需要进一步验证**：是（在 CI 或本地干净目录分别执行 Dockerfile.runtime 构建、artifact 传递与部署 dry-run；确认当前生产主机/SSH key 配置）。
 

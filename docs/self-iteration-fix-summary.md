@@ -41,7 +41,7 @@
 ## 3. 最终验证命令与结果
 
 ```bash
-cd /home/cyl/goproject/src/base
+cd /home/<deploy-user>/goproject/src/base
 export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"
 
 go build ./...                                              # 通过

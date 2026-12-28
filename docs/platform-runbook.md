@@ -1,13 +1,13 @@
 # Mini ML Platform 本地开发、测试与一键启动命令集
 
-> 工作目录：`/home/cyl/goproject/src/base`（WSL Ubuntu）；以下命令在 WSL 中执行。  
+> 工作目录：`/home/<deploy-user>/goproject/src/base`（WSL Ubuntu）；以下命令在 WSL 中执行。  
 > 工具路径（本机实际环境）：Go `export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"`；Node `export PATH="$HOME/.nvm/versions/node/v24.18.1/bin:$PATH"`。  
 > 说明：`Makefile` 中个别旧目标（如 `helm-template` 路径、`deploy` 旧主机）属于既有台账 ISS-002 范围，本命令集给出当前仓库正确目录下的可执行命令。
 
 ## 1. 环境准备
 
 ```bash
-cd /home/cyl/goproject/src/base
+cd /home/<deploy-user>/goproject/src/base
 export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"
 export PATH="$HOME/.nvm/versions/node/v24.18.1/bin:$PATH"
 go version        # go1.26.x
@@ -197,7 +197,7 @@ helm upgrade --install mini-ml-platform ./helm \
   --set server.image.tag=<tag>
 ```
 
-> 注意：`Makefile` 的 `helm-template` 目标仍指向 `deployments/helm/...`（与当前根目录 `helm/` 不一致），`deploy` 目标仍含旧主机 `10.105.2.60`，属于既有问题台账 ISS-002，本轮未修改；请以上述命令为准。
+> 注意：`Makefile` 的 `helm-template` 目标仍指向 `deployments/helm/...`（与当前根目录 `helm/` 不一致），`deploy` 目标仍含旧主机 `<prod-host>`，属于既有问题台账 ISS-002，本轮未修改；请以上述命令为准。
 
 ## 6. 网关协议冒烟（需要 server + 网关 API Key）
 
@@ -225,7 +225,7 @@ curl -fsS "$BASE/v2/models/mlp-local/versions/v1/infer" \
 
 ```bash
 set -euo pipefail
-cd /home/cyl/goproject/src/base
+cd /home/<deploy-user>/goproject/src/base
 export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"
 go build ./...
 go test ./... -count=1

@@ -1,6 +1,6 @@
 # 代码质量与架构审计（CODE_QUALITY_AUDIT）
 
-- 审计对象：`/home/cyl/goproject/src/base`（Go 后端 + Vue 3 前端），`HEAD e4ffe35`，2026-12-28
+- 审计对象：`/home/<deploy-user>/goproject/src/base`（Go 后端 + Vue 3 前端），`HEAD e4ffe35`，2026-12-28
 - 审计方式：只读源码阅读 + `go list` 包依赖导出 + 静态 grep 证据核对；本轮**未运行**构建/测试（保持只读）
 - 问题字段说明：本文件按质量维度呈现证据；所有问题的标准登记字段（编号、级别、文件、函数、问题、原因、影响、修复建议、修复风险、是否需验证）以 `RISK_REGISTER.md` 中同编号条目为准（唯一事实源，避免多处口径漂移）。
 

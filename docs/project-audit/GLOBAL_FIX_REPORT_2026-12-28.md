@@ -1,6 +1,6 @@
 # Mini ML Platform 全局代码梳理与修复报告（2026-12-28）
 
-- 仓库：`/home/cyl/goproject/src/base`（基线 `HEAD e4ffe35`；工作区保留此前未提交改动，本轮未执行 `git reset/checkout`）
+- 仓库：`/home/<deploy-user>/goproject/src/base`（基线 `HEAD e4ffe35`；工作区保留此前未提交改动，本轮未执行 `git reset/checkout`）
 - 范围：Go 后端（`cmd/`、`internal/`、`tests/`）、Vue 前端（`web/`）、部署与 CI（`Makefile`、`deployments/`、`helm/`、`.github/workflows/`）、训练/推理 Python 组件（`training/`、`inference/`）
 - 方法：静态扫描 + 核心调用链人工走查 + 契约/架构门禁 + 单元/集成/前端构建回归验证
 
@@ -43,7 +43,7 @@ cmd/server ──► bootstrap ──► handler ──► logic ──► store
 |---|---|---|---|---|
 | P0-01 | `Makefile`（`build`/`test-unit`）；`.github/workflows/ci.yml`；`deployments/Dockerfile` | `web/embed.go` 强制嵌入 `web/dist`，但干净检出无 `dist`；Makefile 先 `go build` 后构建前端；Dockerfile 无 Node 阶段且 Go 版本不一致；CI `backend-lint` 在 `go vet` 前未构建前端 | Makefile `build` 改为先 `cd web && npm run build` 再 `CGO_ENABLED=0 go build -o bin/server ./cmd/server`，`test-unit` 改为 `-race` 全量；CI 在 `go vet` 与 `go test` 前均构建前端产物；Dockerfile 改为 Node 24 builder → Go 1.26 builder → 运行阶段 | 干净检出可构建服务单二进制与镜像，CI 步骤顺序自洽 |
 | P0-01/02 | `deployments/Dockerfile.runtime` | 仅 `COPY bin/server`，独立 CI runner 上必然失败 | 改为自包含多阶段构建（Node 构建前端 + Go 编译 + 运行阶段），不再依赖预构建 `bin/server` | `docker build -f deployments/Dockerfile.runtime .` 可独立完成 |
-| P0-02 | `Makefile`（`deploy`）；`.github/workflows/ci.yml`（`deploy` job） | 硬编码已下线主机 `10.105.2.60` 与私钥 `~/.ssh/id_ed25519xd`；CI 使用 `ssh-keyscan` + `StrictHostKeyChecking=no`；健康检查固定旧地址 | Makefile 改为必填 `DEPLOY_HOST`/`DEPLOY_PATH` 等变量校验；CI deploy 要求 `DEPLOY_HOST/DEPLOY_USER/DEPLOY_PATH/DEPLOY_HEALTH_URL` vars 与 `SSH_PRIVATE_KEY/SSH_KNOWN_HOSTS` secrets，`StrictHostKeyChecking=yes`，构建前端与 Go 二进制，健康检查走 `$DEPLOY_HEALTH_URL/healthz` 与 `/web/`；修复 CI YAML 冒号未引号导致解析失败 | 去除硬编码主机与弱校验，YAML 解析通过，发布参数可配置 |
+| P0-02 | `Makefile`（`deploy`）；`.github/workflows/ci.yml`（`deploy` job） | 硬编码已下线主机 `<prod-host>` 与私钥 `~/.ssh/id_ed25519xd`；CI 使用 `ssh-keyscan` + `StrictHostKeyChecking=no`；健康检查固定旧地址 | Makefile 改为必填 `DEPLOY_HOST`/`DEPLOY_PATH` 等变量校验；CI deploy 要求 `DEPLOY_HOST/DEPLOY_USER/DEPLOY_PATH/DEPLOY_HEALTH_URL` vars 与 `SSH_PRIVATE_KEY/SSH_KNOWN_HOSTS` secrets，`StrictHostKeyChecking=yes`，构建前端与 Go 二进制，健康检查走 `$DEPLOY_HEALTH_URL/healthz` 与 `/web/`；修复 CI YAML 冒号未引号导致解析失败 | 去除硬编码主机与弱校验，YAML 解析通过，发布参数可配置 |
 | P0-03 | `deployments/docker-compose.yml`；`helm/values.yaml`；`helm/templates/server-deployment.yaml`；`helm/templates/secret.yaml`；`internal/bootstrap/bootstrap.go` | 默认 Compose/Helm 缺少 `AUTH_SECRET`/`GATEWAY_API_KEYS` 导致启动校验失败；`extraEnv` 未渲染；bootstrap 残留不可达 dev 分支与错误日志 | Compose 注入非默认本地 `AUTH_SECRET`、`SCHEDULER_SIMULATE=true`、`GATEWAY_API_KEYS`；Helm 增加 `server.extraEnv`、`GATEWAY_API_KEYS`/`SCHEDULER_SIMULATE`、`secret.yaml` required；readiness/liveness 改为 `/readyz` `/healthz`；bootstrap 移除不可达分支并修正 Redis 降级日志 | 默认模板与配置校验对齐，启动日志不再误导；Compose/Helm values YAML 解析通过 |
 | P1-11 | `helm/values.yaml`（`configmap.simulate`）；`helm/templates/server-deployment.yaml`；`internal/scheduler/scheduler.go`（`wakePending`） | 旧 Helm 默认 `simulate: true` 会把真实 K8s Running 任务随机判完成；无 K8s 时 Pending 永不推进 | 旧 Helm 默认改为 `false`；仅 `scheduler.simulate=true` 时 `wakePending` 将无并发组 Pending 推进 Running 并入队 | 真实集群不被模拟器误判；本地演示模式 Pending 可推进 |
 | 其他 | `.github/workflows/ci.yml`；`deployments/docker-compose.yml`；`docs/openapi.yaml` | CI `backend-test` 缺少前端产物；OpenAPI 契约漂移 | 为 `backend-test` 补前端构建步骤；重新生成 `docs/openapi.yaml` | `go run ./cmd/openapi-gen -check` 通过 |

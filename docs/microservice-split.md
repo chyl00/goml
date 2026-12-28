@@ -1,6 +1,6 @@
 # 微服务拆分与数据归属方案
 
-- 项目：ML Platform（Go 后端 + Vue 3 WebUI，仓库 `/home/cyl/goproject/src/base`）
+- 项目：ML Platform（Go 后端 + Vue 3 WebUI，仓库 `/home/<deploy-user>/goproject/src/base`）
 - 文档版本：v2.0（取代仓库旧版 `docs/microservice-split.md`）
 - 日期：2026-12-28
 - 适用阶段：架构目标态设计 + 分阶段落地路线；**当前代码仍以模块化单体运行，尚未物理拆分为独立服务进程**

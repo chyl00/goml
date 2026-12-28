@@ -156,7 +156,7 @@ PG training_job 状态机 <─────────────────�
 | 对象存储 | MinIO（datasets / checkpoints / models / mlflow 四个 bucket） |
 | 可观测 | Prometheus（10 指标）+ Grafana（11 面板） |
 | 部署 | Docker Compose（本地）· 60 服务器 docker-compose.prod.yml（生产单机）· Helm Chart（集群） |
-| CI/CD | GitHub Actions（lint → 测试 → 构建 → 镜像 → rsync 部署 60 服务器；tag 触发多架构镜像 + Helm Chart 发布） |
+| CI/CD | GitHub Actions（lint → 测试 → 构建 → 镜像 → 60 服务器 self-hosted runner 部署：本机 rsync + 迁移 + compose + 监控重建 + 健康检查；tag 触发多架构镜像 + Helm Chart 发布） |
 
 ---
 
@@ -313,24 +313,42 @@ npm test         # vitest 单测
 启动后浏览器访问 **http://localhost:8080/web** 即可打开 Web UI 控制台（前端已 go:embed 内嵌，无需额外部署）。
 开发模式可用 `npm run dev`（vite dev server，代理 `/api/v1` 与 `/web`）。
 
+> **当前开发机实际情况**：后端在 WSL Ubuntu 用 Go 1.26 + `vendor/` 开发与测试；Windows 侧 Node 22（CI 使用 Node 24，可在 Windows 侧执行 `npm test` / `npm run build`）；本机 Docker Desktop 未启用 WSL integration 且未启动，因此本地不跑完整 Compose 栈，容器/数据库/监控联调统一在 60 服务器执行。Playwright E2E 不写死内网地址：`E2E_BASE_URL=http://<prod-host>:8088 npm run test:e2e`（默认 `http://localhost:8088`）。
+
 **配置**：`configs/config.yml` 为默认值，优先级 **环境变量 > config.yml > 默认值**（viper 表驱动绑定 70+ 项 env，如 `DB_HOST`、`REDIS_ADDR`、`AUTH_SECRET`、`MINIO_ENDPOINT` 等，`config.EffectiveLines()` 启动回显关键开关生效值）。生产环境启动防呆：弱口令 / 匿名网关 / 模拟调度直接拒绝启动。
 
 ### 60 服务器生产部署
 
-生产单机部署在 **60 服务器**（GPU 推理宿主，编排文件 `deployments/docker-compose.prod.yml`，端口 **8088**）。生产环境变量必须显式提供（`.env` 或 shell），缺失时 compose 直接报错而非回退弱默认值：
+生产单机部署在 **60 服务器**（GPU 推理宿主，编排文件 `deployments/docker-compose.prod.yml`，端口 **8088**）。当前已统一到规范布局：部署根目录为 **`/home/<deploy-user>/goproject`**（不要再把仓库同步到 `~/goproject/deployments`，否则会形成 `deployments/deployments` 嵌套旧副本）。`.env` 位于部署根下的 `deployments/.env`（权限 600）；Compose 命令统一显式传入 `--env-file deployments/.env`，避免依赖不同 Compose 版本的默认 `.env` 加载位置。生产环境变量必须显式提供，缺失时 compose 直接报错：
 
 ```bash
-# 必需环境变量（示例）
-export POSTGRES_PASSWORD=<强口令>
-export AUTH_SECRET=<长随机串>
-export GATEWAY_API_KEYS=<网关 API Key>
-export MINIO_ROOT_USER=<MinIO 用户> MINIO_ROOT_PASSWORD=<MinIO 口令>
-export GRAFANA_ADMIN_USER=<Grafana 用户> GRAFANA_ADMIN_PASSWORD=<Grafana 口令>
-
-docker compose -f deployments/docker-compose.prod.yml up -d
+# deployments/.env 必需环境变量（示例，chmod 600；模板见 deployments/.env.example）
+POSTGRES_PASSWORD=<强口令>
+AUTH_SECRET=<长随机串>
+GATEWAY_API_KEYS=<网关 API Key>
+MINIO_ROOT_USER=<MinIO 用户>
+MINIO_ROOT_PASSWORD=<MinIO 口令>
+GRAFANA_ADMIN_USER=<Grafana 用户>
+GRAFANA_ADMIN_PASSWORD=<Grafana 口令>
+OBSERVABILITY_METRICS_TOKEN=<随机长串，Prometheus 抓取 /metrics 用>
+# 可选：vLLM 模型目录（--profile llm 时使用）；云端 Provider Key 按需填写
+VLLM_MODEL_DIR=/home/<deploy-user>/vLLM-Qwen/models
+DASHSCOPE_API_KEY=
+ARK_API_KEY=
 ```
 
-**部署栈**（全部容器仅绑 `127.0.0.1`，由宿主机反代对外）：
+手动首次部署 / 迁移（统一使用 `--env-file deployments/.env`，避免 Compose 自动加载 `.env` 的位置歧义）：
+
+```bash
+cd /home/<deploy-user>/goproject
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build server
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps server -migrate=all
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d server
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana
+```
+
+**部署栈**（数据库/Redis/MinIO/MLflow/Prometheus/Alertmanager/Grafana 绑定 `127.0.0.1`；`compute-server` 当前 compose 绑定 `0.0.0.0:8088`，如需仅本机访问请改为 `127.0.0.1:8088:8088` 并前置宿主机反代/防火墙）：
 
 | 服务 | 端口 | 说明 |
 |---|---|---|
@@ -339,22 +357,67 @@ docker compose -f deployments/docker-compose.prod.yml up -d
 | compute-redis (redis:7) | 6379 | 队列 / 限流 / 配额原子计数 / 终态缓存 |
 | mlflow-server | 5000 | MLflow Tracking（PG backend + MinIO artifact），独立 `mlflow` 库由 `mlflow-db-init` 幂等创建 |
 | mlflow-minio | 9000/9001 | 对象存储：datasets / checkpoints / models / mlflow 四 bucket（bucket 由宿主机 `mc` 预创建） |
-| compute-prometheus | 9090 | 指标抓取（`prometheus.prod.yml`，15d 保留） |
+| compute-prometheus | 9090 | 指标抓取（`prometheus.prod.yml`，15d 保留；Bearer 读取 `deployments/.prometheus_metrics_token`） |
 | compute-alertmanager | 9093 | 告警路由（`alerting-rules.yml` 规则挂载） |
 | compute-grafana | 3000 | 大盘自动导入（provisioning），匿名关闭 |
 
-**GPU 推理（vLLM，本地 qwen-7b）**：60 服务器未装 nvidia-container-toolkit（CDI 不可用），vLLM 走设备透传 + 宿主驱动库挂载；模型目录 `/home/cyl/vLLM-Qwen/models` 只读挂载。GPU 与 wangtao 进程共享，`--gpu-memory-utilization 0.72` + `--enforce-eager` 规避显存挤占。模型下载较重，按需启动：
+**GPU 推理（vLLM，本地 qwen-7b）**：60 服务器未装 nvidia-container-toolkit（CDI 不可用），vLLM 走设备透传 + 宿主驱动库挂载；模型目录 `/home/<deploy-user>/vLLM-Qwen/models` 只读挂载（由 `.env` 的 `VLLM_MODEL_DIR` 配置）。GPU 与同机其他 GPU 进程共享，`--gpu-memory-utilization 0.72` + `--enforce-eager` 规避显存挤占。模型下载较重，按需启动：
 
 ```bash
-docker compose -f deployments/docker-compose.prod.yml --profile llm up -d
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml --profile llm up -d
 curl -sf http://127.0.0.1:8001/v1/models   # 期望返回 qwen-7b
 ```
 
-平台侧 `configs/config.yml` 推理 provider 默认走 60 服务器本地 vLLM（OpenAI 兼容，模型别名 `qwen-7b`），免费 AI 辅助默认模型即它。
+平台侧 `configs/config.yml` 推理 provider 默认走 60 服务器本地 vLLM（OpenAI 兼容，模型别名 `qwen-7b`），免费 AI 辅助默认模型即它。vLLM 是可选 `llm` profile，不随核心栈启动；未启动时 Prometheus 的 `vllm:8000` target down / `AIAssistVLLMDown` 告警属于预期状态，按需启动后自动恢复。
 
-**CI 自动部署链路**（`.github/workflows/ci.yml`）：push `main` → lint/测试/镜像全绿 → rsync 产物到 `DEPLOY_HOST`（GitHub 仓库变量，SSH 严格 host key 校验）→ `docker compose -f deployments/docker-compose.prod.yml up -d --build server` → 30 次轮询 `/healthz` + `/web/` 健康检查，失败即报错。本地等价操作：`make deploy DEPLOY_HOST=<host> DEPLOY_PATH=<远程项目根>`（主机/用户/私钥必须 env 注入，禁止硬编码）。
+**CI/CD（方案 A：60 服务器 self-hosted runner）**：
 
-**集群部署（Helm，tag 触发）**：`git tag v0.2.0 && git push origin v0.2.0` → [release.yml](file:///home/cyl/goproject/src/base/.github/workflows/release.yml) 构建多架构镜像（amd64/arm64）推 GHCR + 打包 Helm Chart 推 OCI 仓库 + GitHub Release 附件。
+GitHub 托管的 `ubuntu-latest` runner 无法访问内网 `<prod-host>`；deploy job 改为在 60 服务器本机的 **self-hosted runner** 上执行，由 60 主动出站连接 GitHub，无需公网暴露 SSH。
+
+一次性注册（在 60 服务器上以部署用户 `<deploy-user>` 操作）：
+
+1. 确认 60 已安装 `docker`、`docker compose` v2、`rsync`、`curl`，且 `<deploy-user>` 在 `docker` 组（`groups <deploy-user>` 应包含 docker；如新加入需重新登录/重启 runner）。
+2. 打开 GitHub 仓库 **Settings → Actions → Runners → New self-hosted runner**，选择 Linux / x64，按页面提示下载并解压 runner 到 `/home/<deploy-user>/actions-runner`。
+3. 使用页面生成的 registration token 注册（token 有时效，不要写入仓库）：
+   ```bash
+   cd /home/<deploy-user>/actions-runner
+   ./config.sh --url https://github.com/chyl00/goml --token <RUNNER_TOKEN> \
+     --name t640-deploy-60 --labels ml-platform-deploy --work _work
+   sudo ./svc.sh install <deploy-user>
+   sudo ./svc.sh start
+   ```
+   workflow 通过 labels `[self-hosted, linux, x64, ml-platform-deploy]` 精确匹配该 runner。
+4. GitHub 仓库 **Settings → Secrets and variables → Actions → Variables** 配置：
+   - `DEPLOY_PATH`（**必填**，无默认值）：60 上的仓库根目录，例如 `/home/<deploy-user>/goproject`；不能是旧嵌套路径 `.../deployments`。
+   - `DEPLOY_HEALTH_URL`（可选，默认 `http://127.0.0.1:8088`）。
+   - 原 `DEPLOY_HOST`、`DEPLOY_USER`、`SSH_PRIVATE_KEY`、`SSH_KNOWN_HOSTS` 仅旧远程 SSH 部署用，方案 A 下 deploy job 不再读取。
+5. 若从旧布局迁移：把旧嵌套位置的 `.env` 复制到规范位置并补充指标 token（当前 60 已于 2026-12-28 完成迁移，规范路径已就绪）：
+   ```bash
+   cp -a /home/<deploy-user>/goproject/deployments/deployments/.env /home/<deploy-user>/goproject/deployments/.env
+   chmod 600 /home/<deploy-user>/goproject/deployments/.env
+   # 在 .env 中加入 OBSERVABILITY_METRICS_TOKEN=<随机长串>
+   # 如启用 vLLM profile，再加入 VLLM_MODEL_DIR=/home/<deploy-user>/vLLM-Qwen/models
+   ```
+   迁移完成后，旧嵌套目录 `/home/<deploy-user>/goproject/deployments/deployments` 与旧代码副本应删除，避免两份代码/两份 `.env` 同时存在。
+
+`deploy` job 实际执行流程（`main` 分支 push 自动触发）：
+
+1. 校验本机 `docker`、`docker compose`、`rsync` 及 `DEPLOY_PATH`（拒绝以 `/deployments` 结尾的旧嵌套路径）；
+2. 本机 rsync 同步源码到 `$DEPLOY_PATH`（`--delete` 清理远端陈旧文件；排除 `.env`、`deployments/.prometheus_metrics_token`、`docs/`、`inference/`、`training/`、`bin/` 等）；
+3. 从 `.env` 的 `OBSERVABILITY_METRICS_TOKEN` 生成 `deployments/.prometheus_metrics_token`（权限 644，仅本机 Prometheus 容器可读）；为空时给出 warning，`/metrics` 按 fail-closed 保持 403；
+4. `docker compose --env-file deployments/.env ... up -d --wait postgres redis` → `build server` → `run --rm --no-deps server -migrate=all`；
+5. `up -d server`，并 `up -d --force-recreate prometheus alertmanager grafana` 让监控配置/端口绑定/告警规则生效；
+6. 30 次轮询 `$DEPLOY_HEALTH_URL/healthz` 与 `/web/`。
+
+注意：手动部署时也需要先生成指标 token 文件，否则 Prometheus 无法读取 `credentials_file`：
+
+```bash
+cd /home/<deploy-user>/goproject
+printf '%s' "$OBSERVABILITY_METRICS_TOKEN" > deployments/.prometheus_metrics_token
+chmod 644 deployments/.prometheus_metrics_token
+```
+
+**发布标签（Release，tag 触发）**：`git tag v0.2.0 && git push origin v0.2.0` → [release.yml](.github/workflows/release.yml) 构建多架构镜像（amd64/arm64）推 GHCR + 打包 Helm Chart 推 OCI 仓库 + GitHub Release 附件。
 
 ```bash
 helm upgrade --install mcp helm/ -n compute --create-namespace
@@ -422,7 +485,7 @@ helm upgrade --install mcp helm/ -n compute --create-namespace
 | POST | `/v1/chat/completions` | API Key | OpenAI 兼容推理入口（多厂商路由/灰度/重试熔断/SSE/配额/成本） |
 | GET | `/v1/models` | API Key | OpenAI 兼容模型列表（合并本地 Running 服务与云厂商目录） |
 | GET | `/healthz` `/readyz` | — | 存活/就绪探针（免鉴权；就绪检查 DB） |
-| GET | `/metrics` | — | Prometheus 指标（免鉴权） |
+| GET | `/metrics` | Bearer Token | Prometheus 指标；production 配置 `OBSERVABILITY_METRICS_TOKEN` 后必须带正确 Bearer（缺失/错误返回 401），未配置 token 时 fail-closed 返回 403；Prometheus 使用 `deployments/.prometheus_metrics_token` 认证 |
 
 <details>
 <summary>提交任务示例</summary>

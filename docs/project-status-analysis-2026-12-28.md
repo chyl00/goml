@@ -1,6 +1,6 @@
 # 项目现状分析报告
 
-> 项目：`/home/cyl/goproject/src/base`（Go 后端 + Vue 3 WebUI 的机器学习平台）  
+> 项目：`/home/<deploy-user>/goproject/src/base`（Go 后端 + Vue 3 WebUI 的机器学习平台）  
 > 报告日期：2026-12-28  
 > 代码基线：`main` 分支 HEAD `e4ffe35`（`fix(web): 侧边栏选中样式不随页面切换 — 改用 selected-keys`）；工作区另有 **136 个已修改路径、60 个未跟踪路径**，尚未提交。  
 > 分析口径：只读静态扫描 + 依赖/路由/契约/迁移统计 + 现有测试与构建命令复核；本轮未修改任何源码。  
@@ -12,7 +12,7 @@
 
 该项目是一个功能面完整的**模块化单体（Modular Monolith）机器学习平台**，覆盖身份认证、任务与定时调度、训练、模型版本、推理网关、在线 IDE、治理审计等业务域，并以 Vue 3 提供 26 个页面。模块边界、接口契约与工程基础设施已经具备较好的基础，但当前处于“**能力已铺开、交付闭环未收口**”的阶段，主要矛盾集中在四类问题：
 
-1. **交付链不可复现（P0）**：前端嵌入依赖 `web/dist`，但该目录被 Git 忽略；CI 的 `go build`、Docker 镜像构建与部署 job 均未按正确顺序构建前端，干净环境无法稳定产出可运行二进制/镜像；部署脚本仍指向旧服务器 `10.105.2.60` 且关闭 SSH 主机密钥校验。
+1. **交付链不可复现（P0）**：前端嵌入依赖 `web/dist`，但该目录被 Git 忽略；CI 的 `go build`、Docker 镜像构建与部署 job 均未按正确顺序构建前端，干净环境无法稳定产出可运行二进制/镜像；部署脚本仍指向旧服务器 `<prod-host>` 且关闭 SSH 主机密钥校验。
 2. **上一版架构目标未闭环（P1）**：`proto/`、`gen/`、`internal/grpcx` 已就绪（8 个 gRPC service、136 个 RPC），但生产代码无一处引用，仍是单进程 `cmd/server`；事件总线为 Redis Pub/Sub best-effort，缺少 Outbox；“可拆分微服务”目前只完成了契约与设计，不是已实现能力。
 3. **核心可靠性存在缺口（P1）**：批量推理使用进程内 goroutine，无 `recover`、无重启恢复、超时后复用同一个 ctx 写回状态，存在批次永久 `pending` 风险；Redis 故障时限流、并发配额 fail-open；登录限流为单进程内存态。
 4. **前端与可维护性债（P2）**：IDE 视图 1,904 行、仓库视图 830 行；CodeMirror 全部语言静态导入导致 702.56 kB chunk（gzip 246.86 kB）触发 Vite 体积告警；Store 接口 158 个方法、20 处 `any`；`gateway.go` 1,401 行；部分关键运行时包无单测，Playwright 用例 `web/e2e-ui` 未被 Git 跟踪且未接入 CI。
@@ -306,7 +306,7 @@ flowchart TB
 | 单进程运行 | `cmd/server/main.go`（29 行）→ `internal/bootstrap.Run`（237 行） | 所有 7 个业务域同进程；`bootstrap` 负责 DB/Redis/迁移/K8s/队列/worker/gateway 装配；`web` 以 `//go:embed all:dist` 嵌入二进制 |
 | 本地/开发 | `Makefile`、`go test`、`vite dev` | `go:embed all:dist` 要求 `web/dist` 预先存在；干净 checkout 不满足 |
 | 容器运行时 | `deployments/Dockerfile.runtime`（拷贝预构建 `bin/server`）、`deployments/Dockerfile`（多阶段构建） | `Dockerfile.runtime` 依赖外部先建构二进制；`Dockerfile` 使用 `golang:1.25` 低于 `go.mod` 的 `go 1.26.0`，且 `.dockerignore` 排除 `web/dist`、构建阶段未执行前端构建 |
-| CI/CD | `.github/workflows/ci.yml`（backend-lint/test、frontend、docker-build、deploy）、`release.yml` | `backend-lint` 先 `go build` 未构建前端；`docker-build` 未构建 `bin/server`；deploy job 缺 `setup-go`/`setup-node`/`npm ci`，且构建顺序 `go build` 在 `vite build` 前；部署目标硬编码 `cyl@10.105.2.60`、`~/.ssh/id_ed25519xd`、`StrictHostKeyChecking=no` |
+| CI/CD | `.github/workflows/ci.yml`（backend-lint/test、frontend、docker-build、deploy）、`release.yml` | `backend-lint` 先 `go build` 未构建前端；`docker-build` 未构建 `bin/server`；deploy job 缺 `setup-go`/`setup-node`/`npm ci`，且构建顺序 `go build` 在 `vite build` 前；部署目标硬编码 `<deploy-user>@<prod-host>`、`~/.ssh/<deploy-key>`、`StrictHostKeyChecking=no` |
 | Kubernetes/Helm | 根 `helm/`（`mini-compute-platform` v0.4.0）与 `deployments/helm/mini-ml-platform/`（`mini-ml-platform` v1.0.0） | 双 Chart 并存：CRD、migrate、rbac、告警模板只在根 Chart；`Makefile helm-template` 指向 deployments 下 Chart，`release.yml` 打包根 Chart；根 Chart 默认 `DB_PASSWORD: postgres`、`AUTH_SECRET: ""`，探针均指向 `/metrics` |
 | 可观测性 | `/metrics`、`/healthz`、`/readyz`、`tracing`、审计日志 | 健康端点已实现但 Helm 探针未使用；`tracing` 与 `metrics` 无单测；`grpcx` 未接入，无跨服务追踪 |
 

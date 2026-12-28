@@ -3,7 +3,7 @@
 > 日期：2026-12-28  
 > 视角：数据平台工程师 + 源码级逐项调试  
 > 项目：Mini ML Platform（Go + go-zero 后端 / Vue 3.5 + Ant Design Vue 4.2 前端）  
-> 仓库：`/home/cyl/goproject/src/base`  
+> 仓库：`/home/<deploy-user>/goproject/src/base`  
 > 任务性质：只读源码核查与对标调试，**未修改代码、未编译、未运行测试、未连接外部服务**  
 > 证据边界：百炼能力依据公开产品能力及仓库既有调研 `docs/project-audit/BAILIAN_GAP_MAP_2026-12-28.md:22`；本项目结论全部来自当前工作区源码，精确到 `文件:行号`。
 
@@ -145,7 +145,7 @@
 - 无数据集上传/预览/清洗/版本、知识库/切片/Embedding/检索、数据标注相关测试（对应代码不存在）；`go.mod` 无 Parquet/Arrow/向量/对象存储 SDK 依赖，导入这些能力时需补 mock 单测与集成测试。
 
 **改造后建议验证：**
-1. 后端：WSL `/home/cyl/goproject/src/base` 执行 `gofmt`、`go build ./...`、`go vet ./...`、`go test ./...`；前端 `web/` 执行 `npm test`、`vue-tsc --noEmit`（或项目脚本）、`npm run build`。
+1. 后端：WSL `/home/<deploy-user>/goproject/src/base` 执行 `gofmt`、`go build ./...`、`go vet ./...`、`go test ./...`；前端 `web/` 执行 `npm test`、`vue-tsc --noEmit`（或项目脚本）、`npm run build`。
 2. 数据集：依次上传 JSONL/CSV/Parquet 样本（含坏行/空文件/超大文件/重复上传）验证 Schema、统计、预览、错误定位与 SHA-256 去重；验证项目隔离、预签名过期、删除版本与审计；验证 `experiment_data` 绑定 `dataset_version_id` 后血缘边可查。
 3. 清洗/导出：dry-run 与执行结果对比；清洗生成新版本不覆盖源版本；JSONL/Parquet 导出后用 Python `pyarrow`/标准库校验文件数、行数、schema、sha256 与源版本一致；MinIO 重连/重启导出任务恢复与 TTL 清理。
 4. 知识库/检索（若落地）：上传 Markdown/PDF/TXT → 解析/切片数/Schema 正确 → ingestion 失败重试幂等 → 纯向量/混合检索 TopK 命中目标切片且返回引用 → 删除文档后检索不到 → 跨项目/KB 越权被拒；rerank 超时降级并记录 warning；指标口径正确。

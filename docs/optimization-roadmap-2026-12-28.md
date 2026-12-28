@@ -1,6 +1,6 @@
 # 优化实施路线图
 
-> 项目：`/home/cyl/goproject/src/base`（Go 后端 + Vue 3 WebUI）  
+> 项目：`/home/<deploy-user>/goproject/src/base`（Go 后端 + Vue 3 WebUI）  
 > 编制日期：2026-12-28（周一）  
 > 依据文档：《项目现状分析报告_2026-12-28.md》《问题汇总清单_2026-12-28.md》（ISS-001 ~ ISS-027）《架构迭代方案_2026-12-28.md》  
 > 说明：本路线图为**建议实施计划**，涉及的所有代码改动均尚未执行（当前仅完成盘点、诊断与方案设计）。日期为计划基线，可按实际资源与节假日顺延。
@@ -71,7 +71,7 @@ gantt
 |---|---|---|---|---:|---|
 | **P0-1** | 基线审计与提交：核对 136 modified + 60 untracked，按主题拆分提交（proto/gen、swagger/契约、前端对齐、测试/CI、工具脚本），清理或单独提交废弃文件；打基线 tag | 干净工作区；`v0.5.0-alpha.1` 前置提交；变更清单说明 | `git status --porcelain` 为空；`git log` 可按主题审阅；未跟踪的 `gen/`、`internal/grpcx`、`web/e2e-ui` 等已纳入版本管理（`web/e2e-ui` 最迟 Phase 2 纳入，但需在基线清单说明） | 0.5 pd | 先备份当前工作区（patch/bundle），禁止直接 reset |
 | **P0-2** | 构建与流水线修复：新增统一 `make build`/`make test`（`npm ci && vite build` → `go build`）；修复 `ci.yml` 各 job 的 Go/Node 安装顺序与依赖；改造 `deployments/Dockerfile` 为 Node + Go 多阶段；`Dockerfile.runtime` 归档或改为 CI 构建产物；`.dockerignore` 允许 `web/dist` 进入构建上下文 | 新 `Makefile` 目标；修复后的 `ci.yml`、`deployments/Dockerfile`；构建说明 | 模拟干净 clone（无 `web/dist`）执行 `make build` 成功；`docker build -f deployments/Dockerfile .` 成功且容器 `/healthz`、`/web/` 可访问；CI `backend`/`frontend`/`docker` 全绿；`go test ./...` 不再因缺 `dist` 失败 | 2 pd | P0-1 |
-| **P0-3** | 部署参数化与安全：`Makefile`/`ci.yml` 移除旧主机、旧密钥路径、`StrictHostKeyChecking=no`；改用 `vars`/`secrets`（`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_PATH`、`DEPLOY_SSH_KEY`、`KNOWN_HOSTS`）；deploy job 使用已推送镜像/产物并冒烟 `/healthz`、`/readyz`、`/web/` | 参数化部署脚本；deploy job；部署 runbook 更新 | 全仓 grep 无 `10.105.2.60`、`id_ed25519xd`、`StrictHostKeyChecking=no`；在测试环境/预发环境完成一次部署与冒烟；失败时流水线告警 | 1.5 pd | P0-2 |
+| **P0-3** | 部署参数化与安全：`Makefile`/`ci.yml` 移除旧主机、旧密钥路径、`StrictHostKeyChecking=no`；改用 `vars`/`secrets`（`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_PATH`、`DEPLOY_SSH_KEY`、`KNOWN_HOSTS`）；deploy job 使用已推送镜像/产物并冒烟 `/healthz`、`/readyz`、`/web/` | 参数化部署脚本；deploy job；部署 runbook 更新 | 全仓 grep 无 `<prod-host>`、`id_ed25519xd`、`StrictHostKeyChecking=no`；在测试环境/预发环境完成一次部署与冒烟；失败时流水线告警 | 1.5 pd | P0-2 |
 | **P0-4** | 单一 Helm Chart：以根 `helm/` 为唯一真源，吸收 migrations 下 Chart 必要模板（如 ingress/mlflow 经评审），旧 Chart 归档/移除；修 `values.yaml`（无默认弱口令/空 secret，支持 `existingSecret`/`required`）；探针改为 `startup/readiness/liveness` 使用 `/healthz`、`/readyz`；`Makefile helm-template` 与 `release.yml` 同源；版本由 tag 注入 | 合并后的 `helm/`；`helm/values.dev.example.yaml`；Chart README；`release.yml` 更新 | 仓库仅 1 套在用 Chart；`helm lint helm` 通过；`helm template` 正常值成功、缺 secret 时给出明确错误；探针路径断言正确；断 DB 时 readiness 变为失败（集成或单元测试） | 1.5 pd | P0-1 |
 | **P0-5** | 工具链与镜像治理：`deployments/Dockerfile` 的 `golang:1.25` 统一为 `go.mod` 要求的 1.26；`go mod tidy` 并修复 `grpc`/`protobuf` 的 `indirect` 标记与必要的 vendor 包；固定 protoc/插件版本并让 CI 无 protoc 时失败或自动安装；生产 compose/values 镜像去 `:latest`，tag 用版本 sha/digest | 更新后的 `go.mod/go.sum`、Dockerfile、CI protoc 步骤、镜像版本策略 | `go mod tidy` 无 diff；Docker 构建使用 `golang:1.26`；CI protoc 检查不可被静默跳过；`deployments/docker-compose.prod.yml` 与 Helm 无 `:latest`；release 打包 Chart 的 image tag = tag | 1 pd | P0-2 |
 | **P0-6** | 配置与文档收口：删除 `bootstrap.go` 过期 dev 免鉴权分支/注释，补空 secret fail-fast 启动测试；建立 `docs/README.md` 索引，给旧审计文档加归档标记；本次四份文档登记为 2026-12-28 基线 | 清理后的 `bootstrap.go` + 测试；`docs/README.md`；归档标注 | `go test ./internal/bootstrap ./internal/config` 通过；空 secret 启动失败测试通过；`docs/README.md` 能区分当前基线与历史归档 | 0.5 pd | P0-1 |

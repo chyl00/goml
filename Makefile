@@ -54,19 +54,22 @@ build:
 helm-template:
 	helm template deployments/helm/mini-ml-platform/ --debug
 
-# 部署：主机/用户/私钥必须通过环境变量显式注入，禁止硬编码生产地址
+# 部署（手动应急通道，优先使用 GitHub Actions 方案 A self-hosted runner）
+# 主机/用户/路径/私钥必须通过环境变量显式注入，禁止硬编码生产地址
 DEPLOY_HOST ?=
-DEPLOY_USER ?= cyl
+DEPLOY_USER ?=
 DEPLOY_SSH_KEY ?= ~/.ssh/id_ed25519
 DEPLOY_PATH ?=
-deploy: build
+deploy:
 	@test -n "$(DEPLOY_HOST)" || (echo "ERROR: DEPLOY_HOST is required (e.g. make deploy DEPLOY_HOST=<host>)" >&2; exit 1)
+	@test -n "$(DEPLOY_USER)" || (echo "ERROR: DEPLOY_USER is required" >&2; exit 1)
 	@test -n "$(DEPLOY_PATH)" || (echo "ERROR: DEPLOY_PATH is required (remote project root)" >&2; exit 1)
-	rsync -avz --exclude '.git' --exclude 'web/node_modules' --exclude 'web/dist' \
-	  --exclude 'docs/' --exclude 'inference/' --exclude 'training/' \
+	rsync -avz --delete --exclude '.git' --exclude 'web/node_modules' --exclude 'web/dist' \
+	  --exclude 'web/tsconfig.tsbuildinfo' --exclude 'docs/' --exclude 'inference/' \
+	  --exclude 'training/' --exclude 'deployments/loadtest/' --exclude 'bin/' \
+	  --exclude 'deployments/.env' --exclude 'deployments/.prometheus_metrics_token' \
 	  -e "ssh -i $(DEPLOY_SSH_KEY)" ./ $(DEPLOY_USER)@$(DEPLOY_HOST):$(DEPLOY_PATH)/
-	ssh -i $(DEPLOY_SSH_KEY) $(DEPLOY_USER)@$(DEPLOY_HOST) \
-	  'cd $(DEPLOY_PATH) && docker compose -f deployments/docker-compose.prod.yml up -d --build server'
+	ssh -i $(DEPLOY_SSH_KEY) $(DEPLOY_USER)@$(DEPLOY_HOST) 'set -euo pipefail; cd "$(DEPLOY_PATH)"; test -f deployments/.env; token=$$(sed -n "s/^OBSERVABILITY_METRICS_TOKEN=//p" deployments/.env | tail -n 1 | tr -d "\r" || true); printf "%s" "$$token" > deployments/.prometheus_metrics_token; chmod 644 deployments/.prometheus_metrics_token; docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis; docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build server; docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps server -migrate=all; docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d server; docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana'
 
 clean:
 	rm -rf bin/ web/dist/

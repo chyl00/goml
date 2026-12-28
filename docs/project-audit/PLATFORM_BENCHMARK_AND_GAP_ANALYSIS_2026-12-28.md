@@ -1,6 +1,6 @@
 # ML 平台（mini-ml-platform）全模块对标分析与差距整改方案
 
-> 分析对象：`/home/cyl/goproject/src/base`（WSL Ubuntu，HEAD `e4ffe35`，工作区含历史未提交改动，本次为只读架构审计，不修改代码）
+> 分析对象：`/home/<deploy-user>/goproject/src/base`（WSL Ubuntu，HEAD `e4ffe35`，工作区含历史未提交改动，本次为只读架构审计，不修改代码）
 > 分析日期：2026-12-28
 > 对标范围：AWS SageMaker / AWS Batch / Google Vertex AI / Azure ML / Databricks（取设计思想）；Kubeflow / Argo Workflows / MLflow / Ray / Flyte / ClearML / LiteLLM / Temporal / JupyterHub / code-server / Dagu（取架构模式）
 > 结论口径：P0 = 阻塞可用性 / 生产上线；P1 = 核心能力与生产级关键缺口；P2 = 体验、扩展性与治理增强；P3 = 锦上添花与工程卫生
@@ -157,6 +157,6 @@
 
 ## 6. 核实依据与审计边界
 
-- 代码事实来自对当前工作区 `/home/cyl/goproject/src/base`（HEAD `e4ffe35`，含未提交改动）的只读遍历：`internal/handler`、`internal/logic`（30+ 文件）、`internal/store`、`internal/gateway`、`internal/provider`、`internal/scheduler`、`internal/worker`、`internal/queue`、`internal/limiter`、`internal/ratelimit`、`internal/k8s`、`internal/mlflow`、`internal/cron`、`internal/eventbus`、`internal/webhook`、`internal/auth`、`internal/bootstrap`、`internal/config`、`web/src/views`（29 个）、`web/src/shared`、`web/src/router`、`helm/`、`deployments/`、`.github/workflows/ci.yml`、`Makefile`。
+- 代码事实来自对当前工作区 `/home/<deploy-user>/goproject/src/base`（HEAD `e4ffe35`，含未提交改动）的只读遍历：`internal/handler`、`internal/logic`（30+ 文件）、`internal/store`、`internal/gateway`、`internal/provider`、`internal/scheduler`、`internal/worker`、`internal/queue`、`internal/limiter`、`internal/ratelimit`、`internal/k8s`、`internal/mlflow`、`internal/cron`、`internal/eventbus`、`internal/webhook`、`internal/auth`、`internal/bootstrap`、`internal/config`、`web/src/views`（29 个）、`web/src/shared`、`web/src/router`、`helm/`、`deployments/`、`.github/workflows/ci.yml`、`Makefile`。
 - 已核实并纠偏的既有审计结论（本次不再当作现状）：多阶段 Dockerfile/CI 构建顺序已修复；Helm 探针已改 `/healthz` `/readyz` 且 `AUTH_SECRET`/`GATEWAY_API_KEYS` 已 `required`；派发失败已释放名额并 `FailDispatch`；`useSSEStream`/`useFormModal`/前端 API 超时与 Playground 流式已在上一轮落地；`runDriftSensor` 已存在（但仅内存基线 + prompt 长度）。
 - 未做运行态压测/崩溃恢复测试；本报告为静态代码与配置审计 + 架构对标，优先级为工程建议，具体排期需结合人力与上线窗口调整。

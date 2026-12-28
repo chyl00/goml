@@ -532,7 +532,7 @@ ai:
 
 ```bash
 export PATH="$HOME/.nvm/versions/node/v24.18.1/bin:$PATH"
-cd /home/cyl/goproject/src/base/web
+cd /home/<deploy-user>/goproject/src/base/web
 ./node_modules/.bin/vue-tsc -b --force
 ./node_modules/.bin/vitest run       # 15 个测试文件，66 个用例
 ./node_modules/.bin/vite build
@@ -544,7 +544,7 @@ cd /home/cyl/goproject/src/base/web
 
 ```bash
 export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"
-cd /home/cyl/goproject/src/base
+cd /home/<deploy-user>/goproject/src/base
 go build ./...
 go vet ./internal/...
 go test -race ./internal/...

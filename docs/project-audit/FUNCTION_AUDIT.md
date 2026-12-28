@@ -1,6 +1,6 @@
 # 功能完整性审计（FUNCTION_AUDIT）
 
-- 审计对象：`/home/cyl/goproject/src/base`，`HEAD e4ffe35`，2026-12-28
+- 审计对象：`/home/<deploy-user>/goproject/src/base`，`HEAD e4ffe35`，2026-12-28
 - 判定口径：
   - **已实现**：入口（路由/前端）→ 业务逻辑 → 数据持久化/外部动作链路完整，本轮未发现阻断性缺陷；
   - **部分实现**：主流程存在，但缺少关键分支/异常闭环/重启恢复/校验；

@@ -4,7 +4,7 @@
 import { test, expect, request } from '@playwright/test'
 import { loginAs } from './helpers'
 
-const BASE = 'http://10.105.2.60:8088'
+const BASE = process.env.E2E_BASE_URL || 'http://localhost:8088'
 
 test.describe('用户流 4：Playground 推理', () => {
   test('qwen-7b 推理返回真实模型输出', async ({ page, request }) => {

@@ -2,7 +2,7 @@
 
 > 日期：2026-12-28  
 > 项目：`mini-ml-platform`（Go + go-zero 后端 / Vue 3.5 + Ant Design Vue 4.2 前端）  
-> 仓库：`/home/cyl/goproject/src/base`（WSL Ubuntu，HEAD `e4ffe35`，工作区保留历史未提交改动）  
+> 仓库：`/home/<deploy-user>/goproject/src/base`（WSL Ubuntu，HEAD `e4ffe35`，工作区保留历史未提交改动）  
 > 任务性质：只读源码调研与差距分析；**本轮未修改任何业务代码、未执行编译或提交**  
 > 证据边界：阿里云百炼为闭源商业平台，百炼侧能力依据公开控制台/文档（见既有调研 `docs/project-audit/MAAS_RESEARCH_AND_MIGRATION_2026-12-28.md` §2.1）；本项目侧均以当前工作区源码为准，精确到 `文件:行号`。
 

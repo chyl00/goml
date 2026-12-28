@@ -1,7 +1,7 @@
 # Mini ML Platform 代码架构调整方案
 
 > 版本：v1.0（2026-12-27）  
-> 范围：Go 后端 `internal/` + Vue 3 前端 `web/src/`，仓库路径 `/home/cyl/goproject/src/base`（WSL Ubuntu）  
+> 范围：Go 后端 `internal/` + Vue 3 前端 `web/src/`，仓库路径 `/home/<deploy-user>/goproject/src/base`（WSL Ubuntu）  
 > 关联文档：[重复代码扫描基线](./duplicate-scan-baseline.md)、[改造后扫描报告](./duplicate-scan-after.md)、[公共模块使用规范与治理流程](./SHARED_MODULE_GUIDELINES.md)、[公共模块变更记录](./SHARED_MODULE_CHANGELOG.md)
 
 ## 1. 改造目标与结果摘要

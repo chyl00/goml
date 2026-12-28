@@ -2,7 +2,7 @@
 
 > 对标对象：GitHub Codespaces、Gitpod、code-server、JupyterHub、Replit  
 > 审计日期：2026-12-28  
-> 审计范围：`/home/cyl/goproject/src/base` 的 Web IDE 模块（`web/src/views/IdeView.vue` + workspaces + repos，联动后端 `handler/logic/store/model/proto`、迁移、路由、AI 助手与训练提交链路）  
+> 审计范围：`/home/<deploy-user>/goproject/src/base` 的 Web IDE 模块（`web/src/views/IdeView.vue` + workspaces + repos，联动后端 `handler/logic/store/model/proto`、迁移、路由、AI 助手与训练提交链路）  
 > 审计方式：只读源码审计（未修改任何源码）；对标项目官方文档与 GitHub 源码路径已逐一核实可达（HTTP 200）；定向后端单测基线通过
 
 ---

@@ -1,6 +1,6 @@
 # 架构迭代方案
 
-> 项目：`/home/cyl/goproject/src/base`（Go 后端 + Vue 3 WebUI）  
+> 项目：`/home/<deploy-user>/goproject/src/base`（Go 后端 + Vue 3 WebUI）  
 > 方案日期：2026-12-28  
 > 输入依据：《项目现状分析报告_2026-12-28.md》《问题汇总清单_2026-12-28.md》（ISS-001 ~ ISS-027）  
 > 定位：**架构级迭代设计**，不是已完成实现。文中“现状”与“目标”严格区分；不在本轮修改源码。

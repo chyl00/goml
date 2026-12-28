@@ -1,6 +1,6 @@
 # 接口一致性对齐校验报告
 
-- 项目：ML Platform（Go 后端 + Vue 3 WebUI，仓库 `/home/cyl/goproject/src/base`）
+- 项目：ML Platform（Go 后端 + Vue 3 WebUI，仓库 `/home/<deploy-user>/goproject/src/base`）
 - 文档版本：v2.0（取代仓库旧版 `docs/api-alignment-report.md`）
 - 日期：2026-12-28
 - 状态：本轮代码修复、契约重生成与自动化验证均已完成；改动位于工作区，尚未提交 Git

@@ -1,6 +1,6 @@
 # 任务调度模块对标分析与改进方案（2026-12-28）
 
-> 分析范围：`/home/cyl/goproject/src/base` 的 `internal/scheduler/scheduler.go`、`internal/store/task.go`，并联动检查 `internal/worker/worker.go`、`internal/k8s/job.go`、`internal/k8s/controller.go`、`internal/k8s/training_controller.go`、`internal/store/training.go`、`training/train.py`、`internal/util/backoff.go`、`internal/model/task.go`、`internal/logic/tasklogic.go`
+> 分析范围：`/home/<deploy-user>/goproject/src/base` 的 `internal/scheduler/scheduler.go`、`internal/store/task.go`，并联动检查 `internal/worker/worker.go`、`internal/k8s/job.go`、`internal/k8s/controller.go`、`internal/k8s/training_controller.go`、`internal/store/training.go`、`training/train.py`、`internal/util/backoff.go`、`internal/model/task.go`、`internal/logic/tasklogic.go`
 > 对标：Argo Workflows（main）、Kubeflow Training Operator（v1.9.0；`github.com/kubeflow/training-operator` 当前 301 重定向到 `kubeflow/trainer`，路径以 v1.9.0 tag 为准）、AWS Batch（闭源托管服务，参考 `aws/aws-sdk-go-v2/service/batch` 公开 API 模型与官方概念）、Ray（master）
 > 说明：本次为只读源码分析，未修改任何文件；行号以当前工作区源码为准。
 

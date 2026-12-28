@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   GO_VERSION: '1.26'
   NODE_VERSION: '24'
@@ -124,72 +128,74 @@ jobs:
             -t mini-ml/mlflow:latest \
             deployments/mlflow/
 
-  # ==================== 部署（仅 main 分支） ====================
+  # ==================== 部署（仅 main 分支；方案 A：60 服务器 self-hosted runner） ====================
+  # 说明：GitHub 托管 runner 无法访问内网 <prod-host>；本 job 在 60 服务器本机 runner 上执行，
+  # 无需 SSH/rsync 跨公网。runner 由仓库维护者在 60 上注册为 service（见 README「60 服务器生产部署」）。
   deploy:
-    name: Deploy
-    runs-on: ubuntu-latest
+    name: Deploy (self-hosted 60)
+    runs-on: [self-hosted, linux, x64, ml-platform-deploy]
     needs: [docker-build]
     if: github.ref == 'refs/heads/main'
     env:
-      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
-      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      # 由仓库 Variables 配置（如 /home/<deploy-user>/goproject）；不要在仓库中写死个人路径
       DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
-      DEPLOY_HEALTH_URL: ${{ vars.DEPLOY_HEALTH_URL }}
+      DEPLOY_HEALTH_URL: ${{ vars.DEPLOY_HEALTH_URL || 'http://127.0.0.1:8088' }}
     steps:
       - uses: actions/checkout@v4
       - name: Validate deploy configuration
-        env:
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
-          for v in DEPLOY_HOST DEPLOY_USER DEPLOY_PATH DEPLOY_HEALTH_URL; do
-            test -n "${!v:-}" || { echo "::error::$v repository variable is required"; exit 1; }
-          done
-          test -n "$SSH_PRIVATE_KEY" || { echo "::error::SSH_PRIVATE_KEY secret is required"; exit 1; }
-          test -n "$SSH_KNOWN_HOSTS" || { echo "::error::SSH_KNOWN_HOSTS secret is required (do not disable host key checking)"; exit 1; }
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          cache-dependency-path: web/package-lock.json
-      - name: Build web assets
-        working-directory: web
-        run: |
-          npm ci
-          npm run build
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-      - name: Build server binary
-        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/server ./cmd/server
-      - name: Configure SSH (strict host key verification)
-        env:
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          test -n "$DEPLOY_PATH" || { echo "::error::DEPLOY_PATH is required (repo root on 60, e.g. /home/<deploy-user>/goproject)"; exit 1; }
+          test -n "$DEPLOY_HEALTH_URL" || { echo "::error::DEPLOY_HEALTH_URL is required"; exit 1; }
+          case "$DEPLOY_PATH" in
+            */deployments)
+              echo "::error::DEPLOY_PATH=$DEPLOY_PATH looks like the legacy nested deployments directory; set it to the repository root (e.g. /home/<deploy-user>/goproject)"
+              exit 1
+              ;;
+          esac
+          command -v docker >/dev/null 2>&1 || { echo "::error::docker is required on the self-hosted runner"; exit 1; }
+          docker compose version >/dev/null 2>&1 || { echo "::error::docker compose v2 is required on the self-hosted runner"; exit 1; }
+          command -v rsync >/dev/null 2>&1 || { echo "::error::rsync is required on the self-hosted runner"; exit 1; }
+      - name: Sync source to deploy directory
         run: |
           set -euo pipefail
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
-          chmod 600 ~/.ssh/id_deploy
-          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/known_hosts
-      - name: Rsync release
-        run: |
-          set -euo pipefail
-          rsync -avz \
+          mkdir -p "$DEPLOY_PATH"
+          rsync -avz --delete \
             --exclude '.git' --exclude 'web/node_modules' --exclude 'web/dist' \
             --exclude 'web/tsconfig.tsbuildinfo' --exclude 'docs/' \
-            --exclude 'inference/' --exclude 'training/' \
-            --exclude 'deployments/mlflow/' --exclude 'deployments/prometheus.yml' \
-            --exclude 'deployments/grafana/' --exclude 'deployments/loadtest/' \
-            -e "ssh -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes" \
-            ./ "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/"
-      - name: Restart services
+            --exclude 'inference/' --exclude 'training/' --exclude 'deployments/loadtest/' \
+            --exclude 'bin/' --exclude 'deployments/.env' --exclude 'deployments/.prometheus_metrics_token' \
+            ./ "$DEPLOY_PATH/"
+          test -f "$DEPLOY_PATH/deployments/docker-compose.prod.yml" || { echo "::error::$DEPLOY_PATH/deployments/docker-compose.prod.yml not found after sync"; exit 1; }
+          test -f "$DEPLOY_PATH/deployments/.env" || { echo "::error::$DEPLOY_PATH/deployments/.env is required on 60 (copy from legacy deployments/deployments/.env if migrating)"; exit 1; }
+      - name: Prepare Prometheus metrics token file
         run: |
-          ssh -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            "$DEPLOY_USER@$DEPLOY_HOST" \
-            "cd '$DEPLOY_PATH' && docker compose -f deployments/docker-compose.prod.yml up -d --build server"
+          set -euo pipefail
+          ENV_FILE="$DEPLOY_PATH/deployments/.env"
+          TOKEN_FILE="$DEPLOY_PATH/deployments/.prometheus_metrics_token"
+          token=$(grep -E '^OBSERVABILITY_METRICS_TOKEN=' "$ENV_FILE" | tail -n 1 | cut -d= -f2- | tr -d '\r' || true)
+          if [ -n "$token" ]; then
+            printf '%s' "$token" > "$TOKEN_FILE"
+            chmod 644 "$TOKEN_FILE"
+            echo "metrics token file prepared for Prometheus bearer auth"
+          else
+            : > "$TOKEN_FILE"
+            chmod 644 "$TOKEN_FILE"
+            echo "::warning::OBSERVABILITY_METRICS_TOKEN is empty in $ENV_FILE; /metrics stays fail-closed (403) until set"
+          fi
+      - name: Build server image and apply database migrations
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_PATH"
+          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis
+          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build server
+          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps server -migrate=all
+      - name: Restart platform and monitoring services
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_PATH"
+          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d server
+          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana
       - name: Health check
         run: |
           set -euo pipefail

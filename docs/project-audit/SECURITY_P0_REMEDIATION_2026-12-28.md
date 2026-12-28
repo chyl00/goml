@@ -1,7 +1,7 @@
 # 安全对标 P0 整改与回归测试迭代报告
 
 **日期**：2026-12-28  
-**仓库**：`/home/cyl/goproject/src/base`（mini-ml-platform）  
+**仓库**：`/home/<deploy-user>/goproject/src/base`（mini-ml-platform）  
 **依据**：上一轮《鉴权与多租户安全对标分析与改进方案_2026-12-28.md》总表 P0 = S-01～S-05  
 **范围口径**：P0 直接修复源码并回归测试；P1（S-06～S-13）仅给出最小可行改造方案（MVP），不改代码；P2/P3（S-14～S-17）仅记录。本轮未改前端，因此未执行 `npm run build`。
 
@@ -112,7 +112,7 @@
 
 ## 4. 验证结果
 
-执行环境：WSL Ubuntu，Go 1.26.0，仓库 `/home/cyl/goproject/src/base`。
+执行环境：WSL Ubuntu，Go 1.26.0，仓库 `/home/<deploy-user>/goproject/src/base`。
 
 | 命令 | 结果 |
 |---|---|

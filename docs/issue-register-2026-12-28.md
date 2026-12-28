@@ -1,6 +1,6 @@
 # 项目问题汇总清单（问题台账）
 
-> 项目：`/home/cyl/goproject/src/base`  
+> 项目：`/home/<deploy-user>/goproject/src/base`  
 > 台账日期：2026-12-28  
 > 代码基线：`main@e4ffe35` + 工作区 136 modified / 60 untracked（以下问题均以当前工作区源码为准）  
 > 配套文档：《项目现状分析报告_2026-12-28.md》《架构迭代方案_2026-12-28.md》《优化实施路线图_2026-12-28.md》
@@ -65,7 +65,7 @@
 | ID | 类型 / 模块 | 问题描述与影响范围 | 严重等级 | 根因 | 源码证据 | 建议动作（路线图阶段） |
 |---|---|---|---|---|---|---|
 | **ISS-001** | 构建发布 / CI、Docker、Web 嵌入 | **干净环境无法完成 Go 构建与镜像发布。** `web/embed.go` 以 `//go:embed all:dist` 嵌入前端，但 `web/dist/` 被 Git 忽略且在 `.dockerignore` 中被排除；CI `backend-lint` 直接 `go build` 未先构建前端；`docker-build` job 直接构建 `Dockerfile.runtime`，该文件 `COPY bin/server` 但 job 未先生成二进制；`deploy` job 缺失 `setup-go`/`setup-node`/`npm ci`，且 `go build` 早于 `vite build`；`deployments/Dockerfile` 多阶段构建也无前端构建步骤。影响：新克隆仓库、CI、release 镜像均无法稳定产出可运行产物，所有发布结论不可信。 | **P0** | 构建步骤未收敛为单一可复现流水线；前端产物由宿主机构建后隐式嵌入 Go 二进制，Dockerfile 之间契约不一致（一个依赖预构建二进制，一个依赖被忽略的 `dist`）。 | `web/embed.go:11`；`.gitignore`（`web/dist/`）；`.dockerignore`；`.github/workflows/ci.yml:37,87-101,107-143`；`deployments/Dockerfile:3-13`；`deployments/Dockerfile.runtime:7` | **Phase 0**：统一 `make build`（`npm ci && vite build` → `go build`）；CI 所有 job 显式构建前端；Dockerfile 改多阶段（Node build + Go build），`.dockerignore` 允许 `web/dist` 或不依赖宿主 dist；删除/改造 `Dockerfile.runtime` 为拉取 CI 产物。验收：模拟干净 clone 一条命令产出二进制与镜像。 |
-| **ISS-002** | 部署运维 / 安全 | **部署目标硬编码旧服务器且关闭 SSH 主机密钥校验。** `Makefile` 与 `ci.yml` 写死 `cyl@10.105.2.60`、`~/.ssh/id_ed25519xd`、`/home/cyl/goproject/`；CI 使用 `ssh-keyscan -H 10.105.2.60` 与 `StrictHostKeyChecking=no`；当前新服务器为 `10.105.2.240`，旧机 `10.105.2.60` 已送修。影响：main 分支推送会部署失败或打到错误主机；关闭主机密钥校验存在中间人风险；部署脚本无法按环境切换。 | **P0** | 部署地址、路径、密钥路径写死在脚本与 CI 中，未参数化为仓库变量/Secrets；旧环境配置未清理。 | `Makefile:59-63`；`.github/workflows/ci.yml:122-143` | **Phase 0**：部署主机/用户/路径/端口改为 `vars`/`secrets`（如 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_PATH`、`DEPLOY_SSH_KEY`）；`known_hosts` 使用受信 Secrets 或固定指纹，删除 `StrictHostKeyChecking=no`；部署 job 先完成构建与镜像推送，再远端拉取；更新 runbook。验收：仓库全文 grep 无 `10.105.2.60`、`id_ed25519xd`、`StrictHostKeyChecking=no`。 |
+| **ISS-002** | 部署运维 / 安全 | **部署目标硬编码旧服务器且关闭 SSH 主机密钥校验。** `Makefile` 与 `ci.yml` 写死 `<deploy-user>@<prod-host>`、`~/.ssh/<deploy-key>`、`/home/<deploy-user>/goproject/`；CI 使用 `ssh-keyscan -H <prod-host>` 与 `StrictHostKeyChecking=no`；当前新服务器为 `<dev-host>`，旧机 `<prod-host>` 已送修。影响：main 分支推送会部署失败或打到错误主机；关闭主机密钥校验存在中间人风险；部署脚本无法按环境切换。 | **P0** | 部署地址、路径、密钥路径写死在脚本与 CI 中，未参数化为仓库变量/Secrets；旧环境配置未清理。 | `Makefile:59-63`；`.github/workflows/ci.yml:122-143` | **Phase 0**：部署主机/用户/路径/端口改为 `vars`/`secrets`（如 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_PATH`、`DEPLOY_SSH_KEY`）；`known_hosts` 使用受信 Secrets 或固定指纹，删除 `StrictHostKeyChecking=no`；部署 job 先完成构建与镜像推送，再远端拉取；更新 runbook。验收：仓库全文 grep 无 `<prod-host>`、`id_ed25519xd`、`StrictHostKeyChecking=no`。 |
 
 ### 3.2 P1 — 高优先级（核心闭环）
 

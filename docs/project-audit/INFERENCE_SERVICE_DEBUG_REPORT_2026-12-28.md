@@ -3,7 +3,7 @@
 > 日期：2026-12-28  
 > 视角：推理平台 SRE + 源码级逐项调试  
 > 项目：`mini-ml-platform`（Go + go-zero 后端 / Vue 3.5 + Ant Design Vue 4.2 前端）  
-> 仓库：`/home/cyl/goproject/src/base`  
+> 仓库：`/home/<deploy-user>/goproject/src/base`  
 > 任务性质：只读源码调试，**本轮未修改任何代码、未执行构建/测试、未连接 K8s 集群**  
 > 证据边界：百炼侧依据公开产品能力与既有调研 `docs/project-audit/BAILIAN_GAP_MAP_2026-12-28.md`、`MAAS_RESEARCH_AND_MIGRATION_2026-12-28.md` 等；本项目侧结论全部以当前工作区源码为准，精确到 `文件:行号`。
 
@@ -167,7 +167,7 @@
 - 前端无 `InferenceView` 组件测试（创建表单字段、发布/回滚/扩缩容行为）；无 dashboard/告警规则指标名校验测试。
 
 **建议验证命令（本轮未执行，供改造后回归）：**
-1. 后端：`go test ./...`、`go vet ./...`、`go build ./...`（WSL `/home/cyl/goproject/src/base`）。
+1. 后端：`go test ./...`、`go vet ./...`、`go build ./...`（WSL `/home/<deploy-user>/goproject/src/base`）。
 2. 前端：`npm test`、`npm run build` 或项目约定的 `vue-tsc`/`vitest`/`vite build`（`web/`）。
 3. 规则/看板：`promtool check rules deployments/alerting-rules.yml`、`helm template ... | promtool check rules -`；校验 dashboard 引用的指标名均存在于 `metrics.go` 注册表。
 4. 集成冒烟：kind/minikube 创建 k8s 推理服务→CRD/Deployment/Service 生成→健康探针生效→Ready；发布新版本观察滚动更新与快照；Scale/自动伸缩/冷却；NodePort 变更后 Service 端口一致；网关仅对 Running 服务路由；构造 5xx/高延迟验证 canary 门禁与审计。
