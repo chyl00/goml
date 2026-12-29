@@ -264,4 +264,4 @@ groups:
           service: ai-assist
         annotations:
           summary: "Free AI assist web search is degrading"
-          description: "More than 3 web search failures/empty results in 15 minutes; AI assist falls back to model-only answers. Check DuckDuckGo endpoint reachability and ai.webSearchTimeoutSeconds."
+          description: "More than 3 web search failures/empty results in 15 minutes; AI assist falls back to model-only answers. Check Bing search endpoint reachability and ai.webSearchTimeoutSeconds."

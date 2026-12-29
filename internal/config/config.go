@@ -275,7 +275,7 @@ type AIConfig struct {
 	PerUserDailyTokens      int      `yaml:"perUserDailyTokens" json:"perUserDailyTokens"`           // 每用户每日 token 预算（0=不限）
 	RequestTimeoutSeconds   int      `yaml:"requestTimeoutSeconds" json:"requestTimeoutSeconds"`     // 单次 LLM 调用超时（秒，0=继承网关 provider 超时）
 	WebSearchEnabled        bool     `yaml:"webSearchEnabled" json:"webSearchEnabled"`               // 是否允许 AI 助手联网检索
-	WebSearchEndpoint       string   `yaml:"webSearchEndpoint" json:"webSearchEndpoint"`             // 搜索入口（默认 DuckDuckGo HTML）
+	WebSearchEndpoint       string   `yaml:"webSearchEndpoint" json:"webSearchEndpoint"`             // 搜索入口（默认 Bing RSS）
 	WebSearchTimeoutSeconds int      `yaml:"webSearchTimeoutSeconds" json:"webSearchTimeoutSeconds"` // 搜索超时（默认 8s）
 }
 
@@ -540,7 +540,7 @@ func Load() (*Config, error) {
 	viper.SetDefault("ai.perUserDailyTokens", 200000)
 	viper.SetDefault("ai.requestTimeoutSeconds", 90)
 	viper.SetDefault("ai.webSearchEnabled", true)
-	viper.SetDefault("ai.webSearchEndpoint", "https://html.duckduckgo.com/html/")
+	viper.SetDefault("ai.webSearchEndpoint", "https://cn.bing.com/search")
 	viper.SetDefault("ai.webSearchTimeoutSeconds", 8)
 	viper.SetDefault("training.namespace", "")
 	viper.SetDefault("training.timeoutSeconds", 3600)

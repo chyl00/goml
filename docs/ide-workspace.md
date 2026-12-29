@@ -45,7 +45,7 @@
 │   ├─ iderepositorylogic.go   仓库隔离、文件校验、commit/diff/rollback、运行与训练任务同步         │
 │   ├─ ide_helpers.go          路径规范化、LCS 行级 diff、实验启动脚本与 TrainingJob 构造          │
 │   ├─ aiassistlogic.go        动作校验、提示词组装、多轮历史、模型解析、降级 warning               │
-│   └─ ai_websearch.go         DuckDuckGo HTML 检索与结果解析（失败降级）                         │
+│   └─ ai_websearch.go         Bing RSS 检索与结果解析（失败降级，兼容 DDG）                       │
 │ store/ide.go + store/task.go  PostgreSQL 持久化（repo_commit.snapshot、user_ai_provider 等）     │
 └──────────────┬──────────────────────────────┬──────────────────────────────┬──────────────────┘
                ▼                              ▼                              ▼
@@ -57,7 +57,7 @@
 1. **文件保存**：`IdeView` → `PUT /api/v1/repos/:id/file?path=...` → `IDERepositoryLogic.SaveFileAt`（归属校验 + `normalizeRepoPath` + 1MB 限制）→ `store.SaveRepoFile`（UPSERT）。
 2. **提交与差异**：`POST .../commits` → 读取仓库全部文件生成 `snapshot`（path → content）→ `CreateCommitSnapshot`（sha256 前 12 位 hash、parent 链、自动计算 added/modified/deleted，无变化返回 `ErrNoChanges`）。`GET .../commits/:hash/diff` 对比父快照，`buildFileDiff` 产出逐行 `equal/add/del`。回滚 = 恢复工作区文件 + 追加一条新 commit，不改写历史。
 3. **实验运行**：`POST .../experiment-runs` → 校验 repo 归属与运行 ID 幂等 → 取指定 commit 快照（或工作区）→ `buildExperimentLaunch` 将代码 base64 内联到 `sh -c`，在 `/workspace` 还原并注入 `MODEL_WEIGHT` / `IDE_RUN_ID` / `IDE_REPO_ID` / 自定义 env，超参写入训练配置 YAML → 调用 `TrainingLogic.Submit` 创建真实训练任务并回填 `trainingJobId` → 之后读取/列表时从训练任务同步状态与诊断信息。
-4. **AI 辅助**：`POST /api/v1/ai/assist` → 校验动作与长度限制 → 可选联网检索（DuckDuckGo HTML，失败仅写 warning 不阻塞）→ 组装 system/user/history 消息 → 通过推理网关真实调用 LLM → 返回代码建议、解释、模型、token/成本、来源与警告。
+4. **AI 辅助**：`POST /api/v1/ai/assist` → 校验动作与长度限制 → 可选联网检索（默认 Bing RSS，失败仅写 warning 不阻塞）→ 组装 system/user/history 消息 → 通过推理网关真实调用 LLM → 返回代码建议、解释、模型、token/成本、来源与警告。
 
 ---
 
@@ -219,7 +219,7 @@ ai:
   perUserDailyTokens: 200000                  # 每用户每日 token 预算
   requestTimeoutSeconds: 90                   # 单次 LLM 调用超时（秒）
   webSearchEnabled: true                      # 是否允许联网检索
-  webSearchEndpoint: "https://html.duckduckgo.com/html/"
+  webSearchEndpoint: "https://cn.bing.com/search"
   webSearchTimeoutSeconds: 8                  # 单次检索超时（秒）
 ```
 
@@ -500,7 +500,7 @@ ai:
 ```
 
 - 校验：动作须为 7 种之一；除 `generate/chat/search` 外 `code` 必填；`search` 需 `prompt` 或 `context`；`code` ≤64KB；`temperature` ∈ [0,2]；`maxTokens` ∈ [0,8192]（0 用默认值）；`history` 角色仅 `user/assistant`，最多 12 条且总字节 ≤32KB；`model` 必须在网关模型目录中解析成功，否则 `422`/对应错误。
-- 联网检索：`webSearch=true` 且服务端 `ai.webSearchEnabled=true` 时，在回答前检索网页（默认 DuckDuckGo HTML，最多 5 条）；检索失败不报错，写入 `warnings` 并降级为普通回答；`search` 动作或显式联网时使用检索结果上下文。
+- 联网检索：`webSearch=true` 且服务端 `ai.webSearchEnabled=true` 时，在回答前检索网页（默认 Bing RSS，最多 5 条）；检索失败不报错，写入 `warnings` 并降级为普通回答；`search` 动作或显式联网时使用检索结果上下文。
 - 响应 `200`：
 
 ```json
@@ -525,7 +525,7 @@ ai:
   "models": [ { "id": "qwen-7b", "capabilities": ["chat"], "contextWindow": 4096, "providers": ["vllm"], "hasLocal": true } ],
   "providers": [ { "name": "vllm", "type": "openai-compatible", "baseUrl": "http://vllm:8000", "hasKey": true, "disabled": false, "configured": true } ],
   "webSearchEnabled": true,
-  "webSearchEndpoint": "https://html.duckduckgo.com/html/",
+  "webSearchEndpoint": "https://cn.bing.com/search",
   "maxCodeBytes": 65536,
   "maxContextBytes": 8192
 }
@@ -570,7 +570,7 @@ make arch-check
 1. **运行代码体量**：实验运行将代码以 base64 内联进 `sh -c` 在容器 `/workspace` 还原，受单文件 128KB、总代码 256KB 限制；超出会返回 `422`，需精简代码或改为外部挂载方案。
 2. **仓库文件体量**：仓库单文件上限 1MB，适用于脚本与配置；大权重、大数据集应存放在对象存储/数据集目录，通过 `modelWeight` 或数据集路径引用。
 3. **版本控制范围**：当前为线性快照历史 + 回滚追加提交，不支持分支/合并/远程 push/pull；仓库删除后的恢复依赖数据库备份。
-4. **AI 联网检索**：默认使用 DuckDuckGo HTML 端点，无需 API Key；受网络环境影响时可能失败并返回 warning；生产环境可配置内网搜索网关或设置 `webSearchEnabled: false`。
+4. **AI 联网检索**：默认使用 Bing 搜索 RSS 输出（`https://cn.bing.com/search`，自动附加 `q` 与 `format=rss`），无需 API Key；仍兼容旧 DuckDuckGo HTML 端点配置；受网络环境影响时可能失败并返回 warning；生产环境可配置内网搜索网关或设置 `webSearchEnabled: false`。
 5. **AI 模型可用性**：AI 助手依赖推理网关已注册模型与已配置供应商；若未配置任何可用供应商，请求会返回明确错误；密钥只从服务端环境变量读取。
 6. **前端构建体积**：CodeMirror 6 及语言包使 `IdeView` 产物 chunk 约 778KB，Vite 会给出体积 warning，但不影响构建与运行；后续可通过路由级懒加载与语言包按需加载优化。
 7. **多租户边界**：普通用户仅能访问自己的 workspace 及下属仓库；`admin` 可跨用户访问。运行 ID 为全局幂等键，跨仓库复用会被拒绝。
@@ -587,7 +587,7 @@ make arch-check
 | 实验运行返回 422 | 未找到入口文件/未配置 command；代码超过 128KB/256KB；env key 非法；workers/gpu/超时越界 | 按提示调整运行配置或入口文件 |
 | 运行记录创建但状态为 failed | 训练任务提交失败（如镜像/K8s 不可用） | 打开运行详情查看 `result.error` |
 | AI 请求报模型错误 | 请求的模型别名未在 `gateway.models` 注册或供应商未配置 | 检查 `/ai/assist/config` 返回的模型/供应商标记与 `configs/config.yml` |
-| 联网检索无结果但有 warning | DuckDuckGo 端点不可达或解析失败 | 检查服务端外网/代理与 `webSearchEndpoint`，或关闭开关 |
+| 联网检索无结果但有 warning | Bing 端点不可达、返回非 RSS 内容或解析失败 | 检查服务端外网/代理与 `webSearchEndpoint`，或关闭开关 |
 | 前端构建出现 chunk 体积 warning | CodeMirror 及语言包体积较大 | 功能不受影响，可后续优化拆包 |
 
 ---

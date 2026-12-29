@@ -212,8 +212,8 @@ ai:
   perUserConcurrency: 2 # 每用户并发上限（避免单用户占满网关并发槽；0=不限）
   perUserDailyTokens: 200000 # 每用户每日 token 预算（prompt+completion；0=不限）
   requestTimeoutSeconds: 90 # 单次 LLM 调用超时（秒，0=继承网关 provider 超时）
-  webSearchEnabled: true # 是否允许 AI 助手联网检索（检索 DuckDuckGo HTML 入口，失败自动降级）
-  webSearchEndpoint: "https://html.duckduckgo.com/html/" # 搜索入口地址
+  webSearchEnabled: true # 是否允许 AI 助手联网检索（默认 Bing RSS 入口，失败自动降级）
+  webSearchEndpoint: "https://cn.bing.com/search" # 搜索入口地址（Bing 自动附加 format=rss；也兼容 DuckDuckGo HTML 端点）
   webSearchTimeoutSeconds: 8 # 单次检索超时（秒）
 
 # 分布式追踪（OpenTelemetry）

@@ -2,6 +2,7 @@ package logic
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,29 @@ import (
 
 	"base/internal/types"
 )
+
+const sampleBingRSS = `<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel><title>必应：pytorch weights_only</title>
+<item>
+  <title>&lt;b&gt;PyTorch&lt;/b&gt; Docs</title>
+  <link>https://pytorch.org/docs/stable/</link>
+  <description>Learn &amp; use PyTorch&ensp;tensors &middot; GPU</description>
+</item>
+<item>
+  <title>Example Guide</title>
+  <link>https://example.org/guide?x=1</link>
+  <description>Second snippet</description>
+</item>
+<item>
+  <title>Duplicate</title>
+  <link>https://pytorch.org/docs/stable/</link>
+  <description>duplicate should be dropped</description>
+</item>
+<item>
+  <title>Bad link</title>
+  <link>javascript:alert(1)</link>
+  <description>bad should be dropped</description>
+</item>
+</channel></rss>`
 
 const sampleSearchHTML = `<html><body>
 <div class="result">
@@ -166,10 +190,92 @@ func TestDefaultWebSearchErrors(t *testing.T) {
 		t.Fatalf("expected invalid endpoint error")
 	}
 
-	// 默认 endpoint 为空字符串时回退到 DuckDuckGo 地址（用取消的 ctx 避免真实外网请求）
+	// 默认 endpoint 为空字符串时回退到 Bing 地址（用取消的 ctx 避免真实外网请求）
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := defaultWebSearch(ctx, "", "q", 3); err == nil {
 		t.Fatalf("expected canceled context error")
+	}
+}
+
+func TestParseBingRSS(t *testing.T) {
+	sources, err := parseBingRSS([]byte(sampleBingRSS), 5)
+	if err != nil {
+		t.Fatalf("parseBingRSS error: %v", err)
+	}
+	if len(sources) != 2 {
+		t.Fatalf("len(sources) = %d, want 2: %#v", len(sources), sources)
+	}
+	if sources[0].Title != "PyTorch Docs" || sources[0].URL != "https://pytorch.org/docs/stable/" || sources[0].Snippet != "Learn & use PyTorch tensors · GPU" {
+		t.Fatalf("unexpected first source: %#v", sources[0])
+	}
+	if sources[1].Title != "Example Guide" || sources[1].URL != "https://example.org/guide?x=1" || sources[1].Snippet != "Second snippet" {
+		t.Fatalf("unexpected second source: %#v", sources[1])
+	}
+	limited, err := parseBingRSS([]byte(sampleBingRSS), 1)
+	if err != nil || len(limited) != 1 || limited[0].URL != sources[0].URL {
+		t.Fatalf("maxResults=1 unexpected: sources=%#v err=%v", limited, err)
+	}
+	if _, err := parseBingRSS([]byte("<html>blocked</html>"), 5); err == nil {
+		t.Fatalf("expected parse error for non-RSS body")
+	}
+	empty, err := parseBingRSS([]byte(`<?xml version="1.0"?><rss version="2.0"><channel></channel></rss>`), 5)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("empty rss got sources=%#v err=%v", empty, err)
+	}
+}
+
+func TestDecodeBingURL(t *testing.T) {
+	encoded := "a1" + base64.RawURLEncoding.EncodeToString([]byte("https://example.com/bing?x=1"))
+	cases := []struct {
+		href string
+		want string
+	}{
+		{"https://example.com/docs", "https://example.com/docs"},
+		{"https://www.bing.com/ck/a?u=" + encoded + "&ntb=1", "https://example.com/bing?x=1"},
+		{"//example.com/no-scheme", "https://example.com/no-scheme"},
+		{"javascript:alert(1)", ""},
+		{"ftp://example.com/file", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := decodeBingURL(tc.href); got != tc.want {
+			t.Errorf("decodeBingURL(%q) = %q, want %q", tc.href, got, tc.want)
+		}
+	}
+}
+
+func TestDefaultWebSearchBingRSS(t *testing.T) {
+	var gotMethod, gotQuery, gotFormat, gotUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotQuery = r.URL.Query().Get("q")
+		gotFormat = r.URL.Query().Get("format")
+		gotUA = r.Header.Get("User-Agent")
+		w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+		_, _ = w.Write([]byte(sampleBingRSS))
+	}))
+	defer srv.Close()
+
+	sources, err := defaultWebSearch(context.Background(), srv.URL+"/search?format=rss", "torch load weights_only", 0)
+	if err != nil {
+		t.Fatalf("defaultWebSearch error: %v", err)
+	}
+	if gotMethod != http.MethodGet {
+		t.Fatalf("method = %s, want GET", gotMethod)
+	}
+	if gotQuery != "torch load weights_only" || gotFormat != "rss" {
+		t.Fatalf("query=%q format=%q", gotQuery, gotFormat)
+	}
+	if !strings.Contains(gotUA, "Mozilla/5.0") {
+		t.Fatalf("unexpected user agent: %q", gotUA)
+	}
+	if len(sources) != 2 || sources[0].Title != "PyTorch Docs" {
+		t.Fatalf("unexpected sources: %#v", sources)
+	}
+
+	limited, err := defaultWebSearch(context.Background(), srv.URL+"/search?format=rss", "q", 1)
+	if err != nil || len(limited) != 1 {
+		t.Fatalf("maxResults=1 got len=%d err=%v", len(limited), err)
 	}
 }

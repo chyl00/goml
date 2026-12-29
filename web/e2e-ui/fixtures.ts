@@ -95,7 +95,7 @@ const aiConfig = {
     { name: 'dashscope', type: 'openai-compatible', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', hasKey: true, disabled: false, configured: true },
   ],
   webSearchEnabled: true,
-  webSearchEndpoint: 'https://html.duckduckgo.com/html/',
+  webSearchEndpoint: 'https://cn.bing.com/search',
   maxCodeBytes: 65536,
   maxContextBytes: 8192,
 }
