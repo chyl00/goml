@@ -23,8 +23,9 @@ func TestAuthenticateGRPCInternalToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected internal token accepted, got %v", err)
 	}
-	if auth.FromContext(authed) != nil {
-		t.Fatalf("internal token call should not inject user claims")
+	claims := auth.FromContext(authed)
+	if claims == nil || !claims.Internal {
+		t.Fatalf("internal token call should inject explicit internal principal, got %+v", claims)
 	}
 
 	bad := metadata.NewIncomingContext(context.Background(), metadata.Pairs(InternalTokenHeader, "wrong"))
@@ -50,6 +51,39 @@ func TestAuthenticateGRPCJWT(t *testing.T) {
 	claims := auth.FromContext(authed)
 	if claims == nil || claims.Subject != "alice" {
 		t.Fatalf("expected claims subject alice, got %+v", claims)
+	}
+}
+
+func TestGRPCUnaryAuthRBAC(t *testing.T) {
+	authSvc := auth.New("jwt-secret", time.Hour)
+	viewerToken, err := authSvc.IssueWithVersion("viewer1", []string{"viewer"}, 0)
+	if err != nil {
+		t.Fatalf("issue viewer token: %v", err)
+	}
+	adminToken, err := authSvc.IssueWithVersion("admin1", []string{"admin"}, 0)
+	if err != nil {
+		t.Fatalf("issue admin token: %v", err)
+	}
+	interceptor := grpcUnaryAuth(authSvc, "internal-secret")
+	info := &grpc.UnaryServerInfo{FullMethod: "/task.v1.TaskService/CreateCluster"}
+	okHandler := func(ctx context.Context, req any) (any, error) { return "ok", nil }
+
+	viewerCtx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", "Bearer "+viewerToken))
+	if _, err := interceptor(viewerCtx, nil, info, okHandler); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("viewer direct CreateCluster: want PermissionDenied, got %v", err)
+	}
+	adminCtx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", "Bearer "+adminToken))
+	if _, err := interceptor(adminCtx, nil, info, okHandler); err != nil {
+		t.Fatalf("admin CreateCluster should pass RBAC, got %v", err)
+	}
+	internalCtx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(InternalTokenHeader, "internal-secret"))
+	if _, err := interceptor(internalCtx, nil, info, okHandler); err != nil {
+		t.Fatalf("internal token should bypass RBAC, got %v", err)
+	}
+	// 未登记 gRPC 方法默认拒绝，防止新方法绕过权限表。
+	unknown := &grpc.UnaryServerInfo{FullMethod: "/task.v1.TaskService/UnregisteredMethod"}
+	if _, err := interceptor(adminCtx, nil, unknown, okHandler); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("unregistered method should fail closed, got %v", err)
 	}
 }
 

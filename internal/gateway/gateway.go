@@ -73,10 +73,12 @@ type Gateway struct {
 	keyCache   map[string]keyCacheEntry
 	keyTTL     time.Duration
 	routeTTL   time.Duration
-	// API Key 吊销/更新跨副本失效（Redis Pub/Sub）
+	// API Key / 路由缓存跨副本失效（Redis Pub/Sub）
 	keySubMu      sync.Mutex
 	keySubStarted bool
 	keyRedis      *redis.Client
+	subCtxMu      sync.RWMutex
+	subCtx        context.Context
 }
 
 // New 创建推理网关（兼容旧签名：st 为 store.Store 或 nil）
@@ -117,6 +119,7 @@ func New(cfg config.GatewayConfig, st Store) *Gateway {
 		keyCache: map[string]keyCacheEntry{},
 		keyTTL:   5 * time.Second,
 		routeTTL: time.Duration(cfg.RouteCacheTTLMs) * time.Millisecond,
+		subCtx:   context.Background(),
 	}
 	if g.routeTTL <= 0 {
 		g.routeTTL = time.Second
@@ -142,8 +145,28 @@ func (g *Gateway) Stats() ports.GatewayStats { return g.stats }
 // SetSemanticCache 注入语义缓存（main 在 Redis 可用时创建；nil = 关闭）
 func (g *Gateway) SetSemanticCache(c *SemanticCache) { g.semCache = c }
 
+// SetLifecycleContext 绑定网关后台订阅的生命周期（须在 SetQuotaRedis 之前调用）。
+func (g *Gateway) SetLifecycleContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	g.subCtxMu.Lock()
+	g.subCtx = ctx
+	g.subCtxMu.Unlock()
+}
+
+func (g *Gateway) subscriberContext() context.Context {
+	g.subCtxMu.RLock()
+	ctx := g.subCtx
+	g.subCtxMu.RUnlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
 // SetQuotaRedis 注入配额 Redis 后端（Redis 可用时多副本共享计数；nil = 内存降级），
-// 同时启动 API Key 缓存失效 Pub/Sub 订阅（多副本吊销 ≤5s 窗口降为近实时）。
+// 同时启动 API Key / 路由缓存失效 Pub/Sub 订阅（多副本吊销 ≤5s 窗口降为近实时）。
 func (g *Gateway) SetQuotaRedis(cli *redis.Client) {
 	g.quota.SetRedis(cli)
 	g.startAPIKeyInvalidationSubscriber(cli)
@@ -163,8 +186,8 @@ func (g *Gateway) ProviderCatalog() []provider.ProviderInfo { return g.registry.
 // ModelCatalog 返回模型目录（本地服务 + 云厂商绑定）
 func (g *Gateway) ModelCatalog() []provider.ModelInfo { return g.registry.ModelInfos() }
 
-// InvalidateServiceCache 服务状态/端点变化后主动失效本地路由缓存
-func (g *Gateway) InvalidateServiceCache(modelName string) {
+// invalidateLocalServiceCache 清理当前进程路由缓存（供本机调用与 Pub/Sub 回调复用）。
+func (g *Gateway) invalidateLocalServiceCache(modelName string) {
 	g.svcCacheMu.Lock()
 	defer g.svcCacheMu.Unlock()
 	if modelName == "" {
@@ -172,6 +195,20 @@ func (g *Gateway) InvalidateServiceCache(modelName string) {
 		return
 	}
 	delete(g.svcCache, modelName)
+}
+
+// InvalidateServiceCache 服务状态/端点变化后主动失效路由缓存，
+// 并通过 Redis Pub/Sub 广播到所有 gateway 副本（控制面与数据面分进程部署时数据面立即可见）。
+func (g *Gateway) InvalidateServiceCache(modelName string) {
+	g.invalidateLocalServiceCache(modelName)
+	g.keySubMu.Lock()
+	cli := g.keyRedis
+	g.keySubMu.Unlock()
+	if cli != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = cli.Publish(ctx, serviceCacheInvalidateChannel, modelName).Err()
+	}
 }
 
 func (g *Gateway) lookupLocalService(ctx context.Context, modelName string) (*model.InferenceService, bool, error) {

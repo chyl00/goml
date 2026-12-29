@@ -104,7 +104,11 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 		return fmt.Errorf("open db: %w", err)
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(20)
+	maxOpenConns := cfg.Database.MaxOpenConns
+	if maxOpenConns <= 0 {
+		maxOpenConns = 20
+	}
+	db.SetMaxOpenConns(maxOpenConns)
 	db.SetMaxIdleConns(5)
 	db.SetConnMaxLifetime(30 * time.Minute)
 	if err := db.Ping(); err != nil {
@@ -211,6 +215,7 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 	})
 
 	// 语义缓存：Redis 可用时多实例共享（相同语义请求直接命中缓存，降本降延迟）
+	gw.SetLifecycleContext(ctx)
 	if rdb != nil {
 		gw.SetSemanticCache(gateway.NewSemanticCache(rdb, 10*time.Minute))
 		gw.SetQuotaRedis(rdb) // 配额 Redis 原子后端（多副本一致计数）
@@ -223,17 +228,11 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 	defer closeModelAssetConn()
 
 	// ---- 后台循环与控制器依赖 ----
-	workerDeps := worker.Deps{
-		Config:         cfg,
-		Store:          st,
-		Queue:          taskQueue,
-		Limiter:        limiter,
-		DoneCache:      doneCache,
-		K8s:            k8sClient,
-		MLflow:         mlflowClient,
-		ModelRegistrar: modelRegistrar,
-		RedisAvailable: rdb != nil,
-		TrafficStats: func(modelName string) (k8s.ModelTrafficStats, bool) {
+	// 单进程 all 角色直接读本地 gateway；拆分部署的 worker 通过 gRPC 向 gateway 读真实流量。
+	var trafficStats func(string) (k8s.ModelTrafficStats, bool)
+	switch role {
+	case routing.RoleAll:
+		trafficStats = func(modelName string) (k8s.ModelTrafficStats, bool) {
 			snap, ok := gw.Traffic(modelName)
 			if !ok {
 				return k8s.ModelTrafficStats{}, false
@@ -244,7 +243,25 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 				LastRequestAt: snap.LastRequestAt,
 				Requests:      snap.Requests,
 			}, true
-		},
+		}
+	case routing.RoleWorker:
+		var closeGatewayStats func()
+		trafficStats, closeGatewayStats = newGatewayStatsProvider(role, cfg)
+		defer closeGatewayStats()
+	default:
+		trafficStats = func(string) (k8s.ModelTrafficStats, bool) { return k8s.ModelTrafficStats{}, false }
+	}
+	workerDeps := worker.Deps{
+		Config:         cfg,
+		Store:          st,
+		Queue:          taskQueue,
+		Limiter:        limiter,
+		DoneCache:      doneCache,
+		K8s:            k8sClient,
+		MLflow:         mlflowClient,
+		ModelRegistrar: modelRegistrar,
+		RedisAvailable: rdb != nil,
+		TrafficStats:   trafficStats,
 	}
 
 	// ---- worker 角色：只跑后台循环与 K8s 控制器，暴露健康检查端口，不注册业务 API ----

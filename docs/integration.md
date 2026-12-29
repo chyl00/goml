@@ -149,6 +149,7 @@ go build ./services/... && go run ./services/bff
 | `redis.password` | `REDIS_PASSWORD` | 空 | Redis 密码 |
 | `redis.db` | `REDIS_DB` | 0 | Redis 逻辑库 |
 | `auth.secret` | `AUTH_SECRET` | 空 | JWT HS256 密钥（**空 = dev 免鉴权**） |
+| `internalRpcToken` | `INTERNAL_RPC_TOKEN` | 空 | 服务间 gRPC 内部令牌；生产必填且禁止复用 `AUTH_SECRET` |
 | `auth.ttlHours` | `AUTH_TTL_HOURS` | 24 | token 有效期（小时） |
 | `scheduler.tickInterval` | — | 500 | 调度器轮询间隔（毫秒） |
 | `scheduler.terminalTTLHours` | — | 24 | 终态任务保留时长（小时） |

@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	// InternalTokenHeader 服务间调用的共享密钥 metadata（取值与 AUTH_SECRET 一致）。
+	// InternalTokenHeader 服务间调用的共享令牌 metadata（独立 INTERNAL_RPC_TOKEN，不得复用 AUTH_SECRET）。
 	InternalTokenHeader = "x-internal-token"
 )
 
@@ -41,13 +41,21 @@ func startGRPCServer(ctx context.Context, role string, cfg *config.Config, svcCt
 	if addr == "" || strings.EqualFold(addr, "off") || role == routing.RoleBFF || role == routing.RoleWorker {
 		return nil
 	}
+	internalToken := cfg.InternalRPCSecret()
 	srv := grpc.NewServer(
-		grpc.ChainUnaryInterceptor(grpcx.RecoveryUnaryInterceptor(), grpcUnaryAuth(authSvc, cfg.Auth.Secret)),
-		grpc.ChainStreamInterceptor(grpcStreamAuth(authSvc, cfg.Auth.Secret)),
+		grpc.ChainUnaryInterceptor(
+			grpcx.UnaryServerObservabilityInterceptor(),
+			grpcx.RecoveryUnaryInterceptor(),
+			grpcUnaryAuth(authSvc, internalToken),
+		),
+		grpc.ChainStreamInterceptor(
+			grpcx.StreamServerObservabilityInterceptor(),
+			grpcx.RecoveryStreamInterceptor(),
+			grpcStreamAuth(authSvc, internalToken),
+		),
 	)
 	registerRoleGRPC(srv, role, svcCtx, authSvc)
 	healthSrv := grpcx.RegisterHealth(srv, "")
-	_ = healthSrv
 
 	lis, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -61,7 +69,9 @@ func startGRPCServer(ctx context.Context, role string, cfg *config.Config, svcCt
 	}()
 	go func() {
 		<-ctx.Done()
-		log.Printf("shutting down grpc role=%s: draining in-flight RPCs ...", role)
+		log.Printf("shutting down grpc role=%s: marking NOT_SERVING and draining in-flight RPCs ...", role)
+		// 先摘掉健康状态，避免负载均衡继续把新流量路由到正在排空的实例。
+		healthSrv.Shutdown()
 		done := make(chan struct{})
 		go func() {
 			srv.GracefulStop()
@@ -99,7 +109,7 @@ func registerRoleGRPC(s *grpc.Server, role string, svcCtx *svc.ServiceContext, a
 		taskgrpc.Register(s, svcCtx, authSvc)
 		traininggrpc.Register(s, svcCtx, authSvc)
 		modelassetgrpc.Register(s, svcCtx, authSvc)
-		inferencegrpc.Register(s, svcCtx, authSvc)
+		inferencegrpc.Register(s, svcCtx, authSvc) // 同时注册 InferenceService 与 GatewayService
 		idegrpc.Register(s, svcCtx, authSvc)
 		governancegrpc.Register(s, svcCtx, authSvc)
 	}
@@ -113,44 +123,54 @@ func firstMD(md metadata.MD, key string) string {
 }
 
 // authenticateGRPC 支持两类凭据：
-//  1. x-internal-token=AUTH_SECRET：可信服务间调用（如 worker→modelasset），不注入 claims（logic 视为内部调用）；
-//  2. Authorization: Bearer <JWT>：外部调用方透传用户身份，校验签名/过期/token_version 后注入 claims。
-func authenticateGRPC(ctx context.Context, authSvc *auth.Service, secret string) (context.Context, error) {
+//  1. x-internal-token=INTERNAL_RPC_TOKEN：可信服务间调用，显式注入 Internal=true 主体；
+//  2. Authorization: Bearer <JWT>：外部调用方，校验签名/过期/token_version 后注入用户 claims。
+func authenticateGRPC(ctx context.Context, authSvc *auth.Service, internalToken string) (context.Context, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
-	if tok := firstMD(md, InternalTokenHeader); tok != "" && secret != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(secret)) == 1 {
-		return ctx, nil
+	if tok := firstMD(md, InternalTokenHeader); tok != "" && internalToken != "" &&
+		subtle.ConstantTimeCompare([]byte(tok), []byte(internalToken)) == 1 {
+		return auth.WithInternal(ctx), nil
 	}
 	raw := firstMD(md, "authorization")
 	if strings.HasPrefix(raw, "Bearer ") {
+		if authSvc == nil {
+			return nil, status.Error(codes.Unauthenticated, "authentication unavailable")
+		}
 		claims, err := authSvc.Authenticate(ctx, strings.TrimPrefix(raw, "Bearer "))
 		if err != nil {
-			return nil, status.Error(codes.Unauthenticated, err.Error())
+			return nil, status.Error(codes.Unauthenticated, "invalid or expired token")
 		}
 		return auth.WithClaims(ctx, claims), nil
 	}
 	return nil, status.Error(codes.Unauthenticated, "missing grpc credentials")
 }
 
-func grpcUnaryAuth(authSvc *auth.Service, secret string) grpc.UnaryServerInterceptor {
+func grpcUnaryAuth(authSvc *auth.Service, internalToken string) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		if strings.HasPrefix(info.FullMethod, "/grpc.health.v1.Health/") {
 			return handler(ctx, req)
 		}
-		authed, err := authenticateGRPC(ctx, authSvc, secret)
+		authed, err := authenticateGRPC(ctx, authSvc, internalToken)
 		if err != nil {
+			return nil, err
+		}
+		if err := authorizeGRPC(authed, authSvc, info.FullMethod); err != nil {
 			return nil, err
 		}
 		return handler(authed, req)
 	}
 }
 
-func grpcStreamAuth(authSvc *auth.Service, secret string) grpc.StreamServerInterceptor {
+func grpcStreamAuth(authSvc *auth.Service, internalToken string) grpc.StreamServerInterceptor {
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		if strings.HasPrefix(info.FullMethod, "/grpc.health.v1.Health/") {
 			return handler(srv, ss)
 		}
-		authed, err := authenticateGRPC(ss.Context(), authSvc, secret)
+		authed, err := authenticateGRPC(ss.Context(), authSvc, internalToken)
 		if err != nil {
+			return err
+		}
+		if err := authorizeGRPC(authed, authSvc, info.FullMethod); err != nil {
 			return err
 		}
 		return handler(srv, &authedServerStream{ServerStream: ss, ctx: authed})
@@ -164,19 +184,24 @@ type authedServerStream struct {
 
 func (s *authedServerStream) Context() context.Context { return s.ctx }
 
-// checkGRPCHealth 用标准 grpc.health.v1 Check 探活下游服务。
+// checkGRPCHealth 用标准 grpc.health.v1 Check 探活下游服务（临时连接，供单测/诊断使用）。
 func checkGRPCHealth(ctx context.Context, role, addr string) error {
 	conn, err := grpcx.NewClient(grpcx.ClientConfig{
 		ServiceName: role,
 		Endpoints:   []string{addr},
 		Insecure:    true,
 		Timeout:     2 * time.Second,
+		Retry:       grpcx.RetryConfig{MaxAttempts: 1},
 	})
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	return checkGRPCHealthConn(ctx, conn)
+}
+
+func checkGRPCHealthConn(ctx context.Context, conn *grpc.ClientConn) error {
+	callCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	resp, err := grpc_health_v1.NewHealthClient(conn).Check(callCtx, &grpc_health_v1.HealthCheckRequest{Service: ""})
 	if err != nil {
@@ -213,6 +238,17 @@ func modelAssetGRPCAddr(role string) string {
 	return "modelasset:9090"
 }
 
+// gatewayGRPCAddr 返回 worker/调用方访问 gateway-service gRPC 的地址。
+func gatewayGRPCAddr(role string) string {
+	if v := envOr("GATEWAY_GRPC_ADDR", ""); v != "" {
+		return v
+	}
+	if role == routing.RoleAll || role == routing.RoleGateway {
+		return "127.0.0.1:9090"
+	}
+	return "gateway:9090"
+}
+
 // newModelAssetRegistrar 构造 worker 流水线使用的 modelasset-service gRPC 客户端。
 // 调用携带 x-internal-token metadata；返回 close 函数在进程退出时关闭连接。
 func newModelAssetRegistrar(role string, cfg *config.Config) (workpkg.ModelRegistrar, func()) {
@@ -228,10 +264,11 @@ func newModelAssetRegistrar(role string, cfg *config.Config) (workpkg.ModelRegis
 		return nil, func() {}
 	}
 	client := modelassetv1.NewModelAssetServiceClient(conn)
+	internalToken := cfg.InternalRPCSecret()
 	registrar := func(ctx context.Context, name, runID, source, description string) (string, error) {
 		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		callCtx = metadata.AppendToOutgoingContext(callCtx, InternalTokenHeader, cfg.Auth.Secret)
+		callCtx = metadata.AppendToOutgoingContext(callCtx, InternalTokenHeader, internalToken)
 		resp, rerr := client.RegisterModelFromRun(callCtx, &modelassetv1.RegisterModelFromRunRequest{
 			Name: name, RunId: runID, Source: source, Description: description,
 		})

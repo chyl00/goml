@@ -270,6 +270,18 @@ func (l *TaskLogic) ListTasks(phase string, limit, offsetStr, labels string) ([]
 	return out, nil
 }
 
+// CountTasks 统计当前调用方可见的任务总数（分页 Total 与列表过滤口径一致）。
+func (l *TaskLogic) CountTasks(phase, labels string) (int, error) {
+	submitter := ""
+	if subject, admin, ok := actorIdentity(l.ctx); ok && !admin {
+		if strings.TrimSpace(subject) == "" {
+			return 0, nil
+		}
+		submitter = strings.TrimSpace(subject)
+	}
+	return l.svcCtx.Store.CountFiltered(l.ctx, phase, parseLabelFilter(labels), submitter)
+}
+
 // parseLabelFilter 解析 "team=ml,env=prod" 为 map；缺失 '=' 的畸形项沿用旧语义忽略。
 func parseLabelFilter(filter string) map[string]string {
 	out := map[string]string{}

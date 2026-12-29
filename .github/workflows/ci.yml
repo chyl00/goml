@@ -206,6 +206,19 @@ jobs:
             "$SOURCE_DIR"/ "$DEPLOY_PATH/"
           test -f "$DEPLOY_PATH/deployments/docker-compose.prod.yml" || { echo "::error::$DEPLOY_PATH/deployments/docker-compose.prod.yml not found after sync"; exit 1; }
           test -f "$DEPLOY_PATH/deployments/.env" || { echo "::error::$DEPLOY_PATH/deployments/.env is required on 60 (copy from legacy deployments/deployments/.env if migrating)"; exit 1; }
+      - name: Ensure internal RPC token in deployment env
+        run: |
+          set -euo pipefail
+          ENV_FILE="$DEPLOY_PATH/deployments/.env"
+          if ! grep -qE '^INTERNAL_RPC_TOKEN=.{16,}' "$ENV_FILE"; then
+            token=$(openssl rand -hex 32)
+            if grep -qE '^INTERNAL_RPC_TOKEN=' "$ENV_FILE"; then
+              sed -i "s/^INTERNAL_RPC_TOKEN=.*/INTERNAL_RPC_TOKEN=${token}/" "$ENV_FILE"
+            else
+              printf 'INTERNAL_RPC_TOKEN=%s\n' "$token" >> "$ENV_FILE"
+            fi
+            echo "generated dedicated INTERNAL_RPC_TOKEN in $ENV_FILE"
+          fi
       - name: Prepare Prometheus metrics token file
         run: |
           set -euo pipefail

@@ -71,6 +71,7 @@ go run ./cmd/openapi-gen -check
 # 配置校验要求 AUTH_SECRET 不能为空或默认 dev 值；本地开发用随机值注入
 export CONFIG_PATH=configs/config.yml
 export AUTH_SECRET="$(openssl rand -hex 32)"
+export INTERNAL_RPC_TOKEN="$(openssl rand -hex 32)"
 go run ./services/server
 # 另开终端健康检查（端口以配置为准，默认 8080，configs/config.yml 的 addr 为 ":8080"）
 curl -fsS http://127.0.0.1:8080/healthz
@@ -324,6 +325,6 @@ curl -fsS $TRITON_URL/v2/models/$MODEL/infer -H 'Content-Type: application/json'
 ### 3.7 gRPC 服务端与就绪探针（2026-12-28 启用）
 
 - 每个领域服务（identity/task/training/modelasset/inference/ide/governance）与 gateway 通过 `GRPC_ADDR`（默认 `:9090`）监听 gRPC，注册 `gen/<svc>/v1` 中已实现的核心 RPC 与标准 `grpc.health.v1.Health`；`bff` 与 `worker` 不暴露 gRPC 业务服务（`GRPC_ADDR=off`）。
-- 服务端拦截器要求凭据：服务间调用携带 metadata `x-internal-token=<AUTH_SECRET>`；携带用户身份时使用 `authorization: Bearer <JWT>`（校验签名/有效期/token_version 后注入 claims）。health 探针免鉴权。
+- 服务端拦截器要求凭据：服务间调用携带 metadata `x-internal-token=<INTERNAL_RPC_TOKEN>`（独立于 `AUTH_SECRET`，生产必填）；携带用户身份时使用 `authorization: Bearer <JWT>`（校验签名/有效期/token_version 后注入 claims，并按方法级权限表做 RBAC）。health 探针免鉴权。
 - BFF `/readyz` 通过 `grpcx.NewClient` 调用 8 个下游 `grpc.health.v1.Health/Check`，任一不可用返回 503；地址可用 `IDENTITY_GRPC_ADDR` 等覆盖，compose 内默认 `<role>:9090`。
 - 本地多角色直跑时 8 个进程不能共用同一 `:9090`，应像上方命令一样为每个角色分配独立 `GRPC_ADDR`（如 9091–9098），并同步设置 BFF 的 `*_GRPC_ADDR`。

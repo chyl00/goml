@@ -239,6 +239,37 @@ func (s *pgStore) ListFiltered(ctx context.Context, phase string, labels map[str
 	return out, rows.Err()
 }
 
+// CountFiltered 统计满足 phase/labels/submitter 条件的任务总数（供分页 Total 使用）。
+func (s *pgStore) CountFiltered(ctx context.Context, phase string, labels map[string]string, submitter string) (int, error) {
+	q := `SELECT COUNT(*) FROM task`
+	args := []any{}
+	conds := make([]string, 0, 3)
+	if phase != "" {
+		args = append(args, phase)
+		conds = append(conds, fmt.Sprintf("phase = $%d", len(args)))
+	}
+	if len(labels) > 0 {
+		raw, err := json.Marshal(labels)
+		if err != nil {
+			return 0, fmt.Errorf("marshal label filter: %w", err)
+		}
+		args = append(args, string(raw))
+		conds = append(conds, fmt.Sprintf("labels @> $%d::jsonb", len(args)))
+	}
+	if submitter != "" {
+		args = append(args, submitter)
+		conds = append(conds, fmt.Sprintf("submitter = $%d", len(args)))
+	}
+	if len(conds) > 0 {
+		q += ` WHERE ` + strings.Join(conds, " AND ")
+	}
+	var total int
+	if err := s.db.QueryRowContext(ctx, q, args...).Scan(&total); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
 // Transition 带条件转移：UPDATE 的 WHERE 就是乐观锁——
 // 影响行数=0 说明 phase 已被并发请求改走，转移作废（重读重试或报错）。
 func (s *pgStore) Transition(ctx context.Context, id string, from, to model.Phase, msg string) error {

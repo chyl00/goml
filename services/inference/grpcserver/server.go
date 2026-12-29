@@ -138,6 +138,8 @@ func (s *GatewayServer) GetGatewayStats(ctx context.Context, _ *inferencev1.GetG
 		resp.Models[name] = &inferencev1.ModelSnapshot{
 			Model: snap.Model, Requests: snap.Requests, Errors: snap.Errors,
 			ErrorRate: snap.ErrorRate, AvgLatencyMs: snap.P95LatencyMs,
+			Inflight: int32(snap.Inflight), P95LatencyMs: snap.P95LatencyMs,
+			LastRequestAt: rpcutil.Timestamp(snap.LastRequestAt),
 		}
 	}
 	return resp, nil

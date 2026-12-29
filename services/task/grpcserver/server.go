@@ -61,11 +61,15 @@ func (s *Server) ListTasks(ctx context.Context, req *taskv1.ListTasksRequest) (*
 	if err != nil {
 		return nil, rpcutil.StatusError(err)
 	}
+	total, err := logic.NewTaskLogic(ctx, s.svcCtx).CountTasks(req.GetPhase(), "")
+	if err != nil {
+		return nil, rpcutil.StatusError(err)
+	}
 	resp := &taskv1.ListTasksResponse{Items: make([]*taskv1.Task, 0, len(items))}
 	for _, item := range items {
 		resp.Items = append(resp.Items, taskToProto(item))
 	}
-	resp.Page = &commonv1.PageResponse{Total: int32(len(items))}
+	resp.Page = &commonv1.PageResponse{Total: int32(total), Limit: int32(limit), Offset: int32(offset)}
 	return resp, nil
 }
 

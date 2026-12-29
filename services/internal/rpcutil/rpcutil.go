@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -26,17 +27,25 @@ func StatusError(err error) error {
 	}
 	switch {
 	case errors.Is(err, context.Canceled):
-		return status.Error(codes.Canceled, err.Error())
+		return status.Error(codes.Canceled, "request canceled")
 	case errors.Is(err, context.DeadlineExceeded):
-		return status.Error(codes.DeadlineExceeded, err.Error())
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrUserNotFound):
-		return status.Error(codes.NotFound, err.Error())
+		return status.Error(codes.DeadlineExceeded, "request deadline exceeded")
+	case errors.Is(err, logic.ErrUnauthorized):
+		return status.Error(codes.Unauthenticated, "authentication required")
 	case errors.Is(err, logic.ErrInvalidArgument):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, logic.ErrForbidden):
 		return status.Error(codes.PermissionDenied, err.Error())
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrUserNotFound):
+		return status.Error(codes.NotFound, err.Error())
+	case errors.Is(err, logic.ErrConflict):
+		return status.Error(codes.AlreadyExists, err.Error())
+	case errors.Is(err, store.ErrIllegalTransition):
+		return status.Error(codes.FailedPrecondition, err.Error())
 	default:
-		return status.Error(codes.Internal, err.Error())
+		// 内部错误（SQL/约束/驱动细节）只写服务端日志，不通过 gRPC status 暴露给调用方。
+		log.Printf("rpcutil: internal error mapped to codes.Internal: %v", err)
+		return status.Error(codes.Internal, "internal server error")
 	}
 }
 

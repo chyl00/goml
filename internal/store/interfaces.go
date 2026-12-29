@@ -18,6 +18,7 @@ type TaskStore interface {
 	Get(ctx context.Context, id string) (*model.Task, error)
 	List(ctx context.Context, phase string, limit, offset int) ([]*model.Task, error)
 	ListFiltered(ctx context.Context, phase string, labels map[string]string, limit, offset int) ([]*model.Task, error)
+	CountFiltered(ctx context.Context, phase string, labels map[string]string, submitter string) (int, error)
 	Transition(ctx context.Context, id string, from, to model.Phase, msg string) error
 	RequestCancel(ctx context.Context, id string) error
 	ListCancelRequested(ctx context.Context, limit int) ([]*model.Task, error)

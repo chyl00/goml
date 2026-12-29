@@ -4,6 +4,9 @@
 package config
 
 import (
+	"crypto/hmac" // 内部 RPC 令牌缺省派生（仅非生产）
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"     // 校验失败 + DSN 拼接
 	"net"     // splitHostPort：把 ":8080" 拆成 Host + Port
 	"net/url" // Userinfo：DSN 对 user/password 做 URL 编码
@@ -23,6 +26,8 @@ type DatabaseConfig struct {
 	Password string `yaml:"password" json:"password"`
 	DBName   string `yaml:"dbname" json:"dbname"`
 	SSLMode  string `yaml:"sslmode" json:"sslmode"`
+	// MaxOpenConns 单进程数据库连接池上限；拆分部署多个服务时需按角色配低避免打满 PG max_connections。
+	MaxOpenConns int `yaml:"maxOpenConns" json:"maxOpenConns"`
 }
 
 // K8sConfig K8s 交互配置
@@ -269,22 +274,25 @@ type Config struct {
 
 	// Environment 运行环境：development / staging / production（APP_ENV 覆盖）。
 	// production 下启用启动 fail-fast：拒绝 dev 后门、默认数据库口令与模拟调度。
-	Environment string          `yaml:"environment" json:"environment"`
-	Database    DatabaseConfig  `yaml:"database" json:"database"`
-	Addr        string          `yaml:"addr" json:"addr"`         // 监听地址 ":8080" 或 "0.0.0.0:8080"
-	GRPCAddr    string          `yaml:"grpcAddr" json:"grpcAddr"` // gRPC 监听地址 ":9090"；空或 off 表示禁用
-	K8s         K8sConfig       `yaml:"k8s" json:"k8s"`
-	Redis       RedisConfig     `yaml:"redis" json:"redis"`
-	Auth        AuthConfig      `yaml:"auth" json:"auth"`
-	Scheduler   SchedulerConfig `yaml:"scheduler" json:"scheduler"`
-	Quota       QuotaConfig     `yaml:"quota" json:"quota"`
-	RateLimit   RateLimitConfig `yaml:"rateLimit" json:"rateLimit"`
-	MLflow      MLflowConfig    `yaml:"mlflow" json:"mlflow"`
-	Minio       MinioConfig     `yaml:"minio" json:"minio"`
-	Training    TrainingConfig  `yaml:"training" json:"training"`
-	Gateway     GatewayConfig   `yaml:"gateway" json:"gateway"`
-	Tracing     TracingConfig   `yaml:"tracing" json:"tracing"`
-	AI          AIConfig        `yaml:"ai" json:"ai"`
+	Environment string         `yaml:"environment" json:"environment"`
+	Database    DatabaseConfig `yaml:"database" json:"database"`
+	Addr        string         `yaml:"addr" json:"addr"`         // 监听地址 ":8080" 或 "0.0.0.0:8080"
+	GRPCAddr    string         `yaml:"grpcAddr" json:"grpcAddr"` // gRPC 监听地址 ":9090"；空或 off 表示禁用
+	// InternalRPCToken 服务间 gRPC 内部令牌（x-internal-token），必须独立于 AUTH_SECRET。
+	// 生产环境必填；开发环境缺省时由 AUTH_SECRET 经 HMAC 域分离派生，绝不直接复用 JWT 密钥。
+	InternalRPCToken string          `yaml:"internalRpcToken" json:"internalRpcToken"`
+	K8s              K8sConfig       `yaml:"k8s" json:"k8s"`
+	Redis            RedisConfig     `yaml:"redis" json:"redis"`
+	Auth             AuthConfig      `yaml:"auth" json:"auth"`
+	Scheduler        SchedulerConfig `yaml:"scheduler" json:"scheduler"`
+	Quota            QuotaConfig     `yaml:"quota" json:"quota"`
+	RateLimit        RateLimitConfig `yaml:"rateLimit" json:"rateLimit"`
+	MLflow           MLflowConfig    `yaml:"mlflow" json:"mlflow"`
+	Minio            MinioConfig     `yaml:"minio" json:"minio"`
+	Training         TrainingConfig  `yaml:"training" json:"training"`
+	Gateway          GatewayConfig   `yaml:"gateway" json:"gateway"`
+	Tracing          TracingConfig   `yaml:"tracing" json:"tracing"`
+	AI               AIConfig        `yaml:"ai" json:"ai"`
 }
 
 // DSN 拼接 pgx 可用的连接串（URL 编码 user/password，含 @ : / 等特殊字符不破坏解析）
@@ -311,6 +319,22 @@ type ObservabilityConfig struct {
 }
 
 // IsProduction 判断是否为生产环境（仅 production/prod 触发生产安全基线）。
+// InternalRPCSecret 返回服务间 gRPC 认证令牌：显式配置优先，非生产环境缺省用域分离 HMAC 派生。
+func (c *Config) InternalRPCSecret() string {
+	if c == nil {
+		return ""
+	}
+	if tok := strings.TrimSpace(c.InternalRPCToken); tok != "" {
+		return tok
+	}
+	if c.Auth.Secret == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(c.Auth.Secret))
+	_, _ = mac.Write([]byte("ml-platform/internal-rpc/v1"))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func (c *Config) IsProduction() bool {
 	env := strings.ToLower(strings.TrimSpace(c.Environment))
 	return env == "production" || env == "prod"
@@ -355,8 +379,10 @@ var envBindings = [][2]string{
 	{"database.password", "DB_PASSWORD"},
 	{"database.dbname", "DB_NAME"},
 	{"database.sslmode", "DB_SSLMODE"},
+	{"database.maxOpenConns", "DB_MAX_OPEN_CONNS"},
 	{"addr", "ADDR"},
 	{"grpcAddr", "GRPC_ADDR"},
+	{"internalRpcToken", "INTERNAL_RPC_TOKEN"},
 	{"k8s.namespace", "K8S_NAMESPACE"},
 	{"redis.addr", "REDIS_ADDR"},
 	{"redis.password", "REDIS_PASSWORD"},
@@ -446,8 +472,10 @@ func Load() (*Config, error) {
 	viper.SetDefault("database.password", "postgres")
 	viper.SetDefault("database.dbname", "compute")
 	viper.SetDefault("database.sslmode", "disable")
+	viper.SetDefault("database.maxOpenConns", 20)
 	viper.SetDefault("addr", ":8080")
 	viper.SetDefault("grpcAddr", ":9090")
+	viper.SetDefault("internalRpcToken", "")
 	viper.SetDefault("k8s.namespace", "default")
 	viper.SetDefault("redis.addr", "localhost:6379")
 	viper.SetDefault("redis.password", "")
@@ -604,9 +632,15 @@ func Load() (*Config, error) {
 	if c.Database.DBName == "" {
 		return nil, fmt.Errorf("database.dbname must not be empty")
 	}
+	if c.Database.MaxOpenConns <= 0 {
+		c.Database.MaxOpenConns = 20
+	}
 	// JWT 密钥 fail-fast：非 dev 模式使用公开默认密钥时任何人可伪造 admin token
 	if c.Auth.Secret == "" || c.Auth.Secret == "dev-secret-change-in-production" {
 		return nil, fmt.Errorf("auth.secret must be set via AUTH_SECRET env or config (default dev secret is rejected)")
+	}
+	if strings.TrimSpace(c.InternalRPCToken) != "" && c.InternalRPCToken == c.Auth.Secret {
+		return nil, fmt.Errorf("internalRpcToken must not reuse auth.secret (set a dedicated INTERNAL_RPC_TOKEN)")
 	}
 	// 推理网关 fail-closed：未配置任何 API Key 时默认拒绝启动，除非显式开启 gateway.allowAnonymous（审计 P1-6）
 	// 同时拒绝已知公开默认 Key（sk-mini-inference-dev），防止默认部署被公开凭据接管（安全 P0）。
@@ -639,6 +673,12 @@ func validateProductionGuards(c *Config) error {
 	}
 	if c.Auth.DevResetToken {
 		return fmt.Errorf("production: auth.devResetToken must be false (dev-only password reset token leak)")
+	}
+	if strings.TrimSpace(c.InternalRPCToken) == "" {
+		return fmt.Errorf("production: internalRpcToken must be set via INTERNAL_RPC_TOKEN (do not reuse AUTH_SECRET)")
+	}
+	if len(strings.TrimSpace(c.InternalRPCToken)) < 16 {
+		return fmt.Errorf("production: internalRpcToken must be at least 16 characters")
 	}
 	if c.Gateway.AllowAnonymous {
 		return fmt.Errorf("production: gateway.allowAnonymous must be false (anonymous inference access)")

@@ -108,12 +108,12 @@ func Start(ctx context.Context, d Deps) *Group {
 		})
 		run("inference-dispatch", func() { runInferenceDispatchLoop(ctx, d.Store, kc, cfg) })
 		run("inference-reconcile", func() { runInferenceReconcileLoop(ctx, d.Store, kc, cfg) })
-	} else {
-		// 无集群模式（如纯 docker compose 部署）：外部推理服务（backend=external）由进程内健康探测对账。
-		run("inference-external", func() {
-			runInferenceExternalLoop(ctx, d.Store, d.Config.Gateway.AllowPrivateEndpoints)
-		})
 	}
+	// backend=external 的外部推理服务不依赖 K8s，任何部署模式都需要独立健康探测对账
+	// （此前放在 K8s==nil 的 else 分支中，有集群时 external 服务完全无人刷新状态）。
+	run("inference-external", func() {
+		runInferenceExternalLoop(ctx, d.Store, d.Config.Gateway.AllowPrivateEndpoints)
+	})
 
 	if d.K8s != nil && d.RedisAvailable && d.Queue != nil {
 		kc := d.K8s
@@ -1112,7 +1112,7 @@ func runInferenceDispatchLoop(ctx context.Context, st store.Store, kc *k8s.Clien
 // runInferenceExternalLoop 无 K8s 集群模式：探测 external 推理服务健康状态并同步 PG。
 // 用于纯 Docker Compose 场景（真实 vLLM 跑在宿主机 GPU 容器，平台无需 kind 集群即可纳管路由）。
 func runInferenceExternalLoop(ctx context.Context, st store.Store, allowPrivateEndpoints bool) {
-	log.Println("inference external reconcile loop started (no k8s mode)")
+	log.Println("inference external reconcile loop started")
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	// 防 SSRF 探测客户端：建连时校验目标 IP（拒绝链路本地/元数据，按配置决定是否允许私网），禁重定向

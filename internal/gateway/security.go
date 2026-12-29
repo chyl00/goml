@@ -15,7 +15,10 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const apiKeyInvalidateChannel = "gateway:apikey:invalidate"
+const (
+	apiKeyInvalidateChannel       = "gateway:apikey:invalidate"
+	serviceCacheInvalidateChannel = "gateway:service:invalidate"
+)
 
 // Identity 推理调用方身份（类型别名：实现位于子包 gateway/auth）。
 type Identity = gwauth.Identity
@@ -133,7 +136,8 @@ func (g *Gateway) InvalidateAPIKeyCache() {
 	}
 }
 
-// startAPIKeyInvalidationSubscriber 启动跨副本 API Key 缓存失效订阅（go-redis PubSub 自动重连）。
+// startAPIKeyInvalidationSubscriber 启动跨副本 API Key 与路由缓存失效订阅（go-redis PubSub 自动重连）。
+// 订阅 goroutine 绑定网关生命周期 ctx，进程/测试退出时关闭 pubsub 并回收 goroutine。
 func (g *Gateway) startAPIKeyInvalidationSubscriber(cli *redis.Client) {
 	if cli == nil {
 		return
@@ -147,11 +151,28 @@ func (g *Gateway) startAPIKeyInvalidationSubscriber(cli *redis.Client) {
 	g.keySubStarted = true
 	g.keyRedis = cli
 	g.keySubMu.Unlock()
-	pubsub := cli.Subscribe(context.Background(), apiKeyInvalidateChannel)
+	parent := g.subscriberContext()
+	pubsub := cli.Subscribe(context.Background(), apiKeyInvalidateChannel, serviceCacheInvalidateChannel)
 	go func() {
-		for msg := range pubsub.Channel() {
-			if msg != nil {
-				g.invalidateLocalAPIKeyCache()
+		defer pubsub.Close()
+		ch := pubsub.Channel()
+		for {
+			select {
+			case <-parent.Done():
+				return
+			case msg, ok := <-ch:
+				if !ok || msg == nil {
+					if !ok {
+						return
+					}
+					continue
+				}
+				switch msg.Channel {
+				case apiKeyInvalidateChannel:
+					g.invalidateLocalAPIKeyCache()
+				case serviceCacheInvalidateChannel:
+					g.invalidateLocalServiceCache(msg.Payload)
+				}
 			}
 		}
 	}()

@@ -8,6 +8,7 @@ import (
 func setValidBaseEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("AUTH_SECRET", "test-production-guard-secret-0123456789")
+	t.Setenv("INTERNAL_RPC_TOKEN", "test-internal-rpc-token-0123456789abcdef")
 	t.Setenv("DB_NAME", "compute")
 	t.Setenv("DB_PASSWORD", "strong-db-password")
 	t.Setenv("GATEWAY_API_KEYS", "sk-test-production-guard")
@@ -65,6 +66,23 @@ func TestProductionEnvironmentValidation(t *testing.T) {
 				t.Setenv("GATEWAY_ALLOW_ANONYMOUS", "true")
 			},
 			wantErr: "gateway.allowAnonymous",
+		},
+		{
+			name: "production rejects missing internal rpc token",
+			env:  "production",
+			mutate: func(t *testing.T) {
+				t.Setenv("DB_PASSWORD", "prod-strong-password")
+				t.Setenv("INTERNAL_RPC_TOKEN", "")
+			},
+			wantErr: "internalRpcToken",
+		},
+		{
+			name: "rejects internal rpc token reusing auth secret",
+			env:  "development",
+			mutate: func(t *testing.T) {
+				t.Setenv("INTERNAL_RPC_TOKEN", "test-production-guard-secret-0123456789")
+			},
+			wantErr: "internalRpcToken must not reuse auth.secret",
 		},
 		{
 			name: "production rejects default db password",

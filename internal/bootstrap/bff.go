@@ -5,16 +5,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zeromicro/go-zero/rest"
+	"google.golang.org/grpc"
 
 	"base/internal/config"
+	"base/internal/grpcx"
 	"base/internal/routing"
 	"base/web"
 )
@@ -49,6 +53,9 @@ func runBFF(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
+	defer proxy.Close()
+	readiness := newBFFReadinessChecker()
+	defer readiness.Close()
 
 	server := rest.MustNewServer(cfg.RestConf,
 		rest.WithFileServer("/web", http.FS(spaFS{web.DistFS()})),
@@ -74,16 +81,27 @@ func runBFF(ctx context.Context, cfg config.Config) error {
 	health := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeBFFJSON(w, http.StatusOK, map[string]any{"status": "ok", "role": routing.RoleBFF})
 	})
-	ready := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		failed := map[string]string{}
-		for role, addr := range bffGRPCTargets() {
-			if err := checkGRPCHealth(r.Context(), role, addr); err != nil {
-				failed[role] = err.Error()
+	ready := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		failed := readiness.Failed()
+		coreFailed := map[string]string{}
+		degraded := map[string]string{}
+		for role, msg := range failed {
+			if isBFFCoreRole(role) {
+				coreFailed[role] = msg
+			} else {
+				degraded[role] = msg
 			}
 		}
-		if len(failed) > 0 {
+		if len(coreFailed) > 0 {
 			writeBFFJSON(w, http.StatusServiceUnavailable, map[string]any{
-				"status": "not_ready", "role": routing.RoleBFF, "failed": failed,
+				"status": "not_ready", "role": routing.RoleBFF, "failed": coreFailed, "degraded": degraded,
+			})
+			return
+		}
+		if len(degraded) > 0 {
+			// 非核心依赖降级不摘除平台入口，仅上报 degraded 供监控告警。
+			writeBFFJSON(w, http.StatusOK, map[string]any{
+				"status": "degraded", "role": routing.RoleBFF, "grpc": "degraded", "degraded": degraded,
 			})
 			return
 		}
@@ -112,14 +130,133 @@ func runBFF(ctx context.Context, cfg config.Config) error {
 	return nil
 }
 
+func isBFFCoreRole(role string) bool {
+	return role == routing.RoleIdentity || role == routing.RoleGateway
+}
+
+// bffReadinessChecker 复用每个下游角色的长连接并并发探活，结果缓存 5s，
+// 避免每次 /readyz 串行现建/销毁 8 个 ClientConn 造成探活风暴。
+type bffReadinessChecker struct {
+	conns     map[string]*grpc.ClientConn
+	initErrs  map[string]string
+	refreshMu sync.Mutex
+	mu        sync.Mutex
+	expires   time.Time
+	failed    map[string]string
+	ttl       time.Duration
+}
+
+func newBFFReadinessChecker() *bffReadinessChecker {
+	targets := bffGRPCTargets()
+	c := &bffReadinessChecker{
+		conns:    make(map[string]*grpc.ClientConn, len(targets)),
+		initErrs: map[string]string{},
+		ttl:      5 * time.Second,
+	}
+	for role, addr := range targets {
+		conn, err := grpcx.NewClient(grpcx.ClientConfig{
+			ServiceName: role + "-service",
+			Endpoints:   []string{addr},
+			Insecure:    true,
+			Timeout:     2 * time.Second,
+			Retry:       grpcx.RetryConfig{MaxAttempts: 1},
+		})
+		if err != nil {
+			c.initErrs[role] = err.Error()
+			continue
+		}
+		c.conns[role] = conn
+	}
+	return c
+}
+
+func (c *bffReadinessChecker) Close() {
+	for _, conn := range c.conns {
+		_ = conn.Close()
+	}
+}
+
+func (c *bffReadinessChecker) Failed() map[string]string {
+	c.mu.Lock()
+	if time.Now().Before(c.expires) {
+		out := cloneStringMap(c.failed)
+		c.mu.Unlock()
+		return out
+	}
+	c.mu.Unlock()
+
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	c.mu.Lock()
+	if time.Now().Before(c.expires) {
+		out := cloneStringMap(c.failed)
+		c.mu.Unlock()
+		return out
+	}
+	c.mu.Unlock()
+
+	failed := cloneStringMap(c.initErrs)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for role, conn := range c.conns {
+		role, conn := role, conn
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := checkGRPCHealthConn(context.Background(), conn); err != nil {
+				mu.Lock()
+				failed[role] = err.Error()
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	c.mu.Lock()
+	c.failed = failed
+	c.expires = time.Now().Add(c.ttl)
+	out := cloneStringMap(failed)
+	c.mu.Unlock()
+	return out
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+// serviceProxy 复用一套连接池化的 Transport，负责透传 request-id / traceparent 与标头。
 type serviceProxy struct {
-	targets map[string]string
-	proxies map[string]*httputil.ReverseProxy
+	targets   map[string]string
+	proxies   map[string]*httputil.ReverseProxy
+	transport *http.Transport
+}
+
+func newBFFTransport() *http.Transport {
+	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   64,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ExpectContinueTimeout: time.Second,
+		// 只限制等待响应头的时间，兼容 SSE/长流式响应（头到达后由 FlushInterval=-1 持续 flush）。
+		ResponseHeaderTimeout: 120 * time.Second,
+	}
 }
 
 func newServiceProxy() (*serviceProxy, error) {
 	targets := bffServiceURLs()
-	sp := &serviceProxy{targets: targets, proxies: make(map[string]*httputil.ReverseProxy, len(targets))}
+	transport := newBFFTransport()
+	sp := &serviceProxy{targets: targets, proxies: make(map[string]*httputil.ReverseProxy, len(targets)), transport: transport}
 	for role, raw := range targets {
 		u, err := url.Parse(raw)
 		if err != nil || u.Scheme == "" || u.Host == "" {
@@ -128,10 +265,23 @@ func newServiceProxy() (*serviceProxy, error) {
 		target := u
 		roleCopy := role
 		p := httputil.NewSingleHostReverseProxy(target)
+		p.Transport = transport
 		// SSE / 流式推理必须立即 flush，不能等缓冲区满。
 		p.FlushInterval = -1
+		p.ModifyResponse = func(resp *http.Response) error {
+			if resp != nil && resp.Request != nil {
+				if id := resp.Request.Header.Get("X-Request-ID"); id != "" {
+					resp.Header.Set("X-Request-ID", id)
+				}
+				if tp := resp.Request.Header.Get("Traceparent"); tp != "" {
+					resp.Header.Set("Traceparent", tp)
+				}
+			}
+			return nil
+		}
 		p.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-			log.Printf("bff proxy error role=%s path=%s err=%v", roleCopy, r.URL.Path, err)
+			log.Printf("bff proxy error role=%s path=%s request_id=%s trace_id=%s err=%v",
+				roleCopy, r.URL.Path, r.Header.Get("X-Request-ID"), traceparentID(r.Header.Get("Traceparent")), err)
 			writeBFFJSON(w, http.StatusServiceUnavailable, map[string]any{
 				"code": 503, "msg": "upstream service unavailable", "data": nil,
 			})
@@ -139,6 +289,12 @@ func newServiceProxy() (*serviceProxy, error) {
 		sp.proxies[role] = p
 	}
 	return sp, nil
+}
+
+func (sp *serviceProxy) Close() {
+	if sp != nil && sp.transport != nil {
+		sp.transport.CloseIdleConnections()
+	}
 }
 
 // ServeHTTP 按 routing.ClassifyPath 将请求转发到对应服务；未知路径返回统一 404 JSON。
@@ -158,10 +314,22 @@ func (sp *serviceProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 保留跨服务追踪线索，便于在领域服务日志中定位来源入口。
+	if r.Header.Get("X-Request-ID") == "" {
+		r.Header.Set("X-Request-ID", grpcx.NewRequestID())
+	}
+	r.Header.Set("Traceparent", grpcx.EnsureTraceparent(r.Header.Get("Traceparent")))
 	if r.Header.Get("X-Forwarded-Prefix") == "" {
 		r.Header.Set("X-Forwarded-Prefix", "/api/v1")
 	}
 	p.ServeHTTP(w, r)
+}
+
+func traceparentID(tp string) string {
+	parts := strings.Split(strings.TrimSpace(tp), "-")
+	if len(parts) >= 2 {
+		return parts[1]
+	}
+	return ""
 }
 
 func writeBFFJSON(w http.ResponseWriter, status int, payload any) {

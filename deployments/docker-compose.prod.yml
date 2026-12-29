@@ -45,6 +45,9 @@ x-domain-env: &domain-env
   ADDR: ":8080"
   GRPC_ADDR: ":9090"
   AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required (use a long random string)}
+  INTERNAL_RPC_TOKEN: ${INTERNAL_RPC_TOKEN:?INTERNAL_RPC_TOKEN is required (dedicated service-to-service token, do not reuse AUTH_SECRET)}
+  # 9 个服务共享 PostgreSQL 默认 max_connections=100，单进程池限制为 8（9×8=72）预留运维/迁移余量。
+  DB_MAX_OPEN_CONNS: "8"
   SCHEDULER_SIMULATE: "false"
   SCHEDULER_TICK_INTERVAL: "500"
   SCHEDULER_TERMINAL_TTL_HOURS: "24"
@@ -296,6 +299,7 @@ services:
       <<: *domain-env
       GRPC_ADDR: "off"
       MODELASSET_GRPC_ADDR: modelasset:9090
+      GATEWAY_GRPC_ADDR: gateway:9090
     ports:
       - "8090:8080" # 后台 worker 健康检查
 

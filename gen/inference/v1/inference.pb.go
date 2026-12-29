@@ -2565,6 +2565,9 @@ type ModelSnapshot struct {
 	Errors        int64                  `protobuf:"varint,4,opt,name=errors,proto3" json:"errors,omitempty"`
 	ErrorRate     float64                `protobuf:"fixed64,5,opt,name=error_rate,json=errorRate,proto3" json:"error_rate,omitempty"`
 	AvgLatencyMs  float64                `protobuf:"fixed64,6,opt,name=avg_latency_ms,json=avgLatencyMs,proto3" json:"avg_latency_ms,omitempty"`
+	Inflight      int32                  `protobuf:"varint,7,opt,name=inflight,proto3" json:"inflight,omitempty"`
+	P95LatencyMs  float64                `protobuf:"fixed64,8,opt,name=p95_latency_ms,json=p95LatencyMs,proto3" json:"p95_latency_ms,omitempty"`
+	LastRequestAt *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=last_request_at,json=lastRequestAt,proto3" json:"last_request_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2639,6 +2642,27 @@ func (x *ModelSnapshot) GetAvgLatencyMs() float64 {
 		return x.AvgLatencyMs
 	}
 	return 0
+}
+
+func (x *ModelSnapshot) GetInflight() int32 {
+	if x != nil {
+		return x.Inflight
+	}
+	return 0
+}
+
+func (x *ModelSnapshot) GetP95LatencyMs() float64 {
+	if x != nil {
+		return x.P95LatencyMs
+	}
+	return 0
+}
+
+func (x *ModelSnapshot) GetLastRequestAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.LastRequestAt
+	}
+	return nil
 }
 
 type GatewayStatsResponse struct {
@@ -4718,7 +4742,7 @@ const file_inference_v1_inference_proto_rawDesc = "" +
 	"\x05limit\x18\x01 \x01(\x05R\x05limit\x12\x14\n" +
 	"\x05model\x18\x02 \x01(\tR\x05model\"R\n" +
 	"\x17ListRequestLogsResponse\x127\n" +
-	"\x05items\x18\x01 \x03(\v2!.inference.v1.InferenceRequestLogR\x05items\"\xba\x01\n" +
+	"\x05items\x18\x01 \x03(\v2!.inference.v1.InferenceRequestLogR\x05items\"\xc0\x02\n" +
 	"\rModelSnapshot\x12\x14\n" +
 	"\x05model\x18\x01 \x01(\tR\x05model\x12\x1a\n" +
 	"\bprovider\x18\x02 \x01(\tR\bprovider\x12\x1a\n" +
@@ -4726,7 +4750,10 @@ const file_inference_v1_inference_proto_rawDesc = "" +
 	"\x06errors\x18\x04 \x01(\x03R\x06errors\x12\x1d\n" +
 	"\n" +
 	"error_rate\x18\x05 \x01(\x01R\terrorRate\x12$\n" +
-	"\x0eavg_latency_ms\x18\x06 \x01(\x01R\favgLatencyMs\"\xb6\x01\n" +
+	"\x0eavg_latency_ms\x18\x06 \x01(\x01R\favgLatencyMs\x12\x1a\n" +
+	"\binflight\x18\a \x01(\x05R\binflight\x12$\n" +
+	"\x0ep95_latency_ms\x18\b \x01(\x01R\fp95LatencyMs\x12B\n" +
+	"\x0flast_request_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\rlastRequestAt\"\xb6\x01\n" +
 	"\x14GatewayStatsResponse\x12F\n" +
 	"\x06models\x18\x01 \x03(\v2..inference.v1.GatewayStatsResponse.ModelsEntryR\x06models\x1aV\n" +
 	"\vModelsEntry\x12\x10\n" +
@@ -5025,76 +5052,77 @@ var file_inference_v1_inference_proto_depIdxs = []int32{
 	62, // 33: inference.v1.UsageSummary.cost_by_model:type_name -> inference.v1.UsageSummary.CostByModelEntry
 	64, // 34: inference.v1.InferenceRequestLog.created_at:type_name -> google.protobuf.Timestamp
 	23, // 35: inference.v1.ListRequestLogsResponse.items:type_name -> inference.v1.InferenceRequestLog
-	63, // 36: inference.v1.GatewayStatsResponse.models:type_name -> inference.v1.GatewayStatsResponse.ModelsEntry
-	31, // 37: inference.v1.ChatCompletionRequest.messages:type_name -> inference.v1.ChatMessage
-	35, // 38: inference.v1.ModelsResponse.data:type_name -> inference.v1.OpenAIModel
-	31, // 39: inference.v1.PlaygroundRequest.messages:type_name -> inference.v1.ChatMessage
-	65, // 40: inference.v1.BatchInferenceRequest.meta:type_name -> common.v1.RequestMeta
-	37, // 41: inference.v1.BatchInferenceRequest.items:type_name -> inference.v1.PlaygroundRequest
-	42, // 42: inference.v1.BatchInferenceStatus.results:type_name -> inference.v1.BatchResult
-	64, // 43: inference.v1.BatchInferenceStatus.created_at:type_name -> google.protobuf.Timestamp
-	44, // 44: inference.v1.ListProvidersResponse.items:type_name -> inference.v1.ProviderInfo
-	45, // 45: inference.v1.ListModelsResponse.items:type_name -> inference.v1.ModelInfo
-	50, // 46: inference.v1.EvaluateRequest.samples:type_name -> inference.v1.EvalSampleRequest
-	52, // 47: inference.v1.EvaluateResponse.samples:type_name -> inference.v1.EvalSampleResult
-	26, // 48: inference.v1.GatewayStatsResponse.ModelsEntry.value:type_name -> inference.v1.ModelSnapshot
-	2,  // 49: inference.v1.InferenceService.SubmitInferenceService:input_type -> inference.v1.SubmitInferenceServiceRequest
-	4,  // 50: inference.v1.InferenceService.GetInferenceService:input_type -> inference.v1.GetInferenceServiceRequest
-	5,  // 51: inference.v1.InferenceService.ListInferenceServices:input_type -> inference.v1.ListInferenceServicesRequest
-	3,  // 52: inference.v1.InferenceService.UpdateInferenceService:input_type -> inference.v1.UpdateInferenceServiceRequest
-	7,  // 53: inference.v1.InferenceService.DeleteInferenceService:input_type -> inference.v1.DeleteInferenceServiceRequest
-	8,  // 54: inference.v1.InferenceService.ScaleInferenceService:input_type -> inference.v1.ScaleInferenceServiceRequest
-	9,  // 55: inference.v1.InferenceService.ReleaseInferenceService:input_type -> inference.v1.ReleaseInferenceServiceRequest
-	10, // 56: inference.v1.InferenceService.RollbackInferenceService:input_type -> inference.v1.RollbackInferenceServiceRequest
-	11, // 57: inference.v1.InferenceService.DeployModelVersion:input_type -> inference.v1.DeployModelVersionRequest
-	4,  // 58: inference.v1.InferenceService.GetInferenceLineage:input_type -> inference.v1.GetInferenceServiceRequest
-	51, // 59: inference.v1.InferenceService.Evaluate:input_type -> inference.v1.EvaluateRequest
-	32, // 60: inference.v1.GatewayService.ChatCompletions:input_type -> inference.v1.ChatCompletionRequest
-	34, // 61: inference.v1.GatewayService.Models:input_type -> inference.v1.ModelsRequest
-	39, // 62: inference.v1.GatewayService.BatchInference:input_type -> inference.v1.BatchInferenceRequest
-	41, // 63: inference.v1.GatewayService.GetBatchInference:input_type -> inference.v1.GetBatchInferenceRequest
-	28, // 64: inference.v1.GatewayService.GetGatewayStats:input_type -> inference.v1.GetGatewayStatsRequest
-	24, // 65: inference.v1.GatewayService.ListRequestLogs:input_type -> inference.v1.ListRequestLogsRequest
-	19, // 66: inference.v1.GatewayService.ListUsage:input_type -> inference.v1.ListUsageRequest
-	21, // 67: inference.v1.GatewayService.GetUsageSummary:input_type -> inference.v1.GetUsageSummaryRequest
-	29, // 68: inference.v1.GatewayService.GetCanaryStats:input_type -> inference.v1.GetCanaryStatsRequest
-	46, // 69: inference.v1.GatewayService.ListProviders:input_type -> inference.v1.ListProvidersRequest
-	48, // 70: inference.v1.GatewayService.ListModels:input_type -> inference.v1.ListModelsRequest
-	37, // 71: inference.v1.GatewayService.Playground:input_type -> inference.v1.PlaygroundRequest
-	14, // 72: inference.v1.GatewayService.CreateAPIKey:input_type -> inference.v1.CreateAPIKeyRequest
-	15, // 73: inference.v1.GatewayService.ListAPIKeys:input_type -> inference.v1.ListAPIKeysRequest
-	17, // 74: inference.v1.GatewayService.RevokeAPIKey:input_type -> inference.v1.RevokeAPIKeyRequest
-	1,  // 75: inference.v1.InferenceService.SubmitInferenceService:output_type -> inference.v1.InferenceServiceInfo
-	1,  // 76: inference.v1.InferenceService.GetInferenceService:output_type -> inference.v1.InferenceServiceInfo
-	6,  // 77: inference.v1.InferenceService.ListInferenceServices:output_type -> inference.v1.ListInferenceServicesResponse
-	1,  // 78: inference.v1.InferenceService.UpdateInferenceService:output_type -> inference.v1.InferenceServiceInfo
-	69, // 79: inference.v1.InferenceService.DeleteInferenceService:output_type -> common.v1.Empty
-	1,  // 80: inference.v1.InferenceService.ScaleInferenceService:output_type -> inference.v1.InferenceServiceInfo
-	1,  // 81: inference.v1.InferenceService.ReleaseInferenceService:output_type -> inference.v1.InferenceServiceInfo
-	1,  // 82: inference.v1.InferenceService.RollbackInferenceService:output_type -> inference.v1.InferenceServiceInfo
-	1,  // 83: inference.v1.InferenceService.DeployModelVersion:output_type -> inference.v1.InferenceServiceInfo
-	12, // 84: inference.v1.InferenceService.GetInferenceLineage:output_type -> inference.v1.InferenceLineageResponse
-	53, // 85: inference.v1.InferenceService.Evaluate:output_type -> inference.v1.EvaluateResponse
-	33, // 86: inference.v1.GatewayService.ChatCompletions:output_type -> inference.v1.ChatCompletionChunk
-	36, // 87: inference.v1.GatewayService.Models:output_type -> inference.v1.ModelsResponse
-	40, // 88: inference.v1.GatewayService.BatchInference:output_type -> inference.v1.BatchInferenceResponse
-	43, // 89: inference.v1.GatewayService.GetBatchInference:output_type -> inference.v1.BatchInferenceStatus
-	27, // 90: inference.v1.GatewayService.GetGatewayStats:output_type -> inference.v1.GatewayStatsResponse
-	25, // 91: inference.v1.GatewayService.ListRequestLogs:output_type -> inference.v1.ListRequestLogsResponse
-	20, // 92: inference.v1.GatewayService.ListUsage:output_type -> inference.v1.ListUsageResponse
-	22, // 93: inference.v1.GatewayService.GetUsageSummary:output_type -> inference.v1.UsageSummary
-	30, // 94: inference.v1.GatewayService.GetCanaryStats:output_type -> inference.v1.CanaryStatsResponse
-	47, // 95: inference.v1.GatewayService.ListProviders:output_type -> inference.v1.ListProvidersResponse
-	49, // 96: inference.v1.GatewayService.ListModels:output_type -> inference.v1.ListModelsResponse
-	38, // 97: inference.v1.GatewayService.Playground:output_type -> inference.v1.PlaygroundResponse
-	13, // 98: inference.v1.GatewayService.CreateAPIKey:output_type -> inference.v1.APIKey
-	16, // 99: inference.v1.GatewayService.ListAPIKeys:output_type -> inference.v1.ListAPIKeysResponse
-	69, // 100: inference.v1.GatewayService.RevokeAPIKey:output_type -> common.v1.Empty
-	75, // [75:101] is the sub-list for method output_type
-	49, // [49:75] is the sub-list for method input_type
-	49, // [49:49] is the sub-list for extension type_name
-	49, // [49:49] is the sub-list for extension extendee
-	0,  // [0:49] is the sub-list for field type_name
+	64, // 36: inference.v1.ModelSnapshot.last_request_at:type_name -> google.protobuf.Timestamp
+	63, // 37: inference.v1.GatewayStatsResponse.models:type_name -> inference.v1.GatewayStatsResponse.ModelsEntry
+	31, // 38: inference.v1.ChatCompletionRequest.messages:type_name -> inference.v1.ChatMessage
+	35, // 39: inference.v1.ModelsResponse.data:type_name -> inference.v1.OpenAIModel
+	31, // 40: inference.v1.PlaygroundRequest.messages:type_name -> inference.v1.ChatMessage
+	65, // 41: inference.v1.BatchInferenceRequest.meta:type_name -> common.v1.RequestMeta
+	37, // 42: inference.v1.BatchInferenceRequest.items:type_name -> inference.v1.PlaygroundRequest
+	42, // 43: inference.v1.BatchInferenceStatus.results:type_name -> inference.v1.BatchResult
+	64, // 44: inference.v1.BatchInferenceStatus.created_at:type_name -> google.protobuf.Timestamp
+	44, // 45: inference.v1.ListProvidersResponse.items:type_name -> inference.v1.ProviderInfo
+	45, // 46: inference.v1.ListModelsResponse.items:type_name -> inference.v1.ModelInfo
+	50, // 47: inference.v1.EvaluateRequest.samples:type_name -> inference.v1.EvalSampleRequest
+	52, // 48: inference.v1.EvaluateResponse.samples:type_name -> inference.v1.EvalSampleResult
+	26, // 49: inference.v1.GatewayStatsResponse.ModelsEntry.value:type_name -> inference.v1.ModelSnapshot
+	2,  // 50: inference.v1.InferenceService.SubmitInferenceService:input_type -> inference.v1.SubmitInferenceServiceRequest
+	4,  // 51: inference.v1.InferenceService.GetInferenceService:input_type -> inference.v1.GetInferenceServiceRequest
+	5,  // 52: inference.v1.InferenceService.ListInferenceServices:input_type -> inference.v1.ListInferenceServicesRequest
+	3,  // 53: inference.v1.InferenceService.UpdateInferenceService:input_type -> inference.v1.UpdateInferenceServiceRequest
+	7,  // 54: inference.v1.InferenceService.DeleteInferenceService:input_type -> inference.v1.DeleteInferenceServiceRequest
+	8,  // 55: inference.v1.InferenceService.ScaleInferenceService:input_type -> inference.v1.ScaleInferenceServiceRequest
+	9,  // 56: inference.v1.InferenceService.ReleaseInferenceService:input_type -> inference.v1.ReleaseInferenceServiceRequest
+	10, // 57: inference.v1.InferenceService.RollbackInferenceService:input_type -> inference.v1.RollbackInferenceServiceRequest
+	11, // 58: inference.v1.InferenceService.DeployModelVersion:input_type -> inference.v1.DeployModelVersionRequest
+	4,  // 59: inference.v1.InferenceService.GetInferenceLineage:input_type -> inference.v1.GetInferenceServiceRequest
+	51, // 60: inference.v1.InferenceService.Evaluate:input_type -> inference.v1.EvaluateRequest
+	32, // 61: inference.v1.GatewayService.ChatCompletions:input_type -> inference.v1.ChatCompletionRequest
+	34, // 62: inference.v1.GatewayService.Models:input_type -> inference.v1.ModelsRequest
+	39, // 63: inference.v1.GatewayService.BatchInference:input_type -> inference.v1.BatchInferenceRequest
+	41, // 64: inference.v1.GatewayService.GetBatchInference:input_type -> inference.v1.GetBatchInferenceRequest
+	28, // 65: inference.v1.GatewayService.GetGatewayStats:input_type -> inference.v1.GetGatewayStatsRequest
+	24, // 66: inference.v1.GatewayService.ListRequestLogs:input_type -> inference.v1.ListRequestLogsRequest
+	19, // 67: inference.v1.GatewayService.ListUsage:input_type -> inference.v1.ListUsageRequest
+	21, // 68: inference.v1.GatewayService.GetUsageSummary:input_type -> inference.v1.GetUsageSummaryRequest
+	29, // 69: inference.v1.GatewayService.GetCanaryStats:input_type -> inference.v1.GetCanaryStatsRequest
+	46, // 70: inference.v1.GatewayService.ListProviders:input_type -> inference.v1.ListProvidersRequest
+	48, // 71: inference.v1.GatewayService.ListModels:input_type -> inference.v1.ListModelsRequest
+	37, // 72: inference.v1.GatewayService.Playground:input_type -> inference.v1.PlaygroundRequest
+	14, // 73: inference.v1.GatewayService.CreateAPIKey:input_type -> inference.v1.CreateAPIKeyRequest
+	15, // 74: inference.v1.GatewayService.ListAPIKeys:input_type -> inference.v1.ListAPIKeysRequest
+	17, // 75: inference.v1.GatewayService.RevokeAPIKey:input_type -> inference.v1.RevokeAPIKeyRequest
+	1,  // 76: inference.v1.InferenceService.SubmitInferenceService:output_type -> inference.v1.InferenceServiceInfo
+	1,  // 77: inference.v1.InferenceService.GetInferenceService:output_type -> inference.v1.InferenceServiceInfo
+	6,  // 78: inference.v1.InferenceService.ListInferenceServices:output_type -> inference.v1.ListInferenceServicesResponse
+	1,  // 79: inference.v1.InferenceService.UpdateInferenceService:output_type -> inference.v1.InferenceServiceInfo
+	69, // 80: inference.v1.InferenceService.DeleteInferenceService:output_type -> common.v1.Empty
+	1,  // 81: inference.v1.InferenceService.ScaleInferenceService:output_type -> inference.v1.InferenceServiceInfo
+	1,  // 82: inference.v1.InferenceService.ReleaseInferenceService:output_type -> inference.v1.InferenceServiceInfo
+	1,  // 83: inference.v1.InferenceService.RollbackInferenceService:output_type -> inference.v1.InferenceServiceInfo
+	1,  // 84: inference.v1.InferenceService.DeployModelVersion:output_type -> inference.v1.InferenceServiceInfo
+	12, // 85: inference.v1.InferenceService.GetInferenceLineage:output_type -> inference.v1.InferenceLineageResponse
+	53, // 86: inference.v1.InferenceService.Evaluate:output_type -> inference.v1.EvaluateResponse
+	33, // 87: inference.v1.GatewayService.ChatCompletions:output_type -> inference.v1.ChatCompletionChunk
+	36, // 88: inference.v1.GatewayService.Models:output_type -> inference.v1.ModelsResponse
+	40, // 89: inference.v1.GatewayService.BatchInference:output_type -> inference.v1.BatchInferenceResponse
+	43, // 90: inference.v1.GatewayService.GetBatchInference:output_type -> inference.v1.BatchInferenceStatus
+	27, // 91: inference.v1.GatewayService.GetGatewayStats:output_type -> inference.v1.GatewayStatsResponse
+	25, // 92: inference.v1.GatewayService.ListRequestLogs:output_type -> inference.v1.ListRequestLogsResponse
+	20, // 93: inference.v1.GatewayService.ListUsage:output_type -> inference.v1.ListUsageResponse
+	22, // 94: inference.v1.GatewayService.GetUsageSummary:output_type -> inference.v1.UsageSummary
+	30, // 95: inference.v1.GatewayService.GetCanaryStats:output_type -> inference.v1.CanaryStatsResponse
+	47, // 96: inference.v1.GatewayService.ListProviders:output_type -> inference.v1.ListProvidersResponse
+	49, // 97: inference.v1.GatewayService.ListModels:output_type -> inference.v1.ListModelsResponse
+	38, // 98: inference.v1.GatewayService.Playground:output_type -> inference.v1.PlaygroundResponse
+	13, // 99: inference.v1.GatewayService.CreateAPIKey:output_type -> inference.v1.APIKey
+	16, // 100: inference.v1.GatewayService.ListAPIKeys:output_type -> inference.v1.ListAPIKeysResponse
+	69, // 101: inference.v1.GatewayService.RevokeAPIKey:output_type -> common.v1.Empty
+	76, // [76:102] is the sub-list for method output_type
+	50, // [50:76] is the sub-list for method input_type
+	50, // [50:50] is the sub-list for extension type_name
+	50, // [50:50] is the sub-list for extension extendee
+	0,  // [0:50] is the sub-list for field type_name
 }
 
 func init() { file_inference_v1_inference_proto_init() }

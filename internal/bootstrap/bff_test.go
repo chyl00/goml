@@ -68,3 +68,38 @@ func TestServiceProxyUnavailableUpstreamReturnsJSON(t *testing.T) {
 		t.Fatalf("unavailable upstream response = %d %q, want 503 JSON", rec.Code, rec.Body.String())
 	}
 }
+
+func TestServiceProxyInjectsTraceHeaders(t *testing.T) {
+	t.Setenv("IDENTITY_URL", "")
+	var gotReqID, gotTraceparent string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotReqID = r.Header.Get("X-Request-ID")
+		gotTraceparent = r.Header.Get("Traceparent")
+		w.Header().Set("X-Upstream", "ok")
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(upstream.Close)
+	t.Setenv("IDENTITY_URL", upstream.URL)
+	sp, err := newServiceProxy()
+	if err != nil {
+		t.Fatalf("newServiceProxy: %v", err)
+	}
+	defer sp.Close()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/users", nil)
+	req.Header.Set("X-Request-ID", "client-req-1")
+	req.Header.Set("Traceparent", "invalid")
+	rec := httptest.NewRecorder()
+	sp.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if gotReqID != "client-req-1" {
+		t.Fatalf("X-Request-ID not forwarded: %q", gotReqID)
+	}
+	if !strings.HasPrefix(gotTraceparent, "00-") || len(gotTraceparent) != 55 {
+		t.Fatalf("invalid traceparent not regenerated: %q", gotTraceparent)
+	}
+	if rec.Header().Get("X-Request-ID") != "client-req-1" || rec.Header().Get("Traceparent") != gotTraceparent {
+		t.Fatalf("trace headers not echoed: id=%q tp=%q", rec.Header().Get("X-Request-ID"), rec.Header().Get("Traceparent"))
+	}
+}

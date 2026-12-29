@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
@@ -129,8 +130,8 @@ func DialOptions(cfg ClientConfig) ([]grpc.DialOption, error) {
 	}
 	opts := []grpc.DialOption{
 		grpc.WithDefaultServiceConfig(sc),
-		grpc.WithChainUnaryInterceptor(UnaryClientInterceptor(cfg.Timeout, cfg.Retry)),
-		grpc.WithChainStreamInterceptor(StreamClientInterceptor(cfg.StreamTimeout)),
+		grpc.WithChainUnaryInterceptor(ClientTraceUnaryInterceptor(), UnaryClientInterceptor(cfg.Timeout, cfg.Retry)),
+		grpc.WithChainStreamInterceptor(ClientTraceStreamInterceptor(), StreamClientInterceptor(cfg.StreamTimeout)),
 	}
 	if cfg.TLS != nil {
 		opts = append(opts, grpc.WithTransportCredentials(credentials.NewTLS(cfg.TLS)))
@@ -223,10 +224,14 @@ func UnaryClientInterceptor(timeout time.Duration, retry RetryConfig) grpc.Unary
 			if attempt == attempts || ctx.Err() != nil || !retryCodeAllowed(status.Code(lastErr), retry.RetryableCodes) {
 				return lastErr
 			}
+			// Full jitter：在 [0, backoff] 内随机退避，避免多客户端同时重试形成惊群。
+			jittered := time.Duration(rand.Int64N(int64(backoff) + 1))
+			timer := time.NewTimer(jittered)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return lastErr
-			case <-time.After(backoff):
+			case <-timer.C:
 			}
 			backoff = time.Duration(float64(backoff) * retry.BackoffMultiplier)
 			if backoff > retry.MaxBackoff {
@@ -324,6 +329,7 @@ func (nopResolver) Close()                                {}
 func NewServer(opts ...grpc.ServerOption) *grpc.Server {
 	base := []grpc.ServerOption{
 		grpc.ChainUnaryInterceptor(RecoveryUnaryInterceptor()),
+		grpc.ChainStreamInterceptor(RecoveryStreamInterceptor()),
 	}
 	base = append(base, opts...)
 	return grpc.NewServer(base...)

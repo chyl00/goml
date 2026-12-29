@@ -452,7 +452,7 @@
   cmd/openapi-gen/ 仅保留开发工具
   ```
 - **gRPC Server 装配**：`internal/bootstrap/grpc.go` 按角色注册 `gen/` 服务实现与 `grpc.health.v1.Health`，监听 `GRPC_ADDR`（默认 `:9090`，`off` 关闭）；`bootstrap.RunRole` 在 HTTP Server 前启动 gRPC 并随信号优雅停止（`GracefulStop`，5s 超时后 `Stop`）。
-- **鉴权**：统一 unary/stream 拦截器；health 免鉴权；服务间携带 `x-internal-token`（等于 `AUTH_SECRET`，常量时间比较），外部/透传身份使用 `Authorization: Bearer <JWT>` 校验并注入 claims。
+- **鉴权**：统一 unary/stream 拦截器；health 免鉴权；服务间携带独立的 `x-internal-token`（来自 `INTERNAL_RPC_TOKEN`，禁止复用 `AUTH_SECRET`，常量时间比较；认证后注入显式 `Internal=true` 主体，并按方法级权限表做 RBAC，未登记方法默认拒绝），外部/透传身份使用 `Authorization: Bearer <JWT>` 校验并注入 claims。
 - **实际服务间调用**：worker 训练流水线 `register` 步骤优先经 `modelasset-service.RegisterModelFromRun` 注册 MLflow 模型版本（metadata 携带 `x-internal-token`），失败时记录日志并回退直连 MLflow；BFF `/readyz` 用 `grpcx.NewClient` 并发探活 8 个下游 gRPC health，任一失败返回 503。
 - **部署**：每角色 `services/<role>/Dockerfile` 构建 `./services/<role>` 为独立镜像；compose `x-domain-env` 包含 `GRPC_ADDR: ":9090"`、`x-domain-service` 增加 `expose: ["9090"]`（不映射宿主机）；BFF 设置 `GRPC_ADDR: "off"` 与 8 个 `*_GRPC_ADDR` 指向 `<role>:9090`；worker 设置 `GRPC_ADDR: "off"`、`MODELASSET_GRPC_ADDR=modelasset:9090`。
 - **BFF 仍以 HTTP 反代为主**：本轮保证现有 REST 路径与响应不变；gRPC 承载服务端提供 + worker→modelasset 调用 + 就绪探针，后续可按领域逐步把 BFF 路由切到 gRPC 客户端。

@@ -25,10 +25,12 @@ var (
 
 // Claims 是 JWT 的自定义声明：谁（Subject）有哪些角色（Roles）
 type Claims struct {
-	Subject              string   `json:"sub"`          // 用户标识（提交人）
-	Roles                []string `json:"roles"`        // 角色列表：["submit"] / ["admin"]
-	TokenVersion         int      `json:"tv,omitempty"` // 签发时的用户 token_version（改角色/改密后旧 token 失效）
-	jwt.RegisteredClaims          // 内嵌标准声明（exp/iat 等由库管理）
+	Subject      string   `json:"sub"`          // 用户标识（提交人）
+	Roles        []string `json:"roles"`        // 角色列表：["submit"] / ["admin"]
+	TokenVersion int      `json:"tv,omitempty"` // 签发时的用户 token_version（改角色/改密后旧 token 失效）
+	// Internal 标记服务间内部主体（x-internal-token 认证），不参与 JWT 签发/解析。
+	Internal             bool `json:"-"`
+	jwt.RegisteredClaims      // 内嵌标准声明（exp/iat 等由库管理）
 }
 
 // TokenVersionChecker 查询用户当前 token_version（由 main 注入 UserStore 适配器）。
@@ -157,6 +159,11 @@ const claimsKey contextKey = "claims" // Claims 在 context 里的键
 // WithClaims 把用户声明塞进 context（handler 后续读取提交人）
 func WithClaims(ctx context.Context, c *Claims) context.Context {
 	return context.WithValue(ctx, claimsKey, c)
+}
+
+// WithInternal 注入显式内部服务主体（区别于无 claims 的隐式放行，便于审计与权限边界判断）。
+func WithInternal(ctx context.Context) context.Context {
+	return WithClaims(ctx, &Claims{Subject: "internal", Roles: []string{"admin"}, Internal: true})
 }
 
 // FromContext 从请求 context 取声明（handler 里拿 submitter 用）

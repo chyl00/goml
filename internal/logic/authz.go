@@ -14,12 +14,18 @@ import (
 // ErrForbidden 调用方已认证但无权访问目标资源（handler 映射为 403）
 var ErrForbidden = errors.New("forbidden")
 
+// ErrUnauthorized 调用方未认证或凭据失效（gRPC 映射为 Unauthenticated）。
+var ErrUnauthorized = errors.New("unauthorized")
+
 // actorIdentity 返回当前请求的（用户主体, 是否 admin）。
 // 无 claims（内部调用/单测直连 logic）时 ok=false，调用方按可信内部调用处理不施加租户限制。
 func actorIdentity(ctx context.Context) (subject string, admin bool, ok bool) {
 	c := auth.FromContext(ctx)
 	if c == nil {
 		return "", false, false
+	}
+	if c.Internal {
+		return c.Subject, true, true
 	}
 	for _, r := range c.Roles {
 		if r == "admin" {
@@ -39,6 +45,9 @@ func isAdminRequest(ctx context.Context) bool {
 // 忽略请求体自报的 submitter（防止身份伪造与配额绕过，P1-02）；仅无 claims 的内部调用
 // （调度器触发、单测直连 logic）回退请求字段。
 func actorSubmitter(ctx context.Context, requested string) string {
+	if c := auth.FromContext(ctx); c != nil && c.Internal {
+		return strings.TrimSpace(requested)
+	}
 	if subject, _, ok := actorIdentity(ctx); ok && strings.TrimSpace(subject) != "" {
 		return subject
 	}
