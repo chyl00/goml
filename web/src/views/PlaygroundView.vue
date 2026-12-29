@@ -6,7 +6,7 @@ import {
   ReloadOutlined, SearchOutlined, SendOutlined, SettingOutlined, StopOutlined, ThunderboltOutlined,
 } from '@ant-design/icons-vue'
 import { apiGet } from '@/shared/api/endpoints'
-import type { LLMModel, PlaygroundResp } from '@/shared/types'
+import type { InferenceService, LLMModel, LLMProvider, PlaygroundResp } from '@/shared/types'
 import { useAuthStore } from '@/stores/auth'
 import { useSSEStream, type SSEFrame } from '@/shared/composables/useSSEStream'
 import {
@@ -15,6 +15,7 @@ import {
 import message from '@/shared/utils/message'
 import { getErrorMessage } from '@/shared/utils/error'
 import { splitCodeSegments } from '@/shared/utils/markdownCode'
+import { filterLocalPlaygroundModels } from '@/shared/utils/playgroundModels'
 
 interface ChatMessage {
   id: string
@@ -203,43 +204,29 @@ function stopGeneration() {
   sse.close()
 }
 
-const LOCAL_ENGINE_PROVIDERS = new Set(['vllm', 'sglang', 'tgi'])
-
-function isLocallyDeployedModel(model: LLMModel, runningModels: Set<string>): boolean {
-  return (model.routes ?? []).some((r) => {
-    const providerType = (r.providerType || '').toLowerCase()
-    if (LOCAL_ENGINE_PROVIDERS.has(providerType)) return true
-    if (providerType !== 'local_vllm') return false
-    return [model.id, r.upstreamModel, r.provider]
-      .map((v) => String(v || '').toLowerCase())
-      .filter(Boolean)
-      .some((name) => runningModels.has(name))
-  })
-}
-
 async function loadModels() {
   loadingModels.value = true
   modelsError.value = ''
   try {
-    const [modelRes, serviceRes] = await Promise.allSettled([
+    const [modelRes, serviceRes, providerRes] = await Promise.allSettled([
       apiGet.llmModels(),
       apiGet.inferenceServices(100),
+      apiGet.llmProviders(),
     ])
     if (modelRes.status !== 'fulfilled') throw modelRes.reason
     const list = Array.isArray(modelRes.value) ? (modelRes.value as LLMModel[]) : []
-    const runningModels = new Set<string>()
-    if (serviceRes.status === 'fulfilled' && Array.isArray(serviceRes.value)) {
-      for (const svc of serviceRes.value) {
-        if (String(svc.phase || '').toLowerCase() !== 'running') continue
-        for (const name of [svc.modelName, svc.id, svc.name]) {
-          if (name) runningModels.add(String(name).toLowerCase())
-        }
-      }
-    }
+    const services = serviceRes.status === 'fulfilled' && Array.isArray(serviceRes.value)
+      ? (serviceRes.value as InferenceService[])
+      : []
+    const providers = providerRes.status === 'fulfilled' && Array.isArray(providerRes.value)
+      ? (providerRes.value as LLMProvider[])
+      : []
     const withRoutes = list.filter((m) => (m.routes ?? []).length > 0)
-    modelsState.models = withRoutes.filter((m) => isLocallyDeployedModel(m, runningModels))
+    modelsState.models = filterLocalPlaygroundModels(withRoutes, providers, services)
     if (!modelsState.models.length) {
-      if (withRoutes.length) {
+      if (providerRes.status !== 'fulfilled' && withRoutes.length) {
+        modelsState.warning = '读取模型 Provider 配置失败，暂时无法识别本地已部署模型，请稍后重试。'
+      } else if (withRoutes.length) {
         modelsState.warning = '体验中心仅展示本地已部署模型，当前没有可用的本地模型。请先启动 vLLM 服务或在推理服务中部署模型。'
       } else if (list.length) {
         modelsState.warning = '当前没有已配置可用路由的模型，请先在网关配置中完善模型路由。'
