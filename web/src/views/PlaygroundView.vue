@@ -8,6 +8,7 @@ import {
 import { apiGet } from '@/shared/api/endpoints'
 import type { InferenceService, LLMModel, LLMProvider, PlaygroundResp } from '@/shared/types'
 import { useAuthStore } from '@/stores/auth'
+import { MAX_PERSISTED_ROUNDS, usePlaygroundStore, type PlaygroundChatMessage } from '@/stores/playground'
 import { useSSEStream, type SSEFrame } from '@/shared/composables/useSSEStream'
 import {
   parsePlaygroundDelta, parsePlaygroundDone, parsePlaygroundStreamError,
@@ -16,16 +17,6 @@ import message from '@/shared/utils/message'
 import { getErrorMessage } from '@/shared/utils/error'
 import { splitCodeSegments } from '@/shared/utils/markdownCode'
 import { filterLocalPlaygroundModels } from '@/shared/utils/playgroundModels'
-
-interface ChatMessage {
-  id: string
-  role: 'user' | 'assistant'
-  content: string
-  meta?: PlaygroundResp
-  reasoning?: string
-  streaming?: boolean
-  stopped?: boolean
-}
 
 interface ModelsState {
   models: LLMModel[]
@@ -42,6 +33,9 @@ interface PlaygroundStreamReq {
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const store = usePlaygroundStore()
+const userKey = computed(() => auth.user?.username || 'guest')
+watch(userKey, (username) => store.hydrate(username), { immediate: true })
 
 const canUse = computed(() => auth.hasPermission('playground:use'))
 
@@ -49,20 +43,22 @@ const loadingModels = ref(true)
 const modelsError = ref('')
 const modelsState = reactive<ModelsState>({ models: [], warning: '' })
 const modelSearch = ref('')
-const selectedModelId = ref('')
+const selectedModelId = computed({
+  get: () => store.selectedModelId,
+  set: (value: string) => store.selectModel(value),
+})
 
-const messages = ref<ChatMessage[]>([])
+const messages = computed<PlaygroundChatMessage[]>({
+  get: () => store.messagesFor(selectedModelId.value),
+  set: (value) => store.setMessages(selectedModelId.value, value),
+})
 const input = ref('')
 const lastMeta = ref<PlaygroundResp | null>(null)
 const sending = ref(false)
 const sendError = ref('')
 const chatScrollRef = ref<HTMLElement | null>(null)
 
-const params = reactive({
-  temperature: 0.7,
-  maxTokens: 512,
-  systemPrompt: '',
-})
+const params = store.params
 
 const selectedModel = computed(() => modelsState.models.find((m) => m.id === selectedModelId.value) ?? null)
 const canTrySelected = computed(() => (selectedModel.value?.routes ?? []).length > 0)
@@ -236,10 +232,15 @@ async function loadModels() {
     } else {
       modelsState.warning = ''
     }
-    if (!selectedModelId.value || !modelsState.models.some((m) => m.id === selectedModelId.value)) {
-      const queryModel = typeof route.query.model === 'string' ? route.query.model : ''
-      const match = modelsState.models.find((m) => m.id === queryModel)
-      selectedModelId.value = match?.id ?? modelsState.models[0]?.id ?? ''
+    const queryModel = typeof route.query.model === 'string' ? route.query.model : ''
+    const queryMatch = queryModel ? modelsState.models.find((m) => m.id === queryModel) : undefined
+    const persistedMatch = selectedModelId.value ? modelsState.models.find((m) => m.id === selectedModelId.value) : undefined
+    const nextModel = queryMatch ?? persistedMatch ?? modelsState.models[0] ?? null
+    if (nextModel) {
+      if (nextModel.id !== selectedModelId.value) selectedModelId.value = nextModel.id
+      if (!lastMeta.value) lastMeta.value = lastAssistantMeta()
+    } else {
+      selectedModelId.value = ''
     }
   } catch (e) {
     modelsError.value = getErrorMessage(e, '加载模型列表失败')
@@ -256,18 +257,25 @@ function syncQueryModel() {
   }
 }
 
+function lastAssistantMeta(): PlaygroundResp | null {
+  for (let i = messages.value.length - 1; i >= 0; i -= 1) {
+    const item = messages.value[i]
+    if (item.role === 'assistant' && item.meta) return item.meta
+  }
+  return null
+}
+
 function selectModel(id: string) {
   if (sending.value || id === selectedModelId.value) return
   selectedModelId.value = id
-  messages.value = []
-  lastMeta.value = null
+  lastMeta.value = lastAssistantMeta()
   sendError.value = ''
   syncQueryModel()
 }
 
 function clearConversation() {
   if (sending.value) return
-  messages.value = []
+  store.clearConversation(selectedModelId.value)
   lastMeta.value = null
   sendError.value = ''
 }
@@ -359,7 +367,12 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  if (sending.value) {
+    finishStream({ stopped: true })
+    sse.close()
+  }
   disposed = true
+  store.flushPersist()
 })
 
 onMounted(async () => {
@@ -534,7 +547,7 @@ onMounted(async () => {
           />
           <div class="composer-foot">
             <span class="composer-hint">
-              {{ messages.length }} 条消息 · 最多携带最近 20 条上下文
+              {{ messages.length }} 条消息 · 最多携带最近 20 条上下文 · 本页保留最近 {{ MAX_PERSISTED_ROUNDS }} 轮
               <template v-if="selectedModel"> · {{ selectedModel.id }}</template>
             </span>
             <a-button v-if="sending" danger @click="stopGeneration">
