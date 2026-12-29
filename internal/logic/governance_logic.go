@@ -227,7 +227,16 @@ func (l *InferenceLogic) ListAPIKeys(project, limitStr string) ([]*types.Inferen
 		}
 		return out, nil
 	}
-	items, err := l.svcCtx.Store.ListInferenceAPIKeys(l.ctx, project, limit)
+	var (
+		items []*model.InferenceAPIKey
+		err   error
+	)
+	if project == "" {
+		// 管理员不指定项目时查看全量 Key；Store 层保留空 project 返回空的隔离兜底。
+		items, err = l.svcCtx.Store.ListAllInferenceAPIKeys(l.ctx, limit)
+	} else {
+		items, err = l.svcCtx.Store.ListInferenceAPIKeys(l.ctx, project, limit)
+	}
 	if err != nil {
 		return nil, err
 	}

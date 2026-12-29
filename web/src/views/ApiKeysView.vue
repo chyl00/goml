@@ -7,13 +7,15 @@ import { useFormModal } from '@/shared/composables/useFormModal'
 import { useAuthStore } from '@/stores/auth'
 import { formatDateTime, joinList } from '@/shared/utils/format'
 import { mergeOptions, stringOptions, useFormOptions } from '@/shared/composables/formOptions'
+import { copyToClipboard } from '@/shared/utils/clipboard'
 import type { LLMModel, Project } from '@/shared/types'
 import message from '@/shared/utils/message'
 import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
-const { loading, data, error, reload } = useList(apiGet.apiKeys)
+const projectFilter = ref('')
+const { loading, data, error, reload } = useList((limit) => apiGet.apiKeys(limit, projectFilter.value))
 const confirm = useConfirm()
 const auth = useAuthStore()
 const { options: formOptions, loading: optionsLoading } = useFormOptions()
@@ -30,6 +32,13 @@ const defaultProject = computed(() => {
 const projectNameOptions = computed(() => stringOptions(
   auth.isAdmin ? ['default', ...projectNames.value] : projectNames.value,
 ))
+const projectFilterOptions = computed(() => [
+  { value: '', label: auth.isAdmin ? '全部项目' : '全部可访问项目' },
+  ...projectNameOptions.value,
+])
+function onProjectFilterChange() {
+  reload()
+}
 const projectValueOptions = computed(() => {
   const opts = projects.value.map((p) => ({ value: p.name || p.id, label: `${p.name || p.id}（${p.namespace || p.id}）` }))
   // default 是历史保留项目：仅管理员可绑定；普通用户必须选择自己拥有且有写权限的实际项目。
@@ -70,6 +79,7 @@ const { modalOpen, submitting, form, open, close, submit: submitForm } = useForm
     })
     // 后端响应字段为 apiKey（明文仅返回一次）
     createdKey.value = { key: res?.apiKey ?? '', name: f.name }
+    if (projectFilter.value && projectFilter.value !== project) projectFilter.value = project
     await reload()
   },
   { closeOnSuccess: false },
@@ -106,10 +116,14 @@ async function revoke(id: string) {
   })
 }
 
-function copyKey() {
+async function copyKey() {
   if (!createdKey.value?.key) return
-  navigator.clipboard?.writeText(createdKey.value.key)
-  message.success('已复制到剪贴板')
+  const ok = await copyToClipboard(createdKey.value.key)
+  if (ok) {
+    message.success('已复制到剪贴板')
+  } else {
+    message.warning('复制失败，请手动复制')
+  }
 }
 
 // ---- API Key 轮转：生成同权限新 Key，旧 Key 立即吊销或进入截止宽限期 ----
@@ -168,6 +182,13 @@ function formatExpiry(value?: string) {
     @empty-action="openApiKey"
   >
     <template #toolbar>
+      <a-select
+        v-model:value="projectFilter"
+        :options="projectFilterOptions"
+        :aria-label="auth.isAdmin ? '按项目筛选 API Key' : '按可访问项目筛选 API Key'"
+        style="width: 170px"
+        @change="onProjectFilterChange"
+      />
       <span class="toolbar-spacer" />
       <a-button :loading="loading" @click="reload()">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新

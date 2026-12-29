@@ -141,6 +141,8 @@ type InferenceGovernanceStore interface {
 	GetInferenceAPIKey(ctx context.Context, id string) (*model.InferenceAPIKey, error)
 	GetInferenceAPIKeyByHash(ctx context.Context, hash string) (*model.InferenceAPIKey, error)
 	ListInferenceAPIKeys(ctx context.Context, project string, limit int) ([]*model.InferenceAPIKey, error)
+	// ListAllInferenceAPIKeys 跨项目列出 API Key，仅允许 admin 鉴权通过的业务分支调用；普通项目查询继续走 ListInferenceAPIKeys。
+	ListAllInferenceAPIKeys(ctx context.Context, limit int) ([]*model.InferenceAPIKey, error)
 	RevokeInferenceAPIKey(ctx context.Context, id string) error
 	SetInferenceAPIKeyExpiresAt(ctx context.Context, id string, expiresAt *time.Time) error
 	SaveInferenceUsage(ctx context.Context, u *model.InferenceUsage) error

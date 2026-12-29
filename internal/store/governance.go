@@ -105,6 +105,27 @@ func (s *pgStore) ListInferenceAPIKeys(ctx context.Context, project string, limi
 	return out, rows.Err()
 }
 
+// ListAllInferenceAPIKeys 跨项目查询全量 API Key（按创建时间倒序）。
+// 仅用于已通过 admin 鉴权的调用链路；请勿在按项目隔离的查询中直接调用。
+func (s *pgStore) ListAllInferenceAPIKeys(ctx context.Context, limit int) ([]*model.InferenceAPIKey, error) {
+	limit = util.NormalizeListLimit(limit)
+	q := `SELECT ` + inferenceAPIKeyColumns + ` FROM inference_api_key ORDER BY created_at DESC LIMIT $1`
+	rows, err := s.db.QueryContext(ctx, q, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.InferenceAPIKey
+	for rows.Next() {
+		k, err := scanInferenceAPIKey(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
 // RevokeInferenceAPIKey 吊销（软删除 enabled=false）
 func (s *pgStore) RevokeInferenceAPIKey(ctx context.Context, id string) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE inference_api_key SET enabled=false WHERE id=$1`, id)
