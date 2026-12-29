@@ -1,7 +1,7 @@
 # gRPC 通信规范与契约说明
 
 - 项目：ML Platform（Go 后端 + Vue 3 WebUI，仓库 `/home/<deploy-user>/goproject/src/base`）
-- 文档版本：v2.2（取代仓库旧版 `docs/grpc-communication-spec.md`）
+- 文档版本：v2.3（2026-12-29，按当前实现同步）
 - 日期：2026-12-29
 - 适用范围：BFF 与 7 个领域服务之间的内部同步/流式通信；不改变现有对外 REST / OpenAI 兼容接口
 - 配套文档：
@@ -213,12 +213,13 @@ gRPC 状态码由服务端返回；同时可在 `status.WithDetails(&common.v1.E
 
 | Key | 示例 | 写入方 | 用途 |
 |---|---|---|---|
-| `mcp-request-id` | `req-7f3a...` | BFF / 调用服务 | 全链路日志、审计、错误追踪 |
-| `mcp-user-id` | `u-123` | BFF | 资源归属校验、审计 actor |
-| `mcp-roles` | `viewer,submit` | BFF | 服务端二次角色校验（admin 等） |
-| `mcp-client-ip` | `10.0.0.5` | BFF | 审计记录 |
-| `authorization` | `Bearer <jwt>` | 可选（仅 BFF→identity `ValidateToken` 或本地验签场景） | 不默认向下游透传原始用户令牌；需要时由 BFF 换发短时内部令牌 |
+| `x-request-id` | `req-7f3a...` | 调用方 / gRPC 拦截器 | 全链路日志、审计、错误追踪（缺失时生成并写回响应） |
+| `traceparent` / `tracestate` | W3C TraceContext | OTel 拦截器 | 跨进程追踪上下文传播 |
+| `x-internal-token` | `<INTERNAL_RPC_TOKEN>` | 服务间调用方 | 服务间 gRPC 认证，认证后注入 `Internal=true` 主体；独立于 `AUTH_SECRET`，生产必填 |
+| `authorization` | `Bearer <jwt>` | 携带用户身份的调用方 | 校验签名/有效期/`token_version` 后注入 claims，并按方法级权限表做 RBAC |
 | `grpc-timeout` | 由 gRPC 运行时生成 | 客户端 | Deadline 传播 |
+
+> `RequestMeta` 消息仍可携带 `request_id/user_id/roles/idempotency_key/client_ip` 等业务上下文，但认证以 metadata 中的 `x-internal-token` 或 `authorization: Bearer <jwt>` 为准；health 检查接口免鉴权，未登记权限的方法默认拒绝。
 
 - 禁止把密码、API Key 明文、JWT 私钥、数据库 DSN 放入 metadata 或 `RequestMeta`。
 - 服务端应从可信 metadata 中读取 `user_id/roles`，同时以 `RequestMeta` 字段交叉校验；若两者不一致，按 `UNAUTHENTICATED`/`PERMISSION_DENIED` 拒绝。
@@ -433,7 +434,7 @@ func ServeTask(impl taskv1.TaskServiceServer) error {
 1. **gRPC 已接入业务进程（核心 RPC）**：`services/<role>/grpcserver/` 注册 `gen/` 服务实现，bootstrap 按角色监听 `GRPC_ADDR`（默认 `:9090`）并开启统一 JWT/内部 token 拦截器；worker→modelasset 的 `RegisterModelFromRun` 与 BFF `/readyz` 健康探针已实际走 gRPC，BFF 的 REST 反代仍保留以维持对外契约不变，其余 RPC 按领域逐步补齐。
 2. **vendor 精简影响**：vendor 无 `emptypb` 与 `grpc/health` 服务端包，分别以 `common.v1.Empty` 与自研 `HealthServer` 解决；升级 gRPC/protobuf 版本或运行 `go mod vendor` 时需复核生成物与 health 行为。
 3. **`go.mod` 间接依赖标记**：`google.golang.org/grpc`、`google.golang.org/protobuf` 目前在 `go.mod` 中仍带 `// indirect`（历史 tidy 状态），但已被业务直接 import 且 vendor 完整；后续在联网环境执行 `go mod tidy` 时应收敛为直接依赖，不要在离线 vendor 模式贸然改动。
-4. **CI 的 protoc 检查为条件执行**：GitHub runner 未预装 protoc 时会打 warning 跳过描述符编译，但仍执行 `go build ./gen/...`；建议后续在 CI 固定安装 protobuf 编译器版本并在无 protoc 时失败。
+4. **Proto/buf 门禁**：CI `backend-lint` 固定安装 buf v1.50.0 与 protoc 插件，执行 `proto-lint`、descriptor 生成与相对 `origin/main` 的 breaking 检查，并校验 `gen/` 无漂移；本地可用 `make proto-check` 复核。
 5. **服务端拦截器现状**：已实现 panic 恢复 + 认证拦截器（health 免鉴权；`x-internal-token` 服务间凭据；`Authorization: Bearer` JWT 校验并注入 claims）；结构化日志、Prometheus gRPC 指标、Outbox 事件与全量 RPC 实现仍待后续补齐。
 6. **多语言/外部调用方**：当前生成 Go 桩；如后续有 Python/Java 调用方，直接用同一 proto 生成对应语言桩，无需改契约。
 
@@ -445,3 +446,4 @@ func ServeTask(impl taskv1.TaskServiceServer) error {
 |---|---|---|
 | 2026-12-28 | v2.0 | 重写：8 个 proto 文件 / 7 服务包 / 8 service / 136 RPC；新增 `internal/grpcx` 与测试；统一 `common.v1`；明确状态码映射、幂等重试、元数据、流式与版本兼容规范 |
 | 2026-12-28 | v2.1 | gRPC Server 按角色装配到 `services/<role>/grpcserver`，启用 `GRPC_ADDR`、health、JWT/内部 token 拦截器；worker→modelasset `RegisterModelFromRun` 与 BFF `/readyz` 探针接入 gRPC |
+| 2026-12-29 | v2.3 | 同步最终通信元数据（`x-internal-token` / `authorization` / `x-request-id` / `traceparent`）与 buf 门禁实现；文档基线对齐 28 个跨服务 RPC |

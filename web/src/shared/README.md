@@ -1,6 +1,6 @@
 # web/src/shared 公共层速查
 
-> 完整设计、迁移路线图与治理流程见仓库 `docs/architecture/ARCHITECTURE_REFACTORING_PLAN.md` 与 `docs/architecture/SHARED_MODULE_GUIDELINES.md`。
+> 分层约束与治理流程见 `docs/architecture/SHARED_MODULE_GUIDELINES.md`，前端总体说明见 `web/README.md`。
 
 ## 分层
 

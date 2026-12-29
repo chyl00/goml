@@ -1,7 +1,8 @@
 # Mini ML Platform 公共模块使用规范与架构治理流程
 
-> 版本：v1.0（2026-12-27）  
-> 配套文档：[代码架构调整方案](./ARCHITECTURE_REFACTORING_PLAN.md)、[公共模块变更记录](./SHARED_MODULE_CHANGELOG.md)、[改造前扫描基线](./duplicate-scan-baseline.md)、[改造后扫描报告](./duplicate-scan-after.md)
+> 版本：v1.1（2026-12-29）
+>
+> 配套文档：[微服务拆分与数据归属方案](../microservice-split.md)、[web 前端说明](../../web/README.md)、[CHANGELOG](../../CHANGELOG.md)
 
 ## 1. 适用范围与核心原则
 
@@ -171,7 +172,7 @@ function viewLogs(url: string) {
 | 3. 实现 | 单一职责、无业务单例依赖、默认值/配置显式化、补齐 `*.test.ts` / `*_test.go` | `vue-tsc` / `go test -race` 通过 |
 | 4. 迁移 | 按调用方逐个替换，保留相同用户可见行为；破坏性变更保留 `@deprecated` 过渡期 | 每次提交只做一类迁移，便于回滚 |
 | 5. 验收 | 运行 `make arch-check`、前端构建/单测、后端 build/vet/race/test | CI 全绿；重复扫描无新增超阈值块 |
-| 6. 记录 | 更新 `SHARED_MODULE_CHANGELOG.md`；涉及分层/例外时更新架构文档 | 文档与代码同步提交 |
+| 6. 记录 | 更新 `CHANGELOG.md`；涉及分层/例外时同步更新本规范与脚本注释 | 文档与代码同步提交 |
 | 7. 废弃 | 旧 API 零调用后删除；清理白名单例外与过时文档 | grep 全仓无引用 + 门禁通过 |
 
 **破坏性变更**：先新增替代 API 并迁移调用方；旧 API 至少保留一个迭代周期并标注废弃原因/替代项；删除前全仓检索确认零引用，并在 CHANGELOG 标注 MAJOR 与迁移方法。公共模块禁止在同一 PR 中同时改默认行为与大规模迁移。
@@ -207,7 +208,7 @@ function viewLogs(url: string) {
 
 - **公共模块改动**：需要模块维护者评审；涉及分层规则、公共 API 签名或默认行为变更时，需架构负责人（可由项目维护者兼任）确认并在 PR 描述中记录决策理由。
 - **业务页面改动**：至少一名非作者评审（小团队可由维护者交叉复核），重点检查是否绕过公共模块重新造轮子。
-- **例外登记**：确需突破依赖矩阵时，在 `check_architecture.py` 白名单旁注释“原因 / 维护人 / 退出条件”，同步更新 `ARCHITECTURE_REFACTORING_PLAN.md` 第 3.3 节例外表；例外不得无期限堆积，每季度复盘一次。
+- **例外登记**：确需突破依赖矩阵时，在 `check_architecture.py` 白名单旁注释“原因 / 维护人 / 退出条件”，并在 `CHANGELOG.md` 记录；例外不得无期限堆积，每季度复盘一次。
 - **重复阈值调整**：修改 `--min-lines` / `--fail-above` 必须走架构评审并在 CHANGELOG 记录，禁止为通过 CI 临时放宽后不恢复。
 - **复用度量**：每月运行一次 `duplicate_scan.py --area all --min-lines 6 --json`，跟踪重复块数量、模式计数与例外数量；新增共享模块数与被消费次数纳入架构健康度复盘。
 
@@ -215,7 +216,7 @@ function viewLogs(url: string) {
 
 - 每季度检查 `shared/` 中零消费模块、已废弃 API、白名单例外与 `@deprecated` 标记。
 - 连续两个迭代周期无消费方且非规划的公共模块，移回最近使用页面或删除。
-- 扫描报告归档到 `docs/architecture/duplicate-scan-<日期>.md`，重大重构前后各留一份用于对比。
+- 重复扫描用于当次评审即可，不在 `docs/` 长期保留一次性扫描/审计报告；需要对比时在重构前后临时保存命令输出。
 
 ---
 
@@ -226,7 +227,7 @@ function viewLogs(url: string) {
 make arch-check
 python3 scripts/architecture/check_architecture.py --verbose
 python3 scripts/architecture/duplicate_scan.py --area all --min-lines 6 --json
-python3 scripts/architecture/duplicate_scan.py --area all --min-lines 14 --fail-above 2 --output docs/architecture/duplicate-scan-after.md
+python3 scripts/architecture/duplicate_scan.py --area all --min-lines 14 --fail-above 2
 
 # 后端
 gofmt -l . && go build ./... && go vet ./internal/... && go test -race ./internal/... && go test ./tests/...

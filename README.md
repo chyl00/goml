@@ -1,7 +1,7 @@
-# Mini Compute Platform → Mini ML Platform
+# Mini ML Platform
 
 ![CI](https://img.shields.io/github/actions/workflow/status/chyl00/goml/ci?branch=main&label=CI&style=for-the-badge)
-![Go](https://img.shields.io/badge/Go-1.25-00ADD8?style=for-the-badge)
+![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=for-the-badge)
 ![K8s](https://img.shields.io/badge/Kubernetes-CRD%20%2B%20Operator-326CE5?style=for-the-badge)
 ![PyTorch](https://img.shields.io/badge/PyTorch-DDP-EE4C2C?style=for-the-badge)
 ![MLflow](https://img.shields.io/badge/MLflow-Tracking%20%2B%20Registry-0194E2?style=for-the-badge)
@@ -19,8 +19,8 @@
 | 🔄 **8 态状态机** | Pending / Queued / Blocked / Running / Succeeded / Failed / Cancelled / TimedOut，乐观锁防并发 |
 | 🔁 **三层幂等** | PG `ON CONFLICT`（提交）· CRD 存在即跳过（下发）· Transition 乐观锁（回写） |
 | 🚦 **并发限流** | Redis 信号量按分组限流（对标 K8s PodDisruptionBudget 思路） |
-| 🔐 **JWT + RBAC** | HS256 签发，路由 → 角色映射表；secret 为空 = dev 免鉴权 |
-| ⚖️ **优雅降级** | Redis 挂 → 直发 K8s · K8s 挂 → 停 Pending · secret 空 → dev 模式 |
+| 🔐 **JWT + RBAC** | HS256 签发；JWT claims（`sub/roles/tv/exp`）+ 45 个权限码 + 路由权限表，默认拒绝（fail-closed）；角色/密码变更使 `token_version` 失效 |
+| ⚖️ **优雅降级** | Redis 挂 → 直发 K8s / 限流降级 · K8s 挂 → 任务停 Pending · 生产强制 `AUTH_SECRET` 非空且非默认值 |
 | 📊 **全链路可观测** | Prometheus 9 指标 + Grafana 10 面板（provisioning 自动导入） |
 | 🧩 **K8s Operator** | 自定义 Task CRD + Controller，调和 CRD → Job/Pod → 回写 status |
 | 🧠 **ML 训练平台（B）** | TrainingJob CRD + Training Controller：单卡 / DDP 多 worker Gang 调度、训练配置化（ConfigMap 挂载）、Checkpoint 续训、失败自动重试退避 |
@@ -44,8 +44,8 @@
 | 📊 **实验数据关联** | 数据版本化 + 全链路元数据（来源/模型/权重/超参数/环境/人员）+ 多维度反向查询 |
 | 📦 **导出工具集** | 批量/单独导出模型权重 + 实验数据，自动附带元数据说明文件，自定义格式路径 |
 | 💻 **在线 IDE** | 工作空间 + 多仓库隔离 + 文件系统 + 版本控制（commit/diff）+ 一键实验运行 |
-| 🤖 **AI 辅助编辑** | 代码补全 + 错误修复 + 逻辑生成 + 代码解释 |
-| 🌐 **Web UI 控制台** | Vue 3 + Vite 6 + TS + Ant Design Vue 4 工程化前端，19 个页面覆盖全部业务模块，响应式（1920→768）+ WCAG 无障碍，静态资源由 BFF 二进制内嵌（go:embed），仅通过 `/api/v1` 交互 |
+| 🤖 **AI 辅助编辑** | 内嵌 IDE 右侧面板：解释/审查/修复/补全/生成/对话/联网检索 7 种动作，支持平台模型与用户自定义 API 模型 |
+| 🌐 **Web UI 控制台** | Vue 3 + Vite 6 + TS + Ant Design Vue 4 工程化前端，覆盖全部业务模块（AI 助手融合在 IDE 内），响应式（1920→768）+ WCAG 无障碍，静态资源由 BFF 二进制内嵌（go:embed），仅通过 `/api/v1` 交互 |
 
 ---
 
@@ -145,7 +145,7 @@ PG training_job 状态机 <─────────────────�
 - 逐请求采集 **TTFT、TPOT、端到端延迟、prompt/completion token 吞吐、错误率** 到 Prometheus，
   并异步写入 `inference_request_log`（可通过 `/api/v1/inference/requests` 查询）。
 
-**生产化升级（阶段 C 优化，详见 `docs/stage-c-optimization-plan.md`）**：
+**生产化升级（多厂商推理网关与治理）**：
 - **多厂商 Provider Registry 与模型目录**（`internal/provider`）：统一接入百炼 DashScope、火山方舟 Ark、OpenAI 兼容、
   本地 vLLM 与 Mock 上游；密钥仅从环境变量读取（`DASHSCOPE_API_KEY` / `ARK_API_KEY`），`ProviderInfos` 脱敏返回；
   模型别名可绑定多厂商路由（顺序即 fallback 顺序，`canary` + `weight` 灰度加权），支持 `X-Provider` 强选与
@@ -392,25 +392,25 @@ docker compose --env-file deployments/.env -f deployments/docker-compose.prod.ym
 
 > 角色说明：`bff` 不访问数据库，只负责静态资源与 `/api/v1/**`、`/v1`、`/v2` 反向代理；7 个领域服务与 `gateway` 监听容器内 8080（分别映射宿主机 8081–8089）；`worker` 仅暴露 8090 健康端口。所有领域服务仍校验 JWT/RBAC，绕过 BFF 直连领域端口也不会绕过鉴权。服务间 gRPC 生产强制 mTLS（`/etc/grpc-tls` 挂载 server/client 证书 + CA，`GRPC_TLS_ENABLED=true`）；PostgreSQL 应用容器使用 `ml_app`（仅 DML）而迁移使用 `postgres`，并可用 `DB_SCHEMA` 切换表所在 schema。
 
-**生产直连地址**（60 服务器内网 IP + 端口，无需 SSH 隧道）：
+**生产直连地址**（60 服务器 Tailscale 地址 + 端口，无需 SSH 隧道）：
 
 | 服务 | 直连地址 | 说明 |
 |---|---|---|
-| 平台 Web / API（BFF） | http://10.105.2.60:8088/web/ | 平台账号登录，API 同端口 `/api/v1`、`/v1`、`/v2` |
-| identity | http://10.105.2.60:8081/healthz | 认证、用户、角色、权限 |
-| task | http://10.105.2.60:8082/healthz | 任务、Cron、模板、集群、统计、表单选项、快速开始 |
-| training | http://10.105.2.60:8091/healthz | 训练作业、流水线（8083 被 60 宿主其他服务占用，改用 8091） |
-| modelasset | http://10.105.2.60:8084/healthz | 数据集、实验、Run、模型版本、导出 |
-| inference | http://10.105.2.60:8085/healthz | 推理服务、部署、LLM、评测转发（除 evaluations） |
-| ide | http://10.105.2.60:8086/healthz | 工作空间、仓库、IDE、AI 辅助与 AI Provider |
-| governance | http://10.105.2.60:8087/healthz | 项目、审计、看板、收藏、Webhook 模板、推理评测 |
-| gateway | http://10.105.2.60:8089/healthz | OpenAI 兼容 `/v1`、Triton `/v2` |
-| worker | http://10.105.2.60:8090/healthz | 后台循环与 K8s Controller 健康端口 |
-| Grafana | http://10.105.2.60:3000/ | `GRAFANA_ADMIN_USER / GRAFANA_ADMIN_PASSWORD` 登录，匿名关闭 |
-| Prometheus | http://10.105.2.60:9090/ | 指标查询与告警规则，无独立登录（仅限可信内网） |
-| Alertmanager | http://10.105.2.60:9093/ | 告警路由与静默，无独立登录（仅限可信内网） |
-| MLflow | http://10.105.2.60:5000/ | 实验/Run 与模型注册，无独立登录（仅限可信内网） |
-| MinIO Console | http://10.105.2.60:9001/ | `MINIO_ROOT_USER / MINIO_ROOT_PASSWORD` 登录 |
+| 平台 Web / API（BFF） | http://100.74.90.37:8088/web/ | 平台账号登录，API 同端口 `/api/v1`、`/v1`、`/v2` |
+| identity | http://100.74.90.37:8081/healthz | 认证、用户、角色、权限 |
+| task | http://100.74.90.37:8082/healthz | 任务、Cron、模板、集群、统计、表单选项、快速开始 |
+| training | http://100.74.90.37:8091/healthz | 训练作业、流水线（8083 被 60 宿主其他服务占用，改用 8091） |
+| modelasset | http://100.74.90.37:8084/healthz | 数据集、实验、Run、模型版本、导出 |
+| inference | http://100.74.90.37:8085/healthz | 推理服务、部署、LLM、评测转发（除 evaluations） |
+| ide | http://100.74.90.37:8086/healthz | 工作空间、仓库、IDE、AI 辅助与 AI Provider |
+| governance | http://100.74.90.37:8087/healthz | 项目、审计、看板、收藏、Webhook 模板、推理评测 |
+| gateway | http://100.74.90.37:8089/healthz | OpenAI 兼容 `/v1`、Triton `/v2` |
+| worker | http://100.74.90.37:8090/healthz | 后台循环与 K8s Controller 健康端口 |
+| Grafana | http://100.74.90.37:3000/ | `GRAFANA_ADMIN_USER / GRAFANA_ADMIN_PASSWORD` 登录，匿名关闭 |
+| Prometheus | http://100.74.90.37:9090/ | 指标查询与告警规则，无独立登录（仅限可信内网） |
+| Alertmanager | http://100.74.90.37:9093/ | 告警路由与静默，无独立登录（仅限可信内网） |
+| MLflow | http://100.74.90.37:5000/ | 实验/Run 与模型注册，无独立登录（仅限可信内网） |
+| MinIO Console | http://100.74.90.37:9001/ | `MINIO_ROOT_USER / MINIO_ROOT_PASSWORD` 登录 |
 
 **部署栈**（平台角色端口 8081–8090 与 Grafana 3000、Prometheus 9090、Alertmanager 9093、MLflow 5000、MinIO Console 9001 绑定宿主机 `0.0.0.0`，内网可直连；PostgreSQL 5432、Redis 6379、MinIO S3 API 9000、vLLM 8001 仅绑定 `127.0.0.1`，不对外暴露）：
 
@@ -428,11 +428,11 @@ docker compose --env-file deployments/.env -f deployments/docker-compose.prod.ym
 | compute-worker | 8090 | 后台 worker 与 K8s Controller（仅健康端口） |
 | compute-pg (postgres:17) | 5432（仅本机） | 状态机 + 事件审计 + 各领域表，命名卷 `pgdata` 持久化 |
 | compute-redis (redis:7) | 6379（仅本机） | 队列 / 限流 / 配额原子计数 / 终态缓存 |
-| mlflow-server | 5000 | MLflow Tracking（PG backend + MinIO artifact），独立 `mlflow` 库由 `mlflow-db-init` 幂等创建；内网直连 `http://10.105.2.60:5000` |
-| mlflow-minio | 9000（仅本机）/ 9001（内网） | 对象存储：datasets / checkpoints / models / mlflow 四 bucket（bucket 由宿主机 `mc` 预创建）；Console 直连 `http://10.105.2.60:9001` |
-| compute-prometheus | 9090 | 指标抓取（`prometheus.prod.yml` 抓取 bff:8088 与 8 个服务 :8080，15d 保留；Bearer 读取 `deployments/.prometheus_metrics_token`）；内网直连 `http://10.105.2.60:9090` |
-| compute-alertmanager | 9093 | 告警路由（`alerting-rules.yml` 规则挂载）；内网直连 `http://10.105.2.60:9093` |
-| compute-grafana | 3000 | 大盘自动导入（provisioning），匿名关闭；内网直连 `http://10.105.2.60:3000` |
+| mlflow-server | 5000 | MLflow Tracking（PG backend + MinIO artifact），独立 `mlflow` 库由 `mlflow-db-init` 幂等创建；内网直连 `http://100.74.90.37:5000` |
+| mlflow-minio | 9000（仅本机）/ 9001（内网） | 对象存储：datasets / checkpoints / models / mlflow 四 bucket（bucket 由宿主机 `mc` 预创建）；Console 直连 `http://100.74.90.37:9001` |
+| compute-prometheus | 9090 | 指标抓取（`prometheus.prod.yml` 抓取 bff:8088 与 8 个服务 :8080，15d 保留；Bearer 读取 `deployments/.prometheus_metrics_token`）；内网直连 `http://100.74.90.37:9090` |
+| compute-alertmanager | 9093 | 告警路由（`alerting-rules.yml` 规则挂载）；内网直连 `http://100.74.90.37:9093` |
+| compute-grafana | 3000 | 大盘自动导入（provisioning），匿名关闭；内网直连 `http://100.74.90.37:3000` |
 
 **GPU 推理（vLLM，本地 qwen-7b）**：60 服务器未装 nvidia-container-toolkit（CDI 不可用），vLLM 走设备透传 + 宿主驱动库挂载；模型目录 `/home/<deploy-user>/vLLM-Qwen/models` 只读挂载（由 `.env` 的 `VLLM_MODEL_DIR` 配置）。GPU 与同机其他 GPU 进程共享，`--gpu-memory-utilization 0.72` + `--enforce-eager` 规避显存挤占。模型下载较重，按需启动：
 
@@ -480,7 +480,7 @@ GitHub 托管的 `ubuntu-latest` runner 无法访问内网 `<prod-host>`；deplo
 3. **准备部署凭据、TLS 与指标 token**：`scripts/ensure_deploy_env.sh` 幂等生成 `DB_APP_PASSWORD`；`scripts/gen_grpc_mtls_certs.sh deployments/certs` 生成/复用 gRPC mTLS 证书（rsync 排除证书目录）；从 `.env` 的 `OBSERVABILITY_METRICS_TOKEN` 生成 `deployments/.prometheus_metrics_token`（权限 644，仅本机 Prometheus 容器可读）；为空时给出 warning，`/metrics` 按 fail-closed 保持 403；
 4. **构建镜像 + 迁移**：`up -d --wait postgres redis` → `scripts/setup_db_app_role.sh` 创建/授权最小权限角色 `ml_app` → `build bff identity task training modelasset inference ide governance gateway worker`（按角色分别构建独立镜像）→ 用 `-e DB_USER=postgres -e DB_PASSWORD="$PG_PASSWORD"` 执行 `run --rm --no-deps bff -migrate=all`（DDL 仅管理员执行）；
 5. **重建 10 个平台容器 + 可观测栈**：清理旧 `compute-server` 后 `up -d --remove-orphans --force-recreate bff identity task training modelasset inference ide governance gateway worker`，再 `up -d --force-recreate prometheus alertmanager grafana mlflow minio`；
-6. **健康检查**：轮询 BFF `http://127.0.0.1:8088/healthz`、`/web/` 与 `/readyz`（下游 gRPC health，30 次 × 2s）；各领域服务另有 `/healthz` 可单独检查（如 `curl http://10.105.2.60:8081/healthz`）。
+6. **健康检查**：轮询 BFF `http://127.0.0.1:8088/healthz`、`/web/` 与 `/readyz`（下游 gRPC health，30 次 × 2s）；各领域服务另有 `/healthz` 可单独检查（如 `curl http://100.74.90.37:8081/healthz`）。
 
 注意：手动部署时也需要先生成指标 token 文件，否则 Prometheus 无法读取 `credentials_file`：
 
@@ -504,59 +504,59 @@ helm upgrade --install mcp helm/ -n compute --create-namespace
 
 鉴权：`POST /api/v1/auth/login`（用户名/密码 → JWT），业务路由需 `Authorization: Bearer <token>`。
 
-| 方法 | 路径 | 角色 | 说明 |
+| 方法 | 路径 | 所需权限 | 说明 |
 |---|---|---|---|
-| POST | `/api/v1/tasks` | submit | 幂等提交任务（id 客户端生成，重复提交返回同一任务） |
-| GET | `/api/v1/tasks` | viewer | 分页列表（phase / limit / offset / labels 过滤） |
-| GET | `/api/v1/tasks/:id` | viewer | 任务详情（当前 phase + spec 快照） |
-| POST | `/api/v1/tasks/:id/cancel` | submit | 幂等取消（终态任务重复取消无副作用） |
-| GET | `/api/v1/tasks/:id/logs` | viewer | SSE 流式查看 Pod 日志 |
-| GET | `/api/v1/tasks/:id/dag` | viewer | 任务依赖 DAG 图 |
-| GET | `/api/v1/stats` | viewer | 各 phase 计数 + 并发分组占用 |
-| POST/GET/DELETE | `/api/v1/cron` | submit/viewer/admin | Cron 定时任务（到点自动创建任务） |
-| POST/GET/DELETE | `/api/v1/templates` | submit/viewer/admin | 任务模板（可复用 spec 预设） |
-| GET | `/api/v1/audit` | admin | 审计日志（对标 CloudTrail） |
-| POST/GET/DELETE | `/api/v1/clusters` | admin/viewer | 多集群注册（K8s Federation 入口） |
+| POST | `/api/v1/tasks` | tasks:write | 幂等提交任务（id 客户端生成，重复提交返回同一任务） |
+| GET | `/api/v1/tasks` | tasks:view/dashboard:view | 分页列表（phase / limit / offset / labels 过滤） |
+| GET | `/api/v1/tasks/:id` | tasks:view | 任务详情（当前 phase + spec 快照） |
+| POST | `/api/v1/tasks/:id/cancel` | tasks:write | 幂等取消（终态任务重复取消无副作用） |
+| GET | `/api/v1/tasks/:id/logs` | tasks:view | SSE 流式查看 Pod 日志 |
+| GET | `/api/v1/tasks/:id/dag` | tasks:view | 任务依赖 DAG 图 |
+| GET | `/api/v1/stats` | dashboard:view | 各 phase 计数 + 并发分组占用 |
+| POST/GET/DELETE | `/api/v1/cron` | tasks:write / tasks:view | Cron 定时任务（到点自动创建任务） |
+| POST/GET/DELETE | `/api/v1/templates` | tasks:write / tasks:view | 任务模板（可复用 spec 预设） |
+| GET | `/api/v1/audit` | audit:view | 审计日志（对标 CloudTrail） |
+| POST/GET/DELETE | `/api/v1/clusters` | clusters:manage / clusters:view | 多集群注册（K8s Federation 入口） |
 | **阶段 B** | | | |
-| POST | `/api/v1/training-jobs` | submit | 幂等提交单卡/DDP 训练任务（MLflow 实验/Run 自动预创建） |
-| GET | `/api/v1/training-jobs` | viewer | 训练任务列表（phase / limit / offset） |
-| GET | `/api/v1/training-jobs/:id` | viewer | 训练任务详情（phase/attempt/checkpointS3Uri/modelVersion） |
-| POST | `/api/v1/training-jobs/:id/cancel` | submit | 取消训练（清理 worker Job/Service/ConfigMap/CRD） |
-| POST | `/api/v1/training-jobs/:id/retry` | submit | 手动重试失败任务（复用 MLflow Run 与 Checkpoint） |
-| GET | `/api/v1/training-jobs/:id/logs?rank=0` | viewer | SSE 流式查看指定 worker 训练日志 |
-| GET | `/api/v1/experiments` | viewer | 列出 MLflow 实验 |
-| GET | `/api/v1/experiments/:id/runs` | viewer | 实验下 Run 列表（参数+指标） |
-| GET | `/api/v1/experiments/:id/compare?runIds=a,b` | viewer | 实验对比（不传 runIds 默认最近 20 个 Run） |
-| GET | `/api/v1/runs/:runId` | viewer | Run 详情 + 指标历史曲线 |
-| POST | `/api/v1/models/register` | submit | 从 Run 产物注册模型版本（Model Registry） |
-| GET | `/api/v1/models` | viewer | 注册模型列表（含最新版本） |
-| GET | `/api/v1/models/:name/versions` | viewer | 模型版本查询（可按 stage 过滤） |
-| POST | `/api/v1/models/:name/versions/:version/stage` | admin | 模型版本生命周期流转（Staging/Production/Archived） |
-| POST | `/api/v1/pipelines` | submit | 幂等提交训练流水线（数据准备→训练→评估→注册） |
-| GET | `/api/v1/pipelines` | viewer | 流水线列表（limit / offset） |
-| GET | `/api/v1/pipelines/:id` | viewer | 流水线详情 + 步骤时间线（steps） |
-| POST | `/api/v1/pipelines/:id/retry` | submit | 重试失败流水线（整体重跑并递增 attempt） |
-| POST | `/api/v1/inference-services` | submit | 幂等提交推理服务（InferenceService CRD） |
-| GET | `/api/v1/inference-services` | viewer | 推理服务列表（phase / limit / offset） |
-| GET | `/api/v1/inference-services/:id` | viewer | 推理服务详情（phase/endpoint/副本/节点） |
-| PUT | `/api/v1/inference-services/:id` | submit | 更新部署配置/模型版本（触发滚动更新） |
-| DELETE | `/api/v1/inference-services/:id` | admin | 删除推理服务（CRD + Deployment/Service + PG） |
-| POST | `/api/v1/inference-services/:id/scale` | submit | 手动扩缩容 |
-| GET | `/api/v1/inference/stats` | viewer | 网关流量统计（p95 延迟/TTFT/TPOT/并发/队列/token） |
-| GET | `/api/v1/inference/requests` | viewer | 推理请求日志（provider/版本/API Key/项目/Canary/TTFT/TPOT/token/成本/状态） |
-| GET | `/api/v1/llm/providers` | viewer | 多厂商 Provider 目录（脱敏 HasKey/Healthy/绑定模型） |
-| GET | `/api/v1/llm/models` | viewer | 模型目录（能力/上下文/本地与云绑定/Canary） |
-| POST | `/api/v1/inference/api-keys` | submit | 创建推理 API Key（仅创建时返回一次明文，存哈希 + 项目/白名单/配额） |
-| GET | `/api/v1/inference/api-keys` | viewer | API Key 列表（不返回哈希/明文） |
-| DELETE | `/api/v1/inference/api-keys/:id` | admin | 吊销 API Key（缓存即时失效） |
-| GET | `/api/v1/inference/usage` | viewer | Token/成本台账（model/project/limit 过滤） |
-| POST | `/api/v1/inference/evaluations` | submit | 提交异步评测任务（Golden Set + 质量/延迟门禁） |
-| GET | `/api/v1/inference/evaluations` | viewer | 评测列表 |
-| GET | `/api/v1/inference/evaluations/:id` | viewer | 评测结果与门禁判定 |
-| GET | `/api/v1/inference-services/:id/lineage` | viewer | 推理服务 ↔ MLflow Run/Registered Model 血缘 |
-| POST | `/api/v1/inference-services/:id/release` | submit | 发布版本/镜像（保存上一可用版本快照 + 审计） |
-| POST | `/api/v1/inference-services/:id/rollback` | submit | 一键回滚上一可用版本（同步 CRD + 网关缓存） |
-| POST | `/api/v1/models/:name/versions/:version/deploy` | submit | 从 MLflow 模型版本一键部署推理服务（写入血缘） |
+| POST | `/api/v1/training-jobs` | training:write | 幂等提交单卡/DDP 训练任务（MLflow 实验/Run 自动预创建） |
+| GET | `/api/v1/training-jobs` | training:view/dashboard:view | 训练任务列表（phase / limit / offset） |
+| GET | `/api/v1/training-jobs/:id` | training:view | 训练任务详情（phase/attempt/checkpointS3Uri/modelVersion） |
+| POST | `/api/v1/training-jobs/:id/cancel` | training:write | 取消训练（清理 worker Job/Service/ConfigMap/CRD） |
+| POST | `/api/v1/training-jobs/:id/retry` | training:write | 手动重试失败任务（复用 MLflow Run 与 Checkpoint） |
+| GET | `/api/v1/training-jobs/:id/logs?rank=0` | training:view | SSE 流式查看指定 worker 训练日志 |
+| GET | `/api/v1/experiments` | experiments:view | 列出 MLflow 实验 |
+| GET | `/api/v1/experiments/:id/runs` | experiments:view | 实验下 Run 列表（参数+指标） |
+| GET | `/api/v1/experiments/:id/compare?runIds=a,b` | experiments:view | 实验对比（不传 runIds 默认最近 20 个 Run） |
+| GET | `/api/v1/runs/:runId` | experiments:view | Run 详情 + 指标历史曲线 |
+| POST | `/api/v1/models/register` | models:write | 从 Run 产物注册模型版本（Model Registry） |
+| GET | `/api/v1/models` | models:view | 注册模型列表（含最新版本） |
+| GET | `/api/v1/models/:name/versions` | models:view | 模型版本查询（可按 stage 过滤） |
+| POST | `/api/v1/models/:name/versions/:version/stage` | models:admin | 模型版本生命周期流转（Staging/Production/Archived） |
+| POST | `/api/v1/pipelines` | pipelines:write | 幂等提交训练流水线（数据准备→训练→评估→注册） |
+| GET | `/api/v1/pipelines` | pipelines:view | 流水线列表（limit / offset） |
+| GET | `/api/v1/pipelines/:id` | pipelines:view | 流水线详情 + 步骤时间线（steps） |
+| POST | `/api/v1/pipelines/:id/retry` | pipelines:write | 重试失败流水线（整体重跑并递增 attempt） |
+| POST | `/api/v1/inference-services` | inference:write | 幂等提交推理服务（InferenceService CRD） |
+| GET | `/api/v1/inference-services` | inference:view | 推理服务列表（phase / limit / offset） |
+| GET | `/api/v1/inference-services/:id` | inference:view | 推理服务详情（phase/endpoint/副本/节点） |
+| PUT | `/api/v1/inference-services/:id` | inference:write | 更新部署配置/模型版本（触发滚动更新） |
+| DELETE | `/api/v1/inference-services/:id` | inference:admin | 删除推理服务（CRD + Deployment/Service + PG） |
+| POST | `/api/v1/inference-services/:id/scale` | inference:write | 手动扩缩容 |
+| GET | `/api/v1/inference/stats` | inference:view/playground:view/gateway:view | 网关流量统计（p95 延迟/TTFT/TPOT/并发/队列/token） |
+| GET | `/api/v1/inference/requests` | inference:view | 推理请求日志（provider/版本/API Key/项目/Canary/TTFT/TPOT/token/成本/状态） |
+| GET | `/api/v1/llm/providers` | gateway:view/inference:view/playground:view | 多厂商 Provider 目录（脱敏 HasKey/Healthy/绑定模型） |
+| GET | `/api/v1/llm/models` | gateway:view/inference:view/playground:view/dashboard:view | 模型目录（能力/上下文/本地与云绑定/Canary） |
+| POST | `/api/v1/inference/api-keys` | apikeys:write | 创建推理 API Key（仅创建时返回一次明文，存哈希 + 项目/白名单/配额） |
+| GET | `/api/v1/inference/api-keys` | apikeys:view | API Key 列表（不返回哈希/明文） |
+| DELETE | `/api/v1/inference/api-keys/:id` | apikeys:admin | 吊销 API Key（缓存即时失效） |
+| GET | `/api/v1/inference/usage` | gateway:view | Token/成本台账（model/project/limit 过滤） |
+| POST | `/api/v1/inference/evaluations` | gateway:write | 提交异步评测任务（Golden Set + 质量/延迟门禁） |
+| GET | `/api/v1/inference/evaluations` | gateway:view | 评测列表 |
+| GET | `/api/v1/inference/evaluations/:id` | gateway:view | 评测结果与门禁判定 |
+| GET | `/api/v1/inference-services/:id/lineage` | inference:view | 推理服务 ↔ MLflow Run/Registered Model 血缘 |
+| POST | `/api/v1/inference-services/:id/release` | inference:write | 发布版本/镜像（保存上一可用版本快照 + 审计） |
+| POST | `/api/v1/inference-services/:id/rollback` | inference:write | 一键回滚上一可用版本（同步 CRD + 网关缓存） |
+| POST | `/api/v1/models/:name/versions/:version/deploy` | models:write | 从 MLflow 模型版本一键部署推理服务（写入血缘） |
 | POST | `/v1/chat/completions` | API Key | OpenAI 兼容推理入口（多厂商路由/灰度/重试熔断/SSE/配额/成本） |
 | GET | `/v1/models` | API Key | OpenAI 兼容模型列表（合并本地 Running 服务与云厂商目录） |
 | GET | `/healthz` `/readyz` | — | 存活/就绪探针（免鉴权；BFF `/readyz` 通过 gRPC `grpc.health.v1.Health/Check` 检查 8 个下游） |
@@ -625,13 +625,14 @@ docs/               使用手册 / 接入文档 / 故障排查 / 微服务拆分
 ## 📖 文档
 
 - [项目使用手册](docs/manual.md) —— 用户操作指引 + 开发者维护指南（分层目录导航）
-- [接入文档](docs/integration.md) —— 完整请求/响应示例、部署配置
+- [接入文档](docs/integration.md) —— 完整请求/响应示例、鉴权/RBAC、部署配置
 - [故障排查手册](docs/troubleshooting.md) —— 日志关键字 → 原因 → 处理（黄金三件套）
-- [基准报告](docs/benchmark-report.html) —— 性能压测数据
-- [微服务拆分与数据归属方案](docs/microservice-split.md) —— 10 个角色服务、路由归属、端口与落地记录
+- [微服务拆分与数据归属方案](docs/microservice-split.md) —— 10 个角色服务、路由归属、端口、数据归属与落地记录
 - [运维命令手册](docs/platform-runbook.md) —— 本地开发、测试、构建与一键启动命令
-- [gRPC 通信规范](docs/grpc-communication-spec.md) —— 服务间通信契约与已启用 RPC 说明
-- [在线 IDE 说明](docs/ide-workspace.md) / [实验与模型管理说明](docs/experiment-management.md) / [用户字段校验说明](docs/user-field-validation.md)
+- [gRPC 通信规范](docs/grpc-communication-spec.md) —— 服务间通信契约、安全元数据与已启用 RPC 说明
+- [在线 IDE 说明](docs/ide-workspace.md) / [实验与模型管理说明](docs/experiment-management.md)
+- [共享模块规范](docs/architecture/SHARED_MODULE_GUIDELINES.md) —— 公共模块边界、复用准入与架构门禁
+- [前端开发说明](web/README.md) —— Web UI 技术栈、RBAC 权限码、测试与部署
 
 ---
 
@@ -642,7 +643,7 @@ docs/               使用手册 / 接入文档 / 故障排查 / 微服务拆分
 ```yaml
 database:    # host/port/user/password/dbname
 redis:       # 队列/限流/幂等（不可用时降级）
-auth:        # secret 为空 = dev 免鉴权；生产用 AUTH_SECRET 注入
+auth:        # 启动强制 AUTH_SECRET 非空且非默认值；生产用环境变量注入随机长串
 rateLimit:   # rules: "POST /api/v1/tasks:50,GET /api/v1/stats:100"
 scheduler:   # tickInterval / terminalTTLHours / elasticScaling
 mlflow:      # trackingUri（平台访问）/ podTrackingUri（训练 Pod 访问，默认 compose 静态 IP）

@@ -1,7 +1,7 @@
 # Mini ML Platform 使用手册
 
-> 版本：2.1（2026-12-28，BFF + 微服务角色运行形态）· 适用读者：终端用户（运营/算法工程师）与开发者（二次开发/维护）
-> 交叉引用：[微服务拆分与数据归属方案](microservice-split.md) · [架构方案](architecture.md) · [OpenAPI 契约](openapi.yaml) · [CHANGELOG](/CHANGELOG.md)
+> 版本：2.2（2026-12-29，BFF + 微服务角色运行形态）· 适用读者：终端用户（运营/算法工程师）与开发者（二次开发/维护）
+> 交叉引用：[微服务拆分与数据归属方案](microservice-split.md) · [共享模块规范](architecture/SHARED_MODULE_GUIDELINES.md) · [OpenAPI 契约](openapi.yaml) · [CHANGELOG](/CHANGELOG.md)
 
 **目录**
 
@@ -298,7 +298,7 @@ curl -X POST http://localhost:8080/api/v1/ai/assist \
 | 指标缺失 | Grafana 数据源 | Prometheus 抓 `GET /metrics`（生产需 Bearer Token `OBSERVABILITY_METRICS_TOKEN`；未配置时 fail-closed 403） |
 | 详细诊断 | [故障排查手册](troubleshooting.md) | 日志关键字 → 原因 → 处理黄金三件套 |
 
-**降级行为（重要）**：Redis 挂 → 直发 K8s · K8s 挂 → 停 Pending · `auth.secret` 空 → dev 免鉴权 · MLflow 挂 → 训练降级（RunID 留空）。平台永不因依赖故障崩溃。
+**降级行为（重要）**：Redis 挂 → 直发 K8s · K8s 挂 → 停 Pending · MLflow 挂 → 训练降级（RunID 留空）；`AUTH_SECRET` 为空/默认值会直接启动失败（不存在免鉴权模式）。平台不因外部依赖故障崩溃。
 
 ## 1.5 功能边界说明
 
@@ -351,7 +351,7 @@ util ← 任意层（叶子包，仅标准库）
 - 路由归属单一事实源：`internal/routing.ClassifyPath` 同时驱动 BFF 转发与各角色路由注册；领域服务只注册归属本域的业务路由。
 - 数据仍共用 PostgreSQL `compute` 库，按表归属划分业务域（尚未拆库）；完整设计、数据归属与 gRPC 落地说明见 [微服务拆分与数据归属方案](microservice-split.md) 与 [gRPC 通信规范](grpc-communication-spec.md)。
 
-完整分层体系与依赖铁律见 [架构方案](architecture.md) 第二节。
+完整分层体系与公共模块依赖约束见 [共享模块规范](architecture/SHARED_MODULE_GUIDELINES.md)。
 
 ## 2.2 代码目录结构
 
@@ -379,7 +379,7 @@ migrations/         SQL 迁移（46 个，go:embed 内嵌；40 张表）
 deployments/        docker-compose.prod.yml（10 角色独立镜像）/ CRD / Grafana / Airflow DAG
 helm/               Chart（server/PG/Redis/HPA/Alertmanager/PDB/备份/迁移 hook）
 tests/              集成测试（REST + PG 状态机 + 训练降级）
-docs/               本手册 / OpenAPI / 架构方案 / 故障排查
+docs/               使用手册 / 接入 / 故障排查 / 微服务拆分 / gRPC / IDE / 实验管理 / OpenAPI
 ```
 
 ## 2.3 核心模块逻辑
@@ -393,14 +393,14 @@ docs/               本手册 / OpenAPI / 架构方案 / 故障排查
 | 网关路由 | [gateway.go](/internal/gateway/gateway.go) `resolveRoutes` | model → 本地服务 + 厂商路由（顺序即 fallback，canary+weight） |
 | 熔断重试 | [provider/circuitbreaker.go](/internal/provider) | closed/open/half-open；仅首字节前重试；主备降级 |
 | Canary 门禁 | [canary.go](/internal/gateway/canary.go) | 窗口错误率/延迟超阈值 → 权重归零 + 冷却期 + 审计 |
-| 语义缓存 | [cache.go](/internal/gateway/cache.go) | sha256(model+messages+采样参数) → Redis/内存 LRU |
+| 语义缓存 | [cache.go](../internal/gateway/semcache/cache.go) | sha256(model+messages+采样参数) → Redis/内存 LRU |
 | 配额 | [security.go](/internal/gateway/security.go) | API Key 级滑窗 + 项目级日预算（按天重置） |
 | 错误出口 | [errcode](/internal/errcode) + [handler/errorx.go](/internal/handler/errorx.go) | logic 哨兵错误 → `WriteLogicError` 统一映射（唯一出口） |
 
 ## 2.4 开发环境配置
 
 ```bash
-# 依赖：Go 1.25+、Docker（PG/Redis service 容器）、kubectl + kind（可选）
+# 依赖：Go 1.26+、Docker（PG/Redis service 容器）、kubectl + kind（可选）
 go run ./services/server                    # 启动（读 configs/config.yml）
 go test ./tests/ -v -count=1           # 集成测试（自动起 PG/Redis 容器）
 go test -race ./...                    # 全量竞态测试
@@ -437,7 +437,7 @@ AUTH_SECRET=xxx DB_HOST=localhost go run ./services/server
 - **CHANGELOG.md**：每次发版登记（能力/修复/破坏性变更）
 - **迁移规则**：schema 变更只进 `migrations/`（go:embed，随二进制发布），禁止手工改库
 - **发版链**：`git tag v0.2.0` → release.yml 构建多架构镜像 + Chart 发布 GHCR OCI
-- **架构治理**：公共模块抽离走独立 refactor commit（见 [架构方案](architecture.md) 第四节路线图 P0-P4）
+- **架构治理**：公共模块抽离走独立 refactor commit（见 [共享模块规范](architecture/SHARED_MODULE_GUIDELINES.md)）
 
 ## 2.8 贡献指南
 

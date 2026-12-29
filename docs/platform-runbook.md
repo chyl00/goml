@@ -2,7 +2,7 @@
 
 > 工作目录：`/home/<deploy-user>/goproject/src/base`（WSL Ubuntu）；以下命令在 WSL 中执行。  
 > 工具路径（本机实际环境）：Go `export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"`；Node `export PATH="$HOME/.nvm/versions/node/v24.18.1/bin:$PATH"`。  
-> 说明：`Makefile` 中个别旧目标（如 `helm-template` 路径、`deploy` 旧主机）属于既有台账 ISS-002 范围，本命令集给出当前仓库正确目录下的可执行命令。
+> 说明：`Makefile` 的 `helm-template` 目标仍指向旧目录，本命令集直接给出当前仓库 `helm/` 下的可执行命令。
 
 ## 1. 环境准备
 
@@ -47,7 +47,7 @@ python3 -m py_compile training/ml_preprocess.py training/train.py \
   training/prepare_dataset.py inference/model_server.py inference/mock_server.py
 ```
 
-### 2.3 前端（本轮未改动，用于回归）
+### 2.3 前端
 
 ```bash
 cd web
@@ -229,9 +229,9 @@ docker compose --env-file deployments/.env -f deployments/docker-compose.prod.ym
 
 # 验证：BFF 统一入口 + 各领域服务健康端口
 for p in 8088 8081 8082 8091 8084 8085 8086 8087 8089 8090; do
-  echo -n "$p: "; curl -fsS --max-time 3 "http://10.105.2.60:$p/healthz" || echo FAIL
+  echo -n "$p: "; curl -fsS --max-time 3 "http://100.74.90.37:$p/healthz" || echo FAIL
 done
-curl -fsS http://10.105.2.60:8088/web/ >/dev/null && echo "web ok"
+curl -fsS http://100.74.90.37:8088/web/ >/dev/null && echo "web ok"
 ```
 
 > 端口映射：`bff 8088`、`identity 8081`、`task 8082`、`training 8091`（8083 被 60 宿主其他服务占用）、`modelasset 8084`、`inference 8085`、`ide 8086`、`governance 8087`、`gateway 8089`、`worker 8090`。CI `deploy` job 会自动完成上述 build/migrate/up/health 流程（见 `README.md` 的「60 服务器生产部署」）。
@@ -266,7 +266,7 @@ helm upgrade --install mini-ml-platform ./helm \
   --set server.image.tag=<tag>
 ```
 
-> 注意：`Makefile` 的 `helm-template` 目标仍指向 `deployments/helm/...`（与当前根目录 `helm/` 不一致），`deploy` 目标仍含旧主机 `<prod-host>`，属于既有问题台账 ISS-002，本轮未修改；请以上述命令为准。
+> 注意：`Makefile` 的 `helm-template` 目标仍指向 `deployments/helm/...`（与当前根目录 `helm/` 不一致），请以上述 `helm template ./helm` 命令为准。
 
 ## 6. 网关协议冒烟（需要 server + 网关 API Key）
 
@@ -306,7 +306,7 @@ helm template mini-ml-platform ./helm > /dev/null
 echo "ALL_CHECKS_PASSED"
 ```
 
-## 8. 仍需在目标环境补做的验证（对应审计 V-01～V-04）
+## 8. 目标环境补充验收（可选）
 
 ```bash
 # V-01 MLflow 2.17 真实联调：compose 启动后查看实验/模型注册

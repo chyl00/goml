@@ -1,5 +1,27 @@
 # Changelog
 
+## [Unreleased] — 2026-12-27 ~ 2026-12-29 生产化收口、IDE 融合与文档清理
+
+### 微服务、gRPC 与部署
+- 服务目录拆分：`services/{server,bff,identity,task,training,modelasset,inference,ide,governance,gateway,worker}`，每角色独立 `main.go` + `grpcserver/` + Dockerfile/镜像；生产 compose 运行 10 个平台容器（BFF :8088 统一入口 + 7 领域服务 + gateway + worker）。
+- gRPC 落地：7 个服务包 + common（8 个 proto 文件、28 个跨服务 RPC）；`grpcx` 客户端/服务端、`grpc.health.v1.Health`、内部 token（`x-internal-token`）/Bearer JWT 拦截器、mTLS、OTel 全链路传播；worker→modelasset `RegisterModelFromRun` 与 BFF `/readyz` 已走 gRPC；buf lint/breaking 与生成物漂移校验纳入 CI。
+- 数据与权限：46 个迁移 / 40 张表；PostgreSQL `DB_SCHEMA` 隔离与最小权限应用角色 `ml_app`（迁移用 `postgres`）；worker leader 选举高可用；bootstrap 按角色按需装配依赖。
+- 生产入口迁至 Tailscale：BFF `http://100.74.90.37:8088/web/`（旧 `10.105.2.60` 文档地址已同步替换），CI self-hosted deploy 完成后校验 `/healthz`、`/web/`、`/readyz`。
+
+### 认证、RBAC 与治理
+- RBAC 切换为权限码模型：`internal/auth/permissions.go` 45 个权限码、`route_permissions.go` 路由权限表（fail-closed），`admin` 全通；JWT 引入 `token_version` 失效机制；启动强制 `AUTH_SECRET` 非空且非默认值。
+- `/metrics` 生产启用 Bearer token（`OBSERVABILITY_METRICS_TOKEN`，未配置 fail-closed 403）；AI 辅助增加每用户 RPM/并发/日 token 配额与 Prometheus 指标；配额 RPM 预留回滚修复。
+- 前端 RBAC 与菜单/路由守卫对齐，全局表单改为下拉/远程搜索/级联选择并由后端统一候选源与校验，用户字段统一后端校验边界。
+
+### IDE、AI 辅助与 WebUI
+- AI 助手融合到 IDE 右侧面板（`/ai-assist` 重定向 `/ide`，移除独立 AI 辅助页面），支持平台模型与用户自定义 API 模型（`/api/v1/ai/providers`、迁移 `046_user_ai_provider`）及 AI 配额。
+- 修复代码编辑页面空数据白屏：后端 IDE/Workspace/ModelVersion 列表接口空结果统一返回 `[]`（`nonNullSlice`），前端新增 `asArray` 并在 `IdeView`、`AiAssistantPanel` 应用（commit `b383525`）。
+- WebUI 全局布局/响应式/无障碍与视觉整改；补齐前端 RBAC、空列表与契约测试（当前 29 个测试文件 / 133 个用例）；统一前端/后端枚举与字段校验。
+
+### 文档清理（2026-12-29）
+- 删除过期设计/审计/过程文档：`docs/stage-b-optimization-plan.md`、`docs/stage-c-optimization-plan.md`、`docs/architecture.md`、`docs/architecture/ARCHITECTURE_REFACTORING_PLAN.md`、`docs/architecture/duplicate-scan-baseline.md`、`docs/architecture/duplicate-scan-after.md`、`docs/architecture/SHARED_MODULE_CHANGELOG.md`、`docs/user-field-validation.md`、`docs/benchmark-report.html`、`ITERATION_LOG.md`。
+- 同步更新保留文档：`README.md`、`AGENTS.md`、`docs/manual.md`、`docs/integration.md`、`docs/troubleshooting.md`、`docs/platform-runbook.md`、`docs/microservice-split.md`、`docs/ide-workspace.md`、`docs/architecture/SHARED_MODULE_GUIDELINES.md`、`web/README.md`、`web/src/shared/README.md`、`deployments/loadtest/README.md`；基线统一为 46 迁移 / 40 表 / OpenAPI 118 paths、161 ops / 45 权限码 / 28 个跨服务 RPC。
+
 ## [Unreleased] — 架构迭代实施（运行时缺陷 / 组件化 / 可观测）
 
 ### 运行时缺陷修复
@@ -23,7 +45,6 @@
 - 前端 14 类视图契约修复：任务（`timeoutSeconds`/`concurrencyGroup`）、训练（`config`/`workers`/`gpuPerWorker`）、推理（`modelName`/`phase`/按 `id` 发布回滚）、工作空间/仓库（`config`）、模型版本（`hyperparams`/`ablationVars`/`trainingJobId`）、实验数据（`dataVersion`/`trainingEnv`）、导出（`targetIds`/`destPath`/枚举）、API Key（`scopes[]`/`apiKey`/`project`）、项目（`namespace`/配额）、IDE（字符串 repoId/`files[]`/`id+type+params+envConfig`）、Playground（`content`）、网关（`stats.models`/用量字段）、仪表盘（`byPhase`）、快速上手（`message`/`exampleSpec`）
 - 幂等键：前端新增 `utils/id.ts` 自动生成 `id`；`utils/json.ts` 安全解析 JSON 表单字段
 - 后端契约修复：新增 `handler/jsonbody.go` 标准库 JSON 解析（修复 go-zero `httpx.Parse` 无法解析 `any` 字段/强制必填导致的 422）；注册 `GET /model-versions/:id`、`/experiment-data/:id`、`/exports/:id`；分页统一 `util.NormalizeListLimit`；`ModelDeployHandler` 503 映射统一；`TaskSpec` 补 `queueId`/`callbackUrl` 并在 scheduler 透传；`InferenceRequestLogResp` 补 `promptLength`
-- 交付文档：`docs/api-alignment-report.md`
 
 ### 微服务拆分与 gRPC 规范
 - 拆分方案：bff-gateway + task / training / inference / ide / governance 五个领域服务，明确职责边界、数据归属与依赖关系 → `docs/microservice-split.md`
@@ -37,7 +58,6 @@
 - 构建：Vite 6.3（base=/web/，manualChunks 拆分 vue/antd/app 三包）
 - 组件库：Ant Design Vue 4.2（中后台主流范式）；状态管理 Pinia 3；路由 Vue Router 4
 - 旧 vanilla 实现归档至 `deployments/web/legacy/`，不参与构建
-- 交付文档：`docs/web-ui-rewrite.md`（选型依据/实施步骤/验收标准/测试用例）
 
 ### 工程化规范
 - 标准化目录：api / router / stores / layouts / composables / views / styles
@@ -205,7 +225,7 @@
 ### 安全加固
 - 审计中间件 actor 从 X-Submitter 头改为 JWT Subject（防伪造）
 - 上游错误响应统一脱敏（不透传原始 body，防泄露请求 ID/主机名）
-- auth.secret 空时强告警（醒目多行 WARNING）
+- auth.secret 空时强告警（后续已改为启动强制非空且非默认值）
 
 ### 网关正确性
 - 语义缓存键补全 seed/presence_penalty/frequency_penalty/stop/n/tools/user/response_format
@@ -238,7 +258,7 @@
 ### 公共模块抽离
 - `internal/util`：分页归一化（9 处）/ JSON 序列化（13 处）/ 请求 ID 生成
 - `handler.WriteLogicError`：logic 错误统一映射（41 调用点，删除 2 份重复 switch）
-- 分层依赖方向与治理规范见 [docs/architecture.md](docs/architecture.md)
+- 分层依赖方向与治理规范见 [共享模块规范](docs/architecture/SHARED_MODULE_GUIDELINES.md)
 
 ## [0.2.0] — 生产级 MaaS / ML 平台
 

@@ -1,7 +1,7 @@
-# Mini Compute Platform 故障排查手册
+# Mini ML Platform 故障排查手册
 
 面向运维/开发的值班手册：**先定位故障层 → 再用命令/指标确认 → 最后按预案处理**。
-适用部署形态：docker compose（本地/测试）与 Helm（K8s）。问题上报前请附：现象、日志关键字、`GET /api/v1/stats`、相关 Grafana 面板截图。
+适用部署形态：本地 docker compose（all-in-one :8080）、生产 docker-compose.prod.yml（BFF :8088 + 9 个角色服务）与 Helm（K8s）。问题上报前请附：现象、日志关键字、`GET /api/v1/stats`、相关 Grafana 面板截图。
 
 ---
 
@@ -31,7 +31,8 @@
 
 ```bash
 # ① 服务日志（看关键字：ping db / redis unavailable / k8s client unavailable / reconcile / dispatch）
-docker logs --tail 200 compute-server
+docker compose -f deployments/docker-compose.yml logs --tail=200 server     # 本地 all-in-one
+# 生产：docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml logs --tail=200 bff ide ...
 kubectl -n compute logs deploy/compute-platform-server --tail=200
 
 # ② 任务当前状态与事件时间线
@@ -51,7 +52,7 @@ curl -s localhost:8080/metrics | grep -E 'tasks_by_phase|queue_depth|reconcile_e
 |---|---|---|---|
 | 进程直接退出 | `load config: ...` | 配置加载失败（YAML 语法/路径错误） | 检查 `configs/config.yml` 或 `CONFIG_PATH`；`docker compose config` 校验 |
 | 进程直接退出 | `open db: ...` / `ping db: ...` | PG 未就绪或 DSN 错误 | 确认 PG 存活：`pg_isready -h <host> -p 5432`；核对 `DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME/DB_SSLMODE` |
-| 进程直接退出 | `ping db: ... 先执行 migrations/...` | 数据库连上但表不存在 | 按序执行 `migrations/001~012*.sql`（均为幂等，可重复执行） |
+| 进程直接退出 | `ping db: ... 先执行 migrations/...` | 数据库连上但表不存在 | 执行内置迁移（`./server -migrate=all` 或 `bff -migrate=all`，46 个迁移幂等） |
 | 启动成功但无任务执行 | `redis unavailable` | Redis 连不上 → 队列/限流/幂等缓存禁用，submit 退化为直发 K8s（无集群时任务停在 Pending） | 启动 Redis；确认 `REDIS_ADDR`、compose 服务名 `redis:6379` |
 | 启动成功但无任务执行 | `k8s client unavailable` | 无可用 kubeconfig（KUBECONFIG / ~/.kube/config / in-cluster 均失败） | 本地：确认 `~/.kube/config`；K8s 内：确认 ServiceAccount 与 RBAC 已挂载 |
 | 启动成功但任务不跑 | `controller started` 缺失 | 未连上 K8s → Controller/Reconcile 不启动 | 同上；K8s 可用后再看 Controller |
@@ -60,8 +61,10 @@ curl -s localhost:8080/metrics | grep -E 'tasks_by_phase|queue_depth|reconcile_e
 **健康检查基线**：
 
 ```bash
-curl -s localhost:8080/metrics | head -5        # 200 且有指标输出
+curl -s localhost:8080/metrics | head -5        # 200 且有指标输出（生产需 Bearer TOKEN）
 curl -s localhost:8080/api/v1/stats             # 返回各 phase 计数
+# 生产统一入口（BFF）
+curl -fsS http://100.74.90.37:8088/healthz && curl -fsS http://100.74.90.37:8088/readyz
 ```
 
 ---
@@ -71,7 +74,7 @@ curl -s localhost:8080/api/v1/stats             # 返回各 phase 计数
 | 状态码 | 含义 | 排查 |
 |---|---|---|
 | 401 | 无 token / token 无效或过期 | 见第 6 节 |
-| 403 | 角色不足（RBAC） | 查 `RoleTable` 所需角色 vs token `roles`；admin 全通 |
+| 403 | 权限不足（RBAC） | 查 `internal/auth/route_permissions.go` 所需权限码 vs `/api/v1/auth/me` 返回的 `permissions`；admin 全通 |
 | 404 | 任务不存在 / 已被 TTL 清理 | 查 PG `task` 表；终态超 `scheduler.terminalTTLHours` 会被清理（属预期） |
 | 422 | 参数校验失败 | 看响应 `data` 和必填项（如 `id`/`image` 缺失） |
 | 429 | 限流或租户配额超限 | 限流：`rateLimit.rules`；配额：`quota.submitQuota`；响应带 `Retry-After` |
@@ -218,11 +221,11 @@ psql -h localhost -U postgres -d compute -c \
 | 现象 | 排查 |
 |---|---|
 | 401 无 token / token 无效 | 确认请求头 `Authorization: Bearer <token>`；token 是否过期（`exp`）；签名密钥与服务器 `AUTH_SECRET` 是否一致 |
-| 401 token 过期 | 401 返回 `ErrTokenExpired` 语义时客户端重新登录 |
-| 403 权限不足 | token `roles` 是否覆盖路由所需角色（见 `docs/integration.md` 第 5 节）；admin 全通 |
+| 401 token 过期 / token_version 失效 | token 过期或用户角色/密码变更后 `token_version` 递增，客户端重新登录 |
+| 403 权限不足 | 核对用户权限码是否覆盖路由所需权限（见 `docs/integration.md` 第 5 节与 `internal/auth/route_permissions.go`）；admin 全通 |
 | 登录 401 | 用户名/密码错误：`POST /api/v1/auth/login` 查 `users` 表 + bcrypt 比对；迁移不再预置任何默认账号。首次部署先执行 `./server -bootstrap-admin <username>` 创建管理员（密码取 `BOOTSTRAP_ADMIN_PASSWORD`，未设置则随机生成并仅打印一次），其他账号由管理员在用户管理中创建 |
 | 鉴权配置 | 服务启动强制要求 `AUTH_SECRET` 为非空且非公开默认值（`config.Load` 校验），不存在免鉴权 dev 模式 |
-| `/metrics` 是否需要鉴权 | 不需要（Prometheus 抓取端点，内网暴露即可） |
+| `/metrics` 是否需要鉴权 | 生产需要：配置 `OBSERVABILITY_METRICS_TOKEN` 后必须带正确 `Authorization: Bearer <token>`，未配置时 fail-closed 返回 403；Prometheus 使用 `deployments/.prometheus_metrics_token` |
 
 ---
 
@@ -291,7 +294,7 @@ EXPLAIN ANALYZE SELECT * FROM task WHERE phase='Pending' ORDER BY priority DESC 
 | Redis 不可用 | submit 退化直发 K8s；事件不发布；限流放行；队列不可用 | 返回仍可成功；任务可能无人消费（需恢复 Redis） |
 | K8s 不可用 | 任务停 Pending，不报错；Controller/对账/Worker 不启动 | `phase` 长期 Pending 即信号 |
 | PG 不可用 | 启动 fail fast 拒绝启动 | 部署层告警，进程退出 |
-| `auth.secret` 为空 | dev 模式全放行 | 任何人可提交（勿用于生产） |
+| `auth.secret` 为空/默认值 | 启动校验失败，进程拒绝启动 | 必须注入随机 `AUTH_SECRET`，不存在免鉴权降级 |
 | 终态超 TTL | 调度器清理 `task` 行 | 详情返回 404（预期） |
 | Webhook 失败 | best-effort 只记日志 | 接收端需自行重试 |
 

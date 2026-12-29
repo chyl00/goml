@@ -8,11 +8,12 @@ brew install k6  # macOS
 # 或 Docker
 docker run --rm -i grafana/k6 run - < deployments/loadtest/loadtest.js
 
-# 运行（默认 localhost:8080）
+# 运行（默认 localhost:8080；生产统一入口为 BFF :8088）
 k6 run deployments/loadtest/loadtest.js
 
-# 自定义目标
-BASE_URL=http://prod:8080 k6 run deployments/loadtest/loadtest.js
+# 自定义目标（本地 all-in-one / 生产 BFF）
+BASE_URL=http://127.0.0.1:8080 k6 run deployments/loadtest/loadtest.js
+BASE_URL=http://100.74.90.37:8088 k6 run deployments/loadtest/loadtest.js
 ```
 
 ## 压测场景

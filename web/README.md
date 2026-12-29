@@ -1,4 +1,4 @@
-# MCP Web UI（`web/`）
+# Mini ML Platform Web UI（`web/`）
 
 Vue 3 + Vite + TypeScript + Ant Design Vue 4 + Pinia + Vue Router 构建的企业级后台控制台，构建产物由 Go 后端通过 `go:embed` 挂载在 `/web/` 前缀下（支持 SPA history 回退），也可独立部署到任意静态托管 / Nginx / 容器 / 云平台。
 
@@ -49,7 +49,7 @@ web/
         ├── auth/              # LoginView、RegisterView、ForgotPasswordView、ResetPasswordView、403/404
         ├── admin/             # UsersView（分页/校验/角色分配）、RolesView（角色 CRUD/权限分配）
         └── *.vue              # 仪表盘、任务、训练、推理、网关、模型版本、实验数据、导出、
-                               # 工作空间、仓库、IDE、AI 辅助、项目、API Key、审计等页面
+                               # 工作空间、仓库、IDE（内嵌 AI 助手）、项目、API Key、审计等页面
 ```
 
 分层约束见 `src/shared/README.md`：`views/layouts/router/app → stores → shared/components → shared/composables → shared/api/auth/utils/constants → shared/types`；`shared` 不得反向导入 `views`、`layouts`、`stores`、`router`。
@@ -77,7 +77,7 @@ web/
 cd web
 npm ci                 # 按 package-lock.json 安装依赖
 npm run dev            # http://localhost:5173/web/ ，/api 代理到 http://localhost:8080
-npm test               # Vitest 单元测试（16+ 测试文件）
+npm test               # Vitest 单元测试（29 个测试文件 / 133 个用例）
 npm run build          # vue-tsc -b 类型检查 + vite build 生成 dist/
 npm run preview        # 本地预览 dist（端口 4173，前缀 /web/）
 ```
@@ -103,20 +103,20 @@ npm run lighthouse     # 需先启动后端并监听 :8080
 
 ### 5.2 权限模型
 
-- 后端 `GET /api/v1/auth/me` 返回 `{ username, roles, permissions }`；`admin` 角色自动拥有全部权限，后端中间件同时按 `internal/auth/permissions.go`（42 个权限码）与 `internal/auth/route_permissions.go` 对每个路由做强制校验（fail-closed）。
-- 前端 `stores/auth.ts` 提供 `hasPermission(key)` / `hasAnyPermission(keys)`：`admin` 直接放行，权限列表为空时保持兼容放行（仅开发/旧后端降级）；`hasRole` 保留兼容。
+- 后端 `GET /api/v1/auth/me` 返回 `{ username, roles, permissions }`；`admin` 角色自动拥有全部权限，后端中间件同时按 `internal/auth/permissions.go`（45 个权限码）与 `internal/auth/route_permissions.go` 对每个路由做强制校验（fail-closed）。
+- 前端 `stores/auth.ts` 提供 `hasPermission(key)` / `hasAnyPermission(keys)`：`admin` 直接放行，其余用户按接口返回的权限码精确判定（默认拒绝）；`hasRole` 保留兼容。
 - `shared/auth/permission.ts` 的 `MENU` 为每个叶子菜单声明权限码，`AppNav.vue` 使用 `filterMenuByPermissions` 动态渲染菜单；`router/index.ts` 的 `meta.permission` 在全局守卫中拦截无权限路由并重定向 `/403`，已登录用户访问 `/dashboard` 无权限时自动跳到 `firstAccessiblePath`。
 - 页面级按钮按权限控制：`UsersView` 的写操作需 `users:write`，`RolesView` 的角色/权限维护需 `roles:write`，通知铃铛需 `audit:view` 才会请求 `/audit` 并展示动账。
 - 角色管理页数据来自 `GET /api/v1/permissions`（权限目录，按 `group` 分组）与 `GET /api/v1/roles`（含 `builtin`/`permissions`）；支持 `POST /api/v1/roles`、`PUT /api/v1/roles/:name`、`DELETE /api/v1/roles/:name`。`admin` 内置角色权限锁定仅可改描述；修改当前登录账号所属角色后前端刷新 `fetchMe` 或要求重新登录（后端会递增 `token_version`）。
 
-### 5.3 权限码分组（共 42 个）
+### 5.3 权限码分组（共 45 个）
 
 | 分组 | 权限码 |
 | --- | --- |
 | 概览 | `dashboard:view/write`、`quickstart:view` |
 | 算力任务 | `tasks:view/write/admin`、`training:view/write`、`pipelines:view/write` |
 | 推理服务 | `inference:view/write/admin`、`gateway:view/write`、`playground:view/use` |
-| 机器学习 | `models:view/write/admin`、`experiments:view/write`、`exports:view/write` |
+| 机器学习 | `models:view/write/admin`、`experiments:view/write`、`exports:view/write`、`datasets:view/write/admin` |
 | 在线 IDE | `workspaces:view`、`repos:view`、`ide:view/write`、`ai:view/use` |
 | 治理 | `projects:view/write`、`apikeys:view/write/admin`、`audit:view` |
 | 系统管理 | `users:view/write`、`roles:view/write`、`clusters:view/manage` |
@@ -136,8 +136,8 @@ npm run lighthouse     # 需先启动后端并监听 :8080
 
 ```bash
 cd web && npm ci && npm run build
-cd .. && go build -o server ./services/server
-./server   # 访问 http://<host>:8080/web/
+cd .. && go build -tags embed_web -o server ./services/server
+./server   # 本地 all-in-one 访问 http://<host>:8080/web/；生产由 BFF 容器提供 http://<host>:8088/web/
 ```
 
 > 注意：必须先执行 `npm run build` 生成最新 `web/dist` 再编译 Go 二进制；修改前端后未重新构建，内嵌资源仍是旧版本。
@@ -194,12 +194,12 @@ EXPOSE 80
 
 - `/web/` 可直接打开且刷新任意子路由（如 `/web/roles`、`/web/users`）不返回 404。
 - 静态资源路径以 `/web/assets/` 开头，`index.html` 无缓存，带 hash 资源可长缓存。
-- `/api/v1` 反向代理保留 `Authorization` 头且不走缓存；后端迁移 `041_rbac_permissions.sql` 已执行。
+- `/api/v1` 反向代理保留 `Authorization` 头且不走缓存；后端全部迁移（`bff -migrate=all`，当前 46 个）已执行。
 - 首次登录后 `/api/v1/auth/me` 返回 `permissions`，菜单按角色动态展示；`viewer` 不展示写入按钮与系统管理入口，直接访问 `/web/roles` 应跳转 `/web/403`。
 - 移动端（≤768px）抽屉导航、表格横向滚动与弹窗宽度正常。
 
 ## 8. 已知限制与后续建议
 
-- 当前构建仍有 CodeMirror 大 chunk（约 702 kB，gzip 约 247 kB）警告；该包仅在进入 IDE 路由时按需加载，不在首屏加载，后续可继续按语言包拆分。
+- 当前构建仍有 CodeMirror 及语言包形成的大 chunk（>700 kB）警告；该包仅在进入 IDE 路由时按需加载，不在首屏加载，后续可继续按语言包拆分。
 - 认证 token 沿用现有后端契约保存在 `localStorage.mcp_token`；如需更高 XSS 防护，可在后端支持后迁移至 `HttpOnly` Cookie + CSRF 防护。
 - 前端测试覆盖了权限菜单工具函数、请求层、格式化/响应式等单元测试；`web/e2e-ui/` 需在安装 Playwright 浏览器后运行，CI 环境建议将 `npm test`、`npm run build` 与 E2E 纳入流水线。

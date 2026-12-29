@@ -1,5 +1,7 @@
 # Mini ML Platform 接入文档
 
+> 版本：v2.3（2026-12-29）
+
 通用计算平台：提交容器化任务 → 队列派发 → K8s Job 执行 → 状态回写 → 全程可观测。
 本文档面向**接入方**（调用 API 的客户端）与**运维方**（部署配置）。
 线上故障排查见 [故障排查手册](./troubleshooting.md)。
@@ -33,7 +35,7 @@
 | CRD 声明式 | Dispatch Worker 下发 Task CRD（声明式），Controller 调和 CRD → 底层 Job |
 | Controller 调和 | 5s ticker 扫描 CRD：ensureJob（创建 Job）→ syncStatus（回写 status） |
 | 提交异步化 | HTTP 只落库 + 入队，K8s 故障不拖住提交响应 |
-| 全链路降级 | Redis 挂 → 直发 K8s；K8s 挂 → 任务停 Pending；secret 空 → dev 免鉴权 |
+| 全链路降级 | Redis 挂 → 直发 K8s；K8s 挂 → 任务停 Pending；依赖不可用自动降级，但 `AUTH_SECRET` 缺失/默认值直接拒绝启动 |
 
 ---
 
@@ -42,8 +44,8 @@
 ### 2.1 Helm 部署（推荐，K8s 环境）
 
 ```bash
-# 部署 Mini Compute Platform（含 Server + CRD + PG + Redis + HPA）
-helm install compute-platform ./helm \
+# 部署 Mini ML Platform（含 Server + CRD + PG + Redis + HPA）
+helm install mini-ml-platform ./helm \
   --set server.extraEnv.AUTH_SECRET=your-jwt-secret \
   --namespace compute --create-namespace
 
@@ -51,7 +53,7 @@ helm install compute-platform ./helm \
 kubectl -n compute get pods
 
 # 卸载
-helm uninstall compute-platform -n compute
+helm uninstall mini-ml-platform -n compute
 ```
 
 Helm Chart 覆盖：Server Deployment + Service + ConfigMap + Secret + CRD + PostgreSQL + Redis + HPA + ServiceMonitor。
@@ -150,7 +152,7 @@ go build ./services/... && go run ./services/bff
 | `redis.addr` | `REDIS_ADDR` | localhost:6379 | Redis 地址 |
 | `redis.password` | `REDIS_PASSWORD` | 空 | Redis 密码 |
 | `redis.db` | `REDIS_DB` | 0 | Redis 逻辑库 |
-| `auth.secret` | `AUTH_SECRET` | 空 | JWT HS256 密钥（**空 = dev 免鉴权**） |
+| `auth.secret` | `AUTH_SECRET` | 无（必填） | JWT HS256 密钥；启动强制非空且非公开默认值，生产必须随机长串 |
 | `internalRpcToken` | `INTERNAL_RPC_TOKEN` | 空 | 服务间 gRPC 内部令牌；生产必填且禁止复用 `AUTH_SECRET` |
 | `grpcTls.enabled` | `GRPC_TLS_ENABLED` | false | 服务间 gRPC mTLS 开关；**生产强制 true** |
 | `grpcTls.certFile` / `keyFile` | `GRPC_TLS_CERT_FILE` / `GRPC_TLS_KEY_FILE` | 空 | 服务端证书/私钥路径 |
@@ -446,53 +448,39 @@ curl -s 'localhost:8080/api/v1/audit?resource=task&resourceId=demo-1'
 
 ## 5. 鉴权接入（JWT + RBAC）
 
-- 算法：HS256，密钥 = `auth.secret`
-- 头：`Authorization: Bearer <token>`
-- Claims：`sub`（提交人）、`roles`（角色列表）、`exp`
+- 算法：HS256，密钥 = `AUTH_SECRET`（对应 `auth.secret`）。服务启动强制校验密钥非空且非公开默认值，生产环境必须由环境变量注入随机长串，不存在免鉴权 dev 模式。
+- 请求头：`Authorization: Bearer <token>`。
+- Claims：`sub`（用户标识）、`roles`（角色列表）、`tv`（token 版本，对应用户表 `token_version`）、`exp`（过期时间）。修改用户角色或密码后 `token_version` 递增，旧 token 自动失效。
+- 权限模型：按权限码校验（`internal/auth/permissions.go` 共 45 个权限码，`internal/auth/route_permissions.go` 为每条路由声明所需权限，任一命中即放行）；`admin` 角色全通，未登记路由默认拒绝（fail-closed）；无 token/过期返回 401，权限不足返回 403。常见权限如下：
 
-```json
-// token payload 示例
-{ "sub": "alice", "roles": ["submit"], "exp": 1796812800 }
-```
-
-角色规则（main 按路由查表，见 `auth.RoleTable`）：
-
-| 路由 | 所需角色 |
+| 路由示例 | 所需权限码 |
 |---|---|
-| `POST /api/v1/tasks`（提交） | `submit` |
-| `POST /api/v1/tasks/{id}/cancel`（取消） | `submit` |
-| `GET /api/v1/tasks`（列表） | `viewer` |
-| `GET /api/v1/tasks/{id}`（详情） | `viewer` |
-| `GET /api/v1/tasks/{id}/logs`（日志流） | `viewer` |
-| `GET /api/v1/tasks/{id}/dag`（DAG） | `viewer` |
-| `POST /api/v1/cron`（创建 Cron） | `submit` |
-| `GET /api/v1/cron`（列出 Cron） | `viewer` |
-| `GET /api/v1/cron/{id}`（Cron 详情） | `viewer` |
-| `DELETE /api/v1/cron/{id}`（删除 Cron） | `admin` |
-| `POST /api/v1/templates`（创建模板） | `submit` |
-| `GET /api/v1/templates`（列出模板） | `viewer` |
-| `GET /api/v1/templates/{id}`（模板详情） | `viewer` |
-| `DELETE /api/v1/templates/{id}`（删除模板） | `admin` |
-| `GET /api/v1/audit`（审计日志） | `admin` |
-| `POST /api/v1/clusters`（注册集群） | `admin` |
-| `GET /api/v1/clusters`（列出集群） | `viewer` |
-| `DELETE /api/v1/clusters/{id}`（删除集群） | `admin` |
+| `POST /api/v1/tasks`、`POST /api/v1/tasks/{id}/cancel` | `tasks:write` |
+| `GET /api/v1/tasks`、`GET /api/v1/tasks/{id}`、日志/DAG | `tasks:view`（列表也允许 `dashboard:view`） |
+| `POST/GET /api/v1/cron`、`POST/GET /api/v1/templates` | 写 `tasks:write` / 读 `tasks:view` / 删 `tasks:admin` |
+| `GET /api/v1/audit` | `audit:view` |
+| `POST /api/v1/clusters` / `GET /api/v1/clusters` | `clusters:manage` / `clusters:view` |
+| `POST /api/v1/training-jobs` / `GET /api/v1/training-jobs` | `training:write` / `training:view` |
+| `POST /api/v1/models/register` / 版本 stage | `models:write` / `models:admin` |
+| `POST/GET/PUT/DELETE /api/v1/inference-services/**` | `inference:write` / `inference:view` / `inference:admin` |
+| `POST/GET/DELETE /api/v1/inference/api-keys/**` | `apikeys:write` / `apikeys:view` / `apikeys:admin` |
+| `POST/GET/DELETE /api/v1/datasets/**` | `datasets:write` / `datasets:view` / `datasets:admin` |
+| `POST/GET/PUT /api/v1/workspaces/**`、`/repos/**` | `ide:write` / `ide:view`（部分读取也允许 `workspaces:view`、`repos:view`） |
+| `POST /api/v1/ai/assist` / `POST /api/v1/ai/providers` | `ai:use`（provider 管理也允许 `ide:write`） |
 
-- `admin` 角色全通，无需在表中列出
-- 角色未命中 → 403；无 token → 401
-- `GET /metrics` 不鉴权（Prometheus 抓取，内网放行）
+- 完整映射以 `internal/auth/route_permissions.go` 与 `docs/openapi.yaml` 为准；新增业务路由必须同时登记路由权限表与 OpenAPI 目录（一致性测试会检查）。
+- `GET /metrics` 在生产环境要求 `Authorization: Bearer <OBSERVABILITY_METRICS_TOKEN>`；未配置 token 时 fail-closed 返回 403。
 
-**签发 token**（接入方自持 secret 时）：
+**签发 token**（自持密钥的接入方/测试脚本）：
 
 ```bash
-# HS256 签名：header.payload.sig，payload 为 base64url(JSON)
 python3 -c "
-import jwt, json
-print(jwt.encode({'sub':'alice','roles':['submit']}, 'YOUR_SECRET', algorithm='HS256', headers={'typ':'JWT'}))
+import jwt
+print(jwt.encode({'sub':'alice','roles':['editor'],'tv':0}, 'YOUR_SECRET', algorithm='HS256', headers={'typ':'JWT'}))
 "
 ```
 
-dev 模式（secret 为空）：所有请求自动注入 `sub=dev, roles=[admin]`，无需带 token。
+> 首次部署通过 `./server -bootstrap-admin <username>` 创建管理员（密码取 `BOOTSTRAP_ADMIN_PASSWORD`），其他账号由管理员在用户管理中创建。
 
 ---
 
@@ -639,7 +627,7 @@ scrape_configs:
 
 ### 8.3 Grafana
 
-compose 已内置 provisioning 自动导入数据源与面板（`Mini Compute Platform`，10 图）：
+compose 已内置 provisioning 自动导入数据源与面板（`deployments/grafana/dashboards/compute-platform.json`，10 图）：
 面板覆盖状态分布 / 队列深度 / 请求速率 / P95 延迟 / 提交吞吐 / 对账错误 / 在途请求 / 并发水位 / HTTP 错误速率（4xx/5xx）/ 对账吞吐。
 
 ---
@@ -651,7 +639,7 @@ compose 已内置 provisioning 自动导入数据源与面板（`Mini Compute Pl
 | Redis 不可用 | submit 退化为直发 K8s（同步语义）；事件不发布；限流放行 | 无感，响应仍 201 |
 | K8s 不可用 | 任务停 `Pending`，不报错 | phase 长期 Pending 即信号 |
 | PG 不可用 | 启动 fail fast 拒绝启动 | 部署层告警 |
-| 鉴权 secret 空 | dev 模式全放行 | 无 token 也可提交（勿用于生产） |
+| 鉴权 secret 缺失/默认值 | 启动校验失败并拒绝启动 | 必须由环境变量注入随机长串，不存在免鉴权降级 |
 | 终态任务超 TTL | 调度器自动从 PG 删除（task_event 保留审计） | 任务详情查询返回 404（属预期） |
 | Webhook 回调失败 | best-effort，仅记日志 | 接入方需自行做幂等重试 |
 
@@ -696,12 +684,7 @@ CRD 是声明式资源，用户只声明"想跑什么"（spec），Controller �
 会。Server 启动时自动启动 Controller 调和循环（`go k8s.RunController(...)`），5s ticker 扫描所有 Task CRD，确保底层 Job 存在且状态同步。无需额外部署。
 
 **Q: Helm 部署后需要手动跑迁移吗？**
-需要。Helm Chart 不自动执行 SQL 迁移（避免 Helm 生命周期与数据库迁移耦合）。部署后执行：
-```bash
-kubectl -n compute exec -it compute-platform-postgres-0 -- psql -U postgres -d compute \
-  -c "\i /docker-entrypoint-initdb.d/001_init.sql"
-# 或手动按序灌入 migrations/*.sql
-```
+默认不需要。Helm Chart 内置迁移 Job（`migrate.enabled=true` 时作为 post-install / pre-upgrade hook 执行 `server -migrate`，内嵌全部 46 个 SQL 迁移且幂等）；仅当显式关闭 `migrate.enabled` 时才需手工按序执行 `migrations/*.sql`。
 
 **Q: Helm 部署怎么配置 JWT 密钥？**
-`--set server.extraEnv.AUTH_SECRET=your-secret`，未设置时默认空串（dev 模式全放行，生产必须设置）。
+`--set server.extraEnv.AUTH_SECRET=<随机长串>`（或通过已有 Secret 注入）；后端启动强制校验 `AUTH_SECRET` 非空且非公开默认值，未设置会直接拒绝启动，不存在 dev 免鉴权模式。

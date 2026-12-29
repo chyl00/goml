@@ -1,14 +1,14 @@
 # 在线 IDE 代码工作空间模块使用说明
 
-> 版本：v0.7.0（2026-12-27） · 适用读者：研究生 / 算法工程师 / 开发 / 测试 / 运维
+> 版本：v0.8.0（2026-12-29） · 适用读者：研究生 / 算法工程师 / 开发 / 测试 / 运维
 >
-> 本版新增：CodeMirror 6 编辑器、真实内容级 diff 与快照回溯、仓库独立依赖/环境配置、多工作空间切换、真实 TrainingJob 实验运行链路、AI 助手 7 种动作与联网检索。对应数据库迁移 `migrations/040_ide_workspace_enhancements.sql`。
+> 本版更新：AI 助手已融合到 IDE 右侧面板（`/ai-assist` 重定向到 `/ide`，不再提供独立 AI 辅助页面），支持在面板内配置用户自定义 API 模型（迁移 `046_user_ai_provider.sql`）；补充最新权限码、测试规模与部署说明。基础能力：CodeMirror 6 编辑器、内容级 diff 与快照回溯、仓库独立依赖/环境配置、多工作空间切换、真实 TrainingJob 实验运行链路、AI 助手 7 种动作与联网检索（迁移 `migrations/040_ide_workspace_enhancements.sql`）。
 
 ---
 
 ## 1. 模块总览
 
-在线 IDE 代码工作空间模块在现有多租户机器学习平台上提供“写代码 → 存版本 → 跑实验 → 用 AI 辅助”的闭环，包含四个页面入口和一组后端接口。
+在线 IDE 代码工作空间模块在现有多租户机器学习平台上提供“写代码 → 存版本 → 跑实验 → 用 AI 辅助”的闭环，包含三个页面入口（AI 助手内嵌在 IDE 页面内）和一组后端接口。
 
 | 子模块 | 核心能力 | 前端入口 | 对标 |
 |---|---|---|---|
@@ -17,13 +17,13 @@
 | 在线 IDE | 多标签代码编辑、语法高亮、补全、格式化、搜索、文件树管理 | `/ide?repo=<repoId>` | VS Code |
 | 版本控制 | 文件快照 commit、历史查看、内容级差异对比、回滚生成新 commit | IDE 内「版本」面板 | Git |
 | 实验运行 | 选择权重与参数，一键创建真实训练任务并查看日志/状态/取消 | IDE 内「运行」面板 | SageMaker Studio |
-| AI 辅助 | 解释/审查/修复/补全/生成/对话/联网检索，接入平台推理网关 | IDE 侧栏 + `/ai-assist` | Copilot / Cursor |
+| AI 辅助 | 解释/审查/修复/补全/生成/对话/联网检索，接入平台推理网关与用户自定义 API 模型 | IDE 右侧 AI 助手面板（`/ai-assist` 重定向 `/ide`） | Copilot / Cursor |
 
 ### 1.1 整体架构（逻辑视图）
 
 ```text
 ┌──────────────────────────────── 浏览器（Vue 3 + Ant Design Vue）───────────────────────────────┐
-│ WorkspacesView       ReposView              IdeView                         AiAssistView      │
+│ WorkspacesView       ReposView                        IdeView（含 AI 助手右侧面板）           │
 │   │                    │                     │                                 │              │
 │   └────────────┬───────┴──────────┬──────────┴──────────────┬──────────────────┘              │
 │                ▼                  ▼                         ▼                                 │
@@ -36,20 +36,20 @@
                                            │ HTTPS / JSON + SSE（/api/v1/...）
 ┌──────────────────────────────────────────▼────────────────────────────────────────────────────┐
 │                               Go 后端（go-zero，分层 handler → logic → store → model）          │
-│ handler/routes.go（JWT 鉴权 + RBAC RoleTable + 限流 + 读审计）                                  │
+│ handler/routes.go（JWT 鉴权 + RBAC 权限码路由表 + 限流 + 读审计）                               │
 │   ├─ ideworkspacehandler.go  工作空间 CRUD                                                    │
 │   ├─ iderepositoryhandler.go 仓库 / 文件 / 版本 / 实验运行                                     │
-│   └─ aiassisthandler.go      AI 助手配置 / 调用                                               │
+│   └─ aiassisthandler.go      AI 助手配置 / 调用；用户自定义 AI Provider CRUD                        │
 │ logic/                                                                                         │
 │   ├─ ideworkspacelogic.go    空间归属校验、配置归一化                                          │
 │   ├─ iderepositorylogic.go   仓库隔离、文件校验、commit/diff/rollback、运行与训练任务同步         │
 │   ├─ ide_helpers.go          路径规范化、LCS 行级 diff、实验启动脚本与 TrainingJob 构造          │
 │   ├─ aiassistlogic.go        动作校验、提示词组装、多轮历史、模型解析、降级 warning               │
 │   └─ ai_websearch.go         DuckDuckGo HTML 检索与结果解析（失败降级）                         │
-│ store/ide.go + store/task.go  PostgreSQL 持久化（repo_commit.snapshot 等）                     │
+│ store/ide.go + store/task.go  PostgreSQL 持久化（repo_commit.snapshot、user_ai_provider 等）     │
 └──────────────┬──────────────────────────────┬──────────────────────────────┬──────────────────┘
                ▼                              ▼                              ▼
-        PostgreSQL（迁移 040）         TrainingLogic → 训练任务/K8s     AI Gateway（模型/供应商目录）
+    PostgreSQL（迁移 040、046）       TrainingLogic → 训练任务/K8s     AI Gateway / 用户 AI Provider
 ```
 
 ### 1.2 核心数据流
@@ -63,7 +63,7 @@
 
 ## 2. 快速开始（Web 界面）
 
-> 前置条件：先登录平台。写操作（创建/修改/删除/提交/运行/AI 调用）需要 `submit` 角色，读取需要 `viewer` 角色；`admin` 可跨用户访问。
+> 前置条件：先登录平台。写操作（创建/修改/删除/提交/运行）需要 `ide:write` 权限，读取需要 `ide:view`（工作空间/仓库列表也接受 `workspaces:view`、`repos:view`），AI 调用需要 `ai:use`；`admin` 角色全通并可跨用户访问。
 
 1. **创建工作空间**：进入「工作空间」→ 新建，填写名称，按需配置 Python 版本、CUDA、环境变量（KEY/VALUE）或其他 JSON 配置。
 2. **创建代码仓库**：进入「代码仓库」→ 选择所属工作空间 → 新建仓库。可选模板：
@@ -75,7 +75,7 @@
 4. **编写代码**：左侧文件树新建/建目录/重命名/移动/删除/上传；编辑器支持多标签、语法高亮、自动补全、搜索、格式化（`Shift+Alt+F`）、保存（`Ctrl+S`）；`Ctrl/Cmd+P` 快速打开文件。
 5. **提交版本**：点击「提交」，填写说明后生成快照 commit；在「版本」面板查看历史、打开差异抽屉、对任意历史版本执行回滚（会追加新 commit）。
 6. **一键运行实验**：点击「运行」，选择训练/推理、实验名称、commit、模型权重、启动命令、lr/epochs/batch_size 等参数、镜像/worker/GPU/超时/环境变量，提交后生成真实 TrainingJob，可查看运行状态、阶段诊断、日志流（SSE）并支持取消与克隆。
-7. **AI 辅助**：在 IDE 右侧打开 AI 助手，选择模型与快捷动作（解释代码/审查代码/修复错误/补全代码/生成代码/联网检索），生成结果中的代码块可一键插入或替换选区；`/ai-assist` 提供完整独立工作台。
+7. **AI 辅助**：在 IDE 右侧打开 AI 助手，选择平台模型或自己接入的 API 模型与快捷动作（解释代码/审查代码/修复错误/补全代码/生成代码/联网检索/多轮对话），生成结果中的代码块可一键插入或替换选区；原 `/ai-assist` 路径重定向到 `/ide`，不再有独立页面。
 
 ---
 
@@ -139,7 +139,7 @@
 ### 3.6 AI 助手
 
 - **7 种动作**：`explain` 解释代码、`review` 审查代码、`fix` 修复错误、`complete` 补全代码、`generate` 生成代码、`search` 联网检索、`chat` 多轮对话。
-- **模型与供应商**：模型列表来自平台推理网关 `gateway.models`；供应商菜单展示类型、BaseURL、是否配置（`configured`）与是否禁用；密钥由服务端环境变量注入，前端不可见。
+- **模型与供应商**：模型列表合并平台推理网关 `gateway.models` 与当前用户在「AI 设置」中配置的自定义 API 模型（`POST /api/v1/ai/providers`，迁移 `046_user_ai_provider`）；供应商菜单展示类型、BaseURL、是否配置（`configured`）与是否禁用；平台供应商密钥由服务端环境变量注入，用户 API Key 仅保存在服务端且不回显明文。
 - **联网检索**：当 `ai.webSearchEnabled=true` 时前端可开启开关；检索结果作为上下文注入并在回复下方标注来源；检索失败会附带 warning 降级，不影响主回答。
 - **代码块操作**：回复中的代码块支持复制；在 IDE 侧栏中可一键插入光标处或替换当前选区。
 - **输入限制**：代码 ≤ 64KB、上下文/提示词各 ≤ 8KB、历史最多 12 条且总计 ≤ 32KB、`maxTokens` 0–8192（0 使用默认值）、`temperature` 0–2。
@@ -203,16 +203,21 @@
 |---|---|
 | 构建 | 前端 `npm run build`（`vue-tsc -b && vite build`）；后端 `go build ./...` |
 | 配置 | `configs/config.yml` 的 `ai` 段；模型/供应商在 `gateway.providers`、`gateway.models` 中注册，API Key 通过环境变量注入 |
-| 迁移 | 部署前执行 `migrations/040_ide_workspace_enhancements.sql`（幂等 `IF NOT EXISTS`） |
+| 迁移 | 部署前执行内置迁移 `-migrate=all`（包含 040、046 等全部 46 个幂等迁移） |
 | 运行依赖 | PostgreSQL；训练任务依赖平台 K8s/训练执行器；AI 依赖推理网关；联网检索需服务端可访问 `ai.webSearchEndpoint`（可配置内网代理/关闭开关） |
-| 安全边界 | JWT 鉴权 + RBAC RoleTable，fail-closed；路径禁止绝对路径/越界；单文件 1MB；AI 密钥不下发；审计中间件记录 GET 访问 |
+| 安全边界 | JWT 鉴权 + RBAC 权限码路由表，fail-closed；路径禁止绝对路径/越界；单文件 1MB；AI 密钥不下发；审计中间件记录 GET 访问 |
 
 配置示例（`configs/config.yml`）：
 
 ```yaml
 ai:
-  assistModel: "qwen-plus"                    # 默认模型，需在 gateway.models 中注册
+  assistModel: "qwen-7b"                      # 默认模型，需在 gateway.models 中注册
+  allowedModels: ["qwen-7b"]                  # 可选模型白名单（空=允许全部；用户自定义模型另算）
   assistMaxTokens: 2048                       # 默认最大输出 tokens（请求可覆盖，上限 8192）
+  perUserRpm: 20                              # 每用户每分钟请求上限
+  perUserConcurrency: 2                       # 每用户并发上限
+  perUserDailyTokens: 200000                  # 每用户每日 token 预算
+  requestTimeoutSeconds: 90                   # 单次 LLM 调用超时（秒）
   webSearchEnabled: true                      # 是否允许联网检索
   webSearchEndpoint: "https://html.duckduckgo.com/html/"
   webSearchTimeoutSeconds: 8                  # 单次检索超时（秒）
@@ -251,11 +256,11 @@ ai:
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| POST | `/api/v1/workspaces` | submit | 创建工作空间 |
-| GET | `/api/v1/workspaces` | viewer | 工作空间列表（`limit`/`offset`） |
-| GET | `/api/v1/workspaces/:id` | viewer | 工作空间详情 |
-| PUT | `/api/v1/workspaces/:id` | submit | 更新工作空间名称/描述/配置 |
-| DELETE | `/api/v1/workspaces/:id` | submit | 删除工作空间 |
+| POST | `/api/v1/workspaces` | ide:write | 创建工作空间 |
+| GET | `/api/v1/workspaces` | ide:view | 工作空间列表（`limit`/`offset`） |
+| GET | `/api/v1/workspaces/:id` | ide:view | 工作空间详情 |
+| PUT | `/api/v1/workspaces/:id` | ide:write | 更新工作空间名称/描述/配置 |
+| DELETE | `/api/v1/workspaces/:id` | ide:write | 删除工作空间 |
 
 **POST `/api/v1/workspaces`**
 
@@ -286,11 +291,11 @@ ai:
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| POST | `/api/v1/workspaces/:id/repos` | submit | 在空间下创建仓库 |
-| GET | `/api/v1/workspaces/:id/repos` | viewer | 仓库列表（`limit`/`offset`） |
-| GET | `/api/v1/repos/:id` | viewer | 仓库详情 |
-| PUT | `/api/v1/repos/:id` | submit | 更新仓库与独立环境配置 |
-| DELETE | `/api/v1/repos/:id` | submit | 删除仓库 |
+| POST | `/api/v1/workspaces/:id/repos` | ide:write | 在空间下创建仓库 |
+| GET | `/api/v1/workspaces/:id/repos` | ide:view | 仓库列表（`limit`/`offset`） |
+| GET | `/api/v1/repos/:id` | ide:view | 仓库详情 |
+| PUT | `/api/v1/repos/:id` | ide:write | 更新仓库与独立环境配置 |
+| DELETE | `/api/v1/repos/:id` | ide:write | 删除仓库 |
 
 **POST `/api/v1/workspaces/:id/repos`**
 
@@ -321,15 +326,15 @@ ai:
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| GET | `/api/v1/repos/:id/files` | viewer | 列出全部文件/目录 |
-| GET | `/api/v1/repos/:id/file?path=` | viewer | 读取文件 |
-| PUT | `/api/v1/repos/:id/file?path=` | submit | 保存文件或创建目录 |
-| DELETE | `/api/v1/repos/:id/file?path=` | submit | 删除文件/目录 |
-| GET | `/api/v1/repos/:id/files/:path` | viewer | 读取文件（旧式路径参数） |
-| PUT | `/api/v1/repos/:id/files/:path` | submit | 保存文件（旧式路径参数） |
-| DELETE | `/api/v1/repos/:id/files/:path` | submit | 删除文件/目录（旧式路径参数） |
-| POST | `/api/v1/repos/:id/fs/mkdir` | submit | 创建目录（幂等） |
-| POST | `/api/v1/repos/:id/fs/move` | submit | 重命名/移动文件或目录 |
+| GET | `/api/v1/repos/:id/files` | ide:view | 列出全部文件/目录 |
+| GET | `/api/v1/repos/:id/file?path=` | ide:view | 读取文件 |
+| PUT | `/api/v1/repos/:id/file?path=` | ide:write | 保存文件或创建目录 |
+| DELETE | `/api/v1/repos/:id/file?path=` | ide:write | 删除文件/目录 |
+| GET | `/api/v1/repos/:id/files/:path` | ide:view | 读取文件（旧式路径参数） |
+| PUT | `/api/v1/repos/:id/files/:path` | ide:write | 保存文件（旧式路径参数） |
+| DELETE | `/api/v1/repos/:id/files/:path` | ide:write | 删除文件/目录（旧式路径参数） |
+| POST | `/api/v1/repos/:id/fs/mkdir` | ide:write | 创建目录（幂等） |
+| POST | `/api/v1/repos/:id/fs/move` | ide:write | 重命名/移动文件或目录 |
 
 **GET `/api/v1/repos/:id/files`**
 
@@ -369,11 +374,11 @@ ai:
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| POST | `/api/v1/repos/:id/commits` | submit | 创建快照提交 |
-| GET | `/api/v1/repos/:id/commits` | viewer | 提交历史（`limit`/`offset`） |
-| GET | `/api/v1/repos/:id/commits/:hash` | viewer | 提交详情（含 snapshot） |
-| GET | `/api/v1/repos/:id/commits/:hash/diff` | viewer | 与父提交的内容级差异 |
-| POST | `/api/v1/repos/:id/commits/:hash/rollback` | submit | 回滚到目标版本（追加新 commit） |
+| POST | `/api/v1/repos/:id/commits` | ide:write | 创建快照提交 |
+| GET | `/api/v1/repos/:id/commits` | ide:view | 提交历史（`limit`/`offset`） |
+| GET | `/api/v1/repos/:id/commits/:hash` | ide:view | 提交详情（含 snapshot） |
+| GET | `/api/v1/repos/:id/commits/:hash/diff` | ide:view | 与父提交的内容级差异 |
+| POST | `/api/v1/repos/:id/commits/:hash/rollback` | ide:write | 回滚到目标版本（追加新 commit） |
 
 **POST `/api/v1/repos/:id/commits`**
 
@@ -417,10 +422,10 @@ ai:
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| POST | `/api/v1/repos/:id/experiment-runs` | submit | 一键触发实验运行（真实创建 TrainingJob） |
-| GET | `/api/v1/repos/:id/experiment-runs` | viewer | 运行列表（`limit`/`offset`） |
-| GET | `/api/v1/repos/:id/experiment-runs/:runId` | viewer | 运行详情（同步训练任务状态） |
-| POST | `/api/v1/repos/:id/experiment-runs/:runId/cancel` | submit | 取消运行关联的训练任务 |
+| POST | `/api/v1/repos/:id/experiment-runs` | ide:write | 一键触发实验运行（真实创建 TrainingJob） |
+| GET | `/api/v1/repos/:id/experiment-runs` | ide:view | 运行列表（`limit`/`offset`） |
+| GET | `/api/v1/repos/:id/experiment-runs/:runId` | ide:view | 运行详情（同步训练任务状态） |
+| POST | `/api/v1/repos/:id/experiment-runs/:runId/cancel` | ide:write | 取消运行关联的训练任务 |
 
 **POST `/api/v1/repos/:id/experiment-runs`**
 
@@ -463,12 +468,16 @@ ai:
 - 请求体：无；取消关联训练任务并同步为失败/取消态。
 - 响应 `200`：更新后的 `ExperimentRun`；无关联训练任务返回 `422`。
 
-### 5.7 AI 辅助接口（2 个）
+### 5.7 AI 辅助接口（6 个：辅助 1 + 配置 1 + 用户 Provider CRUD 4）
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| POST | `/api/v1/ai/assist` | submit | AI 代码辅助（7 种动作） |
-| GET | `/api/v1/ai/assist/config` | viewer | 模型/供应商/联网检索配置（密钥脱敏） |
+| POST | `/api/v1/ai/assist` | ai:use | AI 代码辅助（7 种动作） |
+| GET | `/api/v1/ai/assist/config` | `ai:view` / `ide:view` | 平台模型/用户自定义模型/供应商/联网检索配置（密钥脱敏） |
+| GET | `/api/v1/ai/providers` | `ai:view` / `ide:view` | 当前用户的自定义 AI Provider 列表 |
+| POST | `/api/v1/ai/providers` | `ai:use` / `ide:write` | 新增用户自定义 AI Provider |
+| PUT | `/api/v1/ai/providers/:id` | `ai:use` / `ide:write` | 更新用户自定义 AI Provider |
+| DELETE | `/api/v1/ai/providers/:id` | `ai:use` / `ide:write` | 删除用户自定义 AI Provider |
 
 **POST `/api/v1/ai/assist`**
 
@@ -497,14 +506,14 @@ ai:
 ```json
 {
   "action": "complete", "suggestion": "AI 生成的代码/回答", "explanation": "说明",
-  "model": "qwen-plus", "provider": "dashscope", "latencyMs": 820.5,
+  "model": "qwen-7b", "provider": "vllm", "latencyMs": 820.5,
   "promptTokens": 512, "completionTokens": 256, "totalCost": 0.0012,
   "sources": [ { "title": "…", "url": "https://…", "snippet": "…" } ],
   "warnings": ["web search failed: ..."]
 }
 ```
 
-- 适用场景：IDE 侧栏快捷动作、独立 AI 辅助页、外部脚本调用。
+- 适用场景：IDE 右侧 AI 助手面板、外部脚本调用（不再提供独立 AI 辅助页面）。
 
 **GET `/api/v1/ai/assist/config`**
 
@@ -512,9 +521,9 @@ ai:
 
 ```json
 {
-  "defaultModel": "qwen-plus",
-  "models": [ { "id": "qwen-plus", "capabilities": ["chat"], "contextWindow": 131072, "providers": ["dashscope"], "hasLocal": false } ],
-  "providers": [ { "name": "dashscope", "type": "openai-compatible", "baseUrl": "https://…", "hasKey": true, "disabled": false, "configured": true } ],
+  "defaultModel": "qwen-7b",
+  "models": [ { "id": "qwen-7b", "capabilities": ["chat"], "contextWindow": 4096, "providers": ["vllm"], "hasLocal": true } ],
+  "providers": [ { "name": "vllm", "type": "openai-compatible", "baseUrl": "http://vllm:8000", "hasKey": true, "disabled": false, "configured": true } ],
   "webSearchEnabled": true,
   "webSearchEndpoint": "https://html.duckduckgo.com/html/",
   "maxCodeBytes": 65536,
@@ -522,7 +531,7 @@ ai:
 }
 ```
 
-> 说明：`providers[].configured` 对应后端字段 `Healthy`（JSON tag 为 `configured`），仅表示是否已配置可用，不返回任何密钥。
+> 说明：`providers[].configured` 对应后端字段 `Healthy`（JSON tag 为 `configured`），仅表示是否已配置可用，不返回任何密钥。用户自定义 Provider 通过 `/api/v1/ai/providers` 管理，归属当前登录用户，密钥加密存储、接口脱敏返回。
 
 ---
 
@@ -534,7 +543,7 @@ ai:
 export PATH="$HOME/.nvm/versions/node/v24.18.1/bin:$PATH"
 cd /home/<deploy-user>/goproject/src/base/web
 ./node_modules/.bin/vue-tsc -b --force
-./node_modules/.bin/vitest run       # 15 个测试文件，66 个用例
+./node_modules/.bin/vitest run       # 29 个测试文件，133 个用例
 ./node_modules/.bin/vite build
 ```
 
@@ -585,5 +594,6 @@ make arch-check
 
 ## 9. 变更记录
 
+- **v0.8.0（2026-12-29）**：AI 助手融合到 IDE 右侧面板（`/ai-assist` 重定向 `/ide`），支持用户自定义 API 模型（`/api/v1/ai/providers`、迁移 046）；权限说明更新为 RBAC 权限码；补充空列表响应归一化（前端 `asArray` / 后端 `nonNullSlice`）修复空数据白屏；测试更新为 29 文件 / 133 用例。
 - **v0.7.0（2026-12-27）**：新增 CodeMirror 6 编辑器与多标签 IDE；文件目录移动/上传/重命名；快照 commit、真实 LCS diff、回滚追加提交；工作空间/仓库独立环境配置与模板；完整实验运行链路（真实 TrainingJob、幂等、状态同步、取消）；AI 助手 7 动作、模型/供应商目录、多轮历史、联网检索降级；迁移 040；补充单元测试与 API 文档。
 - **v0.6.0**：初版工作空间/仓库/文件/commit 基线接口与 AI 补全/修复/生成/解释占位实现。
