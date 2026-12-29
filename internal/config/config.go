@@ -26,8 +26,24 @@ type DatabaseConfig struct {
 	Password string `yaml:"password" json:"password"`
 	DBName   string `yaml:"dbname" json:"dbname"`
 	SSLMode  string `yaml:"sslmode" json:"sslmode"`
+	// Schema 平台表所在 PostgreSQL schema（默认 public，兼容既有部署；生产/独立环境可用 DB_SCHEMA 隔离）。
+	// 通过 DSN search_path 注入，迁移时由 EnsureSchema 幂等创建。
+	Schema string `yaml:"schema" json:"schema"`
 	// MaxOpenConns 单进程数据库连接池上限；拆分部署多个服务时需按角色配低避免打满 PG max_connections。
 	MaxOpenConns int `yaml:"maxOpenConns" json:"maxOpenConns"`
+}
+
+// GRPCTLSConfig 服务间 gRPC mTLS 配置（生产强制启用；证书由部署层挂载并定期轮换）。
+type GRPCTLSConfig struct {
+	Enabled bool `yaml:"enabled" json:"enabled"`
+	// CertFile/KeyFile 服务端证书与私钥；ClientCertFile/ClientKeyFile 客户端证书与私钥（留空时复用服务端证书）。
+	CertFile       string `yaml:"certFile" json:"certFile"`
+	KeyFile        string `yaml:"keyFile" json:"keyFile"`
+	ClientCertFile string `yaml:"clientCertFile" json:"clientCertFile"`
+	ClientKeyFile  string `yaml:"clientKeyFile" json:"clientKeyFile"`
+	CAFile         string `yaml:"caFile" json:"caFile"`
+	// ServerName 客户端校验服务端证书使用的名称；留空时按目标 endpoint 主机名自动推导。
+	ServerName string `yaml:"serverName" json:"serverName"`
 }
 
 // K8sConfig K8s 交互配置
@@ -281,6 +297,7 @@ type Config struct {
 	// InternalRPCToken 服务间 gRPC 内部令牌（x-internal-token），必须独立于 AUTH_SECRET。
 	// 生产环境必填；开发环境缺省时由 AUTH_SECRET 经 HMAC 域分离派生，绝不直接复用 JWT 密钥。
 	InternalRPCToken string          `yaml:"internalRpcToken" json:"internalRpcToken"`
+	GRPCTLS          GRPCTLSConfig   `yaml:"grpcTls" json:"grpcTls"`
 	K8s              K8sConfig       `yaml:"k8s" json:"k8s"`
 	Redis            RedisConfig     `yaml:"redis" json:"redis"`
 	Auth             AuthConfig      `yaml:"auth" json:"auth"`
@@ -349,6 +366,8 @@ func (c *Config) EffectiveLines() []string {
 		fmt.Sprintf("environment=%s", c.Environment),
 		fmt.Sprintf("addr=%s", c.Addr),
 		fmt.Sprintf("grpcAddr=%s", c.GRPCAddr),
+		fmt.Sprintf("grpcTls.enabled=%v", c.GRPCTLS.Enabled),
+		fmt.Sprintf("database.schema=%s", c.Database.Schema),
 		fmt.Sprintf("scheduler.simulate=%v", c.Scheduler.Simulate),
 		fmt.Sprintf("scheduler.cronEnabled=%v", c.Scheduler.CronEnabled),
 		fmt.Sprintf("scheduler.tickIntervalMs=%d", c.Scheduler.TickInterval),
@@ -379,10 +398,18 @@ var envBindings = [][2]string{
 	{"database.password", "DB_PASSWORD"},
 	{"database.dbname", "DB_NAME"},
 	{"database.sslmode", "DB_SSLMODE"},
+	{"database.schema", "DB_SCHEMA"},
 	{"database.maxOpenConns", "DB_MAX_OPEN_CONNS"},
 	{"addr", "ADDR"},
 	{"grpcAddr", "GRPC_ADDR"},
 	{"internalRpcToken", "INTERNAL_RPC_TOKEN"},
+	{"grpcTls.enabled", "GRPC_TLS_ENABLED"},
+	{"grpcTls.certFile", "GRPC_TLS_CERT_FILE"},
+	{"grpcTls.keyFile", "GRPC_TLS_KEY_FILE"},
+	{"grpcTls.clientCertFile", "GRPC_TLS_CLIENT_CERT_FILE"},
+	{"grpcTls.clientKeyFile", "GRPC_TLS_CLIENT_KEY_FILE"},
+	{"grpcTls.caFile", "GRPC_TLS_CA_FILE"},
+	{"grpcTls.serverName", "GRPC_TLS_SERVER_NAME"},
 	{"k8s.namespace", "K8S_NAMESPACE"},
 	{"redis.addr", "REDIS_ADDR"},
 	{"redis.password", "REDIS_PASSWORD"},
@@ -472,10 +499,18 @@ func Load() (*Config, error) {
 	viper.SetDefault("database.password", "postgres")
 	viper.SetDefault("database.dbname", "compute")
 	viper.SetDefault("database.sslmode", "disable")
+	viper.SetDefault("database.schema", "public")
 	viper.SetDefault("database.maxOpenConns", 20)
 	viper.SetDefault("addr", ":8080")
 	viper.SetDefault("grpcAddr", ":9090")
 	viper.SetDefault("internalRpcToken", "")
+	viper.SetDefault("grpcTls.enabled", false)
+	viper.SetDefault("grpcTls.certFile", "")
+	viper.SetDefault("grpcTls.keyFile", "")
+	viper.SetDefault("grpcTls.clientCertFile", "")
+	viper.SetDefault("grpcTls.clientKeyFile", "")
+	viper.SetDefault("grpcTls.caFile", "")
+	viper.SetDefault("grpcTls.serverName", "")
 	viper.SetDefault("k8s.namespace", "default")
 	viper.SetDefault("redis.addr", "localhost:6379")
 	viper.SetDefault("redis.password", "")
@@ -632,6 +667,12 @@ func Load() (*Config, error) {
 	if c.Database.DBName == "" {
 		return nil, fmt.Errorf("database.dbname must not be empty")
 	}
+	if c.Database.Schema == "" {
+		c.Database.Schema = "public"
+	}
+	if !isValidPGIdentifier(c.Database.Schema) {
+		return nil, fmt.Errorf("database.schema %q must match [a-zA-Z_][a-zA-Z0-9_]*", c.Database.Schema)
+	}
 	if c.Database.MaxOpenConns <= 0 {
 		c.Database.MaxOpenConns = 20
 	}
@@ -689,7 +730,35 @@ func validateProductionGuards(c *Config) error {
 	if strings.TrimSpace(c.Database.Password) == "" || c.Database.Password == "postgres" {
 		return fmt.Errorf("production: database.password must not be empty or the default \"postgres\"")
 	}
+	if err := validateProductionGRPCTLS(c); err != nil {
+		return err
+	}
 	return nil
+}
+
+func validateProductionGRPCTLS(c *Config) error {
+	if !c.GRPCTLS.Enabled {
+		return fmt.Errorf("production: grpcTls.enabled must be true (service-to-service gRPC requires mTLS; set GRPC_TLS_ENABLED=true and mount certs)")
+	}
+	if strings.TrimSpace(c.GRPCTLS.CertFile) == "" || strings.TrimSpace(c.GRPCTLS.KeyFile) == "" ||
+		strings.TrimSpace(c.GRPCTLS.ClientCertFile) == "" || strings.TrimSpace(c.GRPCTLS.ClientKeyFile) == "" ||
+		strings.TrimSpace(c.GRPCTLS.CAFile) == "" {
+		return fmt.Errorf("production: grpcTls certFile/keyFile/clientCertFile/clientKeyFile/caFile must be configured")
+	}
+	return nil
+}
+
+func isValidPGIdentifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_' || (i > 0 && r >= '0' && r <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // applyRestDefaults 补齐 go-zero RestConf 默认值。

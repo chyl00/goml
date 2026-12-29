@@ -13,29 +13,11 @@ import "google/protobuf/timestamp.proto";
 import "common/v1/common.proto";
 
 service TaskService {
-  rpc SubmitTask(SubmitTaskRequest) returns (Task);
   rpc GetTask(GetTaskRequest) returns (Task);
   rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
   rpc CancelTask(CancelTaskRequest) returns (Task);
-  rpc StreamTaskLogs(StreamTaskLogsRequest) returns (stream LogChunk);
-  rpc StreamTaskProgress(StreamTaskProgressRequest) returns (stream ProgressEvent);
-  rpc GetTaskDAG(GetTaskRequest) returns (TaskDAG);
   rpc GetTaskStats(GetTaskStatsRequest) returns (TaskStats);
 
-  // Cron
-  rpc CreateCronJob(CreateCronJobRequest) returns (CronJob);
-  rpc GetCronJob(GetCronJobRequest) returns (CronJob);
-  rpc ListCronJobs(ListCronJobsRequest) returns (ListCronJobsResponse);
-  rpc DeleteCronJob(DeleteCronJobRequest) returns (common.v1.Empty);
-
-  // 任务模板
-  rpc CreateTemplate(CreateTemplateRequest) returns (TaskTemplate);
-  rpc GetTemplate(GetTemplateRequest) returns (TaskTemplate);
-  rpc ListTemplates(ListTemplatesRequest) returns (ListTemplatesResponse);
-  rpc DeleteTemplate(DeleteTemplateRequest) returns (common.v1.Empty);
-  rpc GetTemplateGallery(GetTemplateGalleryRequest) returns (TemplateGalleryResponse);
-
-  // 多集群注册（K8s Federation 入口）
   rpc CreateCluster(CreateClusterRequest) returns (Cluster);
   rpc ListClusters(ListClustersRequest) returns (ListClustersResponse);
   rpc DeleteCluster(DeleteClusterRequest) returns (common.v1.Empty);

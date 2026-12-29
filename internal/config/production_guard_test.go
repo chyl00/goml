@@ -17,6 +17,13 @@ func setValidBaseEnv(t *testing.T) {
 	t.Setenv("SCHEDULER_SIMULATE", "false")
 	t.Setenv("GATEWAY_ALLOW_ANONYMOUS", "false")
 	t.Setenv("SCHEDULER_ELASTIC_SCALING_ENABLED", "false")
+	t.Setenv("DB_SCHEMA", "public")
+	t.Setenv("GRPC_TLS_ENABLED", "true")
+	t.Setenv("GRPC_TLS_CERT_FILE", "/etc/grpc-tls/server.crt")
+	t.Setenv("GRPC_TLS_KEY_FILE", "/etc/grpc-tls/server.key")
+	t.Setenv("GRPC_TLS_CLIENT_CERT_FILE", "/etc/grpc-tls/client.crt")
+	t.Setenv("GRPC_TLS_CLIENT_KEY_FILE", "/etc/grpc-tls/client.key")
+	t.Setenv("GRPC_TLS_CA_FILE", "/etc/grpc-tls/ca.crt")
 }
 
 func TestProductionEnvironmentValidation(t *testing.T) {
@@ -83,6 +90,24 @@ func TestProductionEnvironmentValidation(t *testing.T) {
 				t.Setenv("INTERNAL_RPC_TOKEN", "test-production-guard-secret-0123456789")
 			},
 			wantErr: "internalRpcToken must not reuse auth.secret",
+		},
+		{
+			name: "production rejects missing grpc tls",
+			env:  "production",
+			mutate: func(t *testing.T) {
+				t.Setenv("DB_PASSWORD", "prod-strong-password")
+				t.Setenv("GRPC_TLS_ENABLED", "false")
+			},
+			wantErr: "grpcTls.enabled",
+		},
+		{
+			name: "production rejects incomplete grpc client tls",
+			env:  "production",
+			mutate: func(t *testing.T) {
+				t.Setenv("DB_PASSWORD", "prod-strong-password")
+				t.Setenv("GRPC_TLS_CLIENT_CERT_FILE", "")
+			},
+			wantErr: "grpcTls certFile/keyFile/clientCertFile/clientKeyFile/caFile",
 		},
 		{
 			name: "production rejects default db password",

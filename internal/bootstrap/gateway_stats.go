@@ -28,10 +28,16 @@ type gatewayStatsClient struct {
 // GetGatewayStats（复用长连接 + 1.5s 短超时 + 2s 进程内缓存），替代拆分前读取本地空 gateway 的做法。
 func newGatewayStatsProvider(role string, cfg *config.Config) (func(string) (k8s.ModelTrafficStats, bool), func()) {
 	addr := gatewayGRPCAddr(role)
+	clientTLS, tlsErr := grpcClientTLSConfig(cfg)
+	if tlsErr != nil {
+		log.Printf("gateway stats grpc client tls init failed (%s): %v (autoscaling traffic stats disabled)", addr, tlsErr)
+		return func(string) (k8s.ModelTrafficStats, bool) { return k8s.ModelTrafficStats{}, false }, func() {}
+	}
 	conn, err := grpcx.NewClient(grpcx.ClientConfig{
 		ServiceName: "gateway-service",
 		Endpoints:   []string{addr},
-		Insecure:    true,
+		Insecure:    clientTLS == nil,
+		TLS:         clientTLS,
 		Timeout:     2 * time.Second,
 		Retry:       grpcx.RetryConfig{MaxAttempts: 1},
 	})

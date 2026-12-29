@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 // Client 是 MLflow REST 客户端
@@ -28,7 +30,10 @@ func New(baseURL string) *Client {
 	if baseURL == "" {
 		return nil
 	}
-	return &Client{baseURL: baseURL, http: &http.Client{Timeout: 15 * time.Second}}
+	return &Client{baseURL: baseURL, http: &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: otelhttp.NewTransport(http.DefaultTransport),
+	}}
 }
 
 // BaseURL 返回 Tracking Server 地址

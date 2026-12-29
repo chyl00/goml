@@ -46,3 +46,6 @@ service-account*.json
 .vscode/
 .DS_Store
 vendor/
+
+# 本地生成的 gRPC mTLS 证书与私钥（生产由部署脚本在目标机生成，不入库）
+deployments/certs/

@@ -13,39 +13,13 @@ import "google/protobuf/timestamp.proto";
 import "common/v1/common.proto";
 
 service ModelAssetService {
-  // ---- 本地模型版本管理（M1，消融实验/变量控制）----
-  rpc CreateModelVersion(CreateModelVersionRequest) returns (ModelVersion);
   rpc GetModelVersion(GetModelVersionRequest) returns (ModelVersion);
   rpc ListModelVersions(ListModelVersionsRequest) returns (ListModelVersionsResponse);
-  rpc CompareAblationGroup(CompareAblationGroupRequest) returns (AblationCompareResponse);
-  rpc ListAblationGroups(ListAblationGroupsRequest) returns (ListAblationGroupsResponse);
-  rpc ArchiveModelVersion(ArchiveModelVersionRequest) returns (ModelVersion);
 
-  // ---- 实验数据全链路关联（M2）----
-  rpc CreateExperimentData(CreateExperimentDataRequest) returns (ExperimentData);
-  rpc GetExperimentData(GetExperimentDataRequest) returns (ExperimentData);
-  rpc ListExperimentData(ListExperimentDataRequest) returns (ListExperimentDataResponse);
-  rpc FindExperimentDataByModel(FindExperimentDataByModelRequest) returns (ListExperimentDataResponse);
-  rpc GetExperimentDataLineage(GetExperimentDataRequest) returns (ExperimentLineageResponse);
-
-  // ---- 导出工具集（M3）----
-  rpc CreateExport(CreateExportRequest) returns (ExportJob);
-  rpc GetExport(GetExportRequest) returns (ExportJob);
-  rpc ListExports(ListExportsRequest) returns (ListExportsResponse);
-  rpc DownloadExport(DownloadExportRequest) returns (stream ExportChunk);
-
-  // ---- MLflow 模型注册表适配 ----
   rpc RegisterModelFromRun(RegisterModelFromRunRequest) returns (RegisteredModelVersion);
   rpc ListRegisteredModels(ListRegisteredModelsRequest) returns (ListRegisteredModelsResponse);
   rpc ListRegisteredModelVersions(ListRegisteredModelVersionsRequest) returns (ListRegisteredModelVersionsResponse);
-  rpc CompareRegisteredModelVersions(CompareRegisteredModelVersionsRequest) returns (CompareRegisteredModelVersionsResponse);
   rpc TransitionModelStage(TransitionModelStageRequest) returns (RegisteredModelVersion);
-
-  // ---- MLflow 实验/运行追踪适配 ----
-  rpc ListExperiments(ListExperimentsRequest) returns (ListExperimentsResponse);
-  rpc ListExperimentRuns(ListExperimentRunsRequest) returns (ListExperimentRunsResponse);
-  rpc CompareExperimentRuns(CompareExperimentRunsRequest) returns (CompareExperimentRunsResponse);
-  rpc GetRun(GetRunRequest) returns (RunDetail);
 }
 
 // ---------------- 模型版本 ----------------

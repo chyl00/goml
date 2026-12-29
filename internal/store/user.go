@@ -6,35 +6,28 @@ package store // store 层：唯一允许写 SQL 的地方
 import (
 	"context"      // 请求上下文
 	"database/sql" // database/sql：标准 SQL 接口
-	"errors"       // 哨兵错误
+	"errors"       // errors.Is/As 判断 sql.ErrNoRows 与 PG 约束冲突
 	"fmt"          // 错误包装
 	"strings"      // PG 数组字面量解析
 	"time"         // 重置令牌过期时间
 
 	"github.com/jackc/pgx/v5/pgconn" // PG 唯一约束冲突识别（23505），把并发写冲突映射为业务错误
+
+	"base/internal/domainerr"
 )
 
-// ErrUserNotFound 用户不存在（handler 据此返回 401/404）
-var ErrUserNotFound = errors.New("user not found")
-
-// ErrUserExists 用户名已注册（注册冲突）
-var ErrUserExists = errors.New("user already exists")
-
-// ErrEmailExists 邮箱已注册（唯一性冲突）
-var ErrEmailExists = errors.New("email already exists")
-
-// ErrPhoneExists 手机号已注册（唯一性冲突）
-var ErrPhoneExists = errors.New("phone already exists")
-
-// ErrInvalidToken 重置令牌无效/已用/过期（handler 据此返回 400）
-var ErrInvalidToken = errors.New("invalid reset token")
-
-// RBAC 角色仓储哨兵错误
+// 领域哨兵错误统一定义在 internal/domainerr；此处保留别名以兼容仓储调用方。
 var (
-	ErrRoleNotFound = errors.New("role not found")
-	ErrRoleExists   = errors.New("role already exists")
-	ErrRoleBuiltin  = errors.New("builtin role cannot be deleted")
-	ErrRoleInUse    = errors.New("role is assigned to users")
+	ErrUserNotFound = domainerr.ErrUserNotFound
+	ErrUserExists   = domainerr.ErrUserExists
+	ErrEmailExists  = domainerr.ErrEmailExists
+	ErrPhoneExists  = domainerr.ErrPhoneExists
+	ErrInvalidToken = domainerr.ErrInvalidToken
+
+	ErrRoleNotFound = domainerr.ErrRoleNotFound
+	ErrRoleExists   = domainerr.ErrRoleExists
+	ErrRoleBuiltin  = domainerr.ErrRoleBuiltin
+	ErrRoleInUse    = domainerr.ErrRoleInUse
 )
 
 // UserRow 是 users 表的行结构（登录时查 username → password_hash + roles）

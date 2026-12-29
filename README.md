@@ -354,6 +354,8 @@ npm test         # vitest 单测
 ```bash
 # deployments/.env 必需环境变量（示例，chmod 600；模板见 deployments/.env.example）
 POSTGRES_PASSWORD=<强口令>
+DB_APP_PASSWORD=<应用账号 ml_app 强口令，至少 16 位；scripts/ensure_deploy_env.sh 可自动补齐>
+# 可选：DB_SCHEMA=public（默认；新环境可设为独立 schema 如 ml_platform）
 AUTH_SECRET=<长随机串>
 GATEWAY_API_KEYS=<网关 API Key>
 MINIO_ROOT_USER=<MinIO 用户>
@@ -373,16 +375,22 @@ ARK_API_KEY=
 cd /home/<deploy-user>/goproject
 # 如从旧单进程部署迁移，先清理旧 compute-server 容器释放 8088 端口
 docker rm -f compute-server 2>/dev/null || true
+bash scripts/ensure_deploy_env.sh deployments/.env          # 幂等生成 DB_APP_PASSWORD
+bash scripts/gen_grpc_mtls_certs.sh deployments/certs       # 生成服务间 gRPC mTLS 证书（目录不入库）
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis
+bash scripts/setup_db_app_role.sh                           # 创建最小权限应用角色 ml_app（仅 DML，无 DDL）
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build \
   bff identity task training modelasset inference ide governance gateway worker
-docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps bff -migrate=all
+# 迁移/DDL 用 postgres 管理员账号执行；应用容器默认用 ml_app
+PG_PASSWORD=$(grep -E '^POSTGRES_PASSWORD=' deployments/.env | tail -n 1 | cut -d= -f2- | tr -d '\r')
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps \
+  -e DB_USER=postgres -e DB_PASSWORD="$PG_PASSWORD" bff -migrate=all
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans --force-recreate \
   bff identity task training modelasset inference ide governance gateway worker
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana mlflow minio
 ```
 
-> 角色说明：`bff` 不访问数据库，只负责静态资源与 `/api/v1/**`、`/v1`、`/v2` 反向代理；7 个领域服务与 `gateway` 监听容器内 8080（分别映射宿主机 8081–8089）；`worker` 仅暴露 8090 健康端口。所有领域服务仍校验 JWT/RBAC，绕过 BFF 直连领域端口也不会绕过鉴权。
+> 角色说明：`bff` 不访问数据库，只负责静态资源与 `/api/v1/**`、`/v1`、`/v2` 反向代理；7 个领域服务与 `gateway` 监听容器内 8080（分别映射宿主机 8081–8089）；`worker` 仅暴露 8090 健康端口。所有领域服务仍校验 JWT/RBAC，绕过 BFF 直连领域端口也不会绕过鉴权。服务间 gRPC 生产强制 mTLS（`/etc/grpc-tls` 挂载 server/client 证书 + CA，`GRPC_TLS_ENABLED=true`）；PostgreSQL 应用容器使用 `ml_app`（仅 DML）而迁移使用 `postgres`，并可用 `DB_SCHEMA` 切换表所在 schema。
 
 **生产直连地址**（60 服务器内网 IP + 端口，无需 SSH 隧道）：
 
@@ -469,8 +477,8 @@ GitHub 托管的 `ubuntu-latest` runner 无法访问内网 `<prod-host>`；deplo
 
 1. **Fetch source snapshot**：通过 `https://api.github.com/repos/<owner>/<repo>/tarball/<sha>` 下载并解压当前提交源码（失败重试，避免 `actions/checkout` 卡死）；
 2. **Validate + Sync**：校验本机 `docker`、`docker compose v2`、`rsync` 及 `DEPLOY_PATH`（拒绝以 `/deployments` 结尾的旧嵌套路径）；将源码 rsync 到 `$DEPLOY_PATH`（`--delete` 清理陈旧文件；排除 `.env`、`deployments/.prometheus_metrics_token`、`docs/`、`inference/`、`training/`、`bin/` 等）；
-3. **准备指标 token**：从 `.env` 的 `OBSERVABILITY_METRICS_TOKEN` 生成 `deployments/.prometheus_metrics_token`（权限 644，仅本机 Prometheus 容器可读）；为空时给出 warning，`/metrics` 按 fail-closed 保持 403；
-4. **构建镜像 + 迁移**：`up -d --wait postgres redis` → `build bff identity task training modelasset inference ide governance gateway worker`（按角色分别构建独立镜像）→ `run --rm --no-deps bff -migrate=all`；
+3. **准备部署凭据、TLS 与指标 token**：`scripts/ensure_deploy_env.sh` 幂等生成 `DB_APP_PASSWORD`；`scripts/gen_grpc_mtls_certs.sh deployments/certs` 生成/复用 gRPC mTLS 证书（rsync 排除证书目录）；从 `.env` 的 `OBSERVABILITY_METRICS_TOKEN` 生成 `deployments/.prometheus_metrics_token`（权限 644，仅本机 Prometheus 容器可读）；为空时给出 warning，`/metrics` 按 fail-closed 保持 403；
+4. **构建镜像 + 迁移**：`up -d --wait postgres redis` → `scripts/setup_db_app_role.sh` 创建/授权最小权限角色 `ml_app` → `build bff identity task training modelasset inference ide governance gateway worker`（按角色分别构建独立镜像）→ 用 `-e DB_USER=postgres -e DB_PASSWORD="$PG_PASSWORD"` 执行 `run --rm --no-deps bff -migrate=all`（DDL 仅管理员执行）；
 5. **重建 10 个平台容器 + 可观测栈**：清理旧 `compute-server` 后 `up -d --remove-orphans --force-recreate bff identity task training modelasset inference ide governance gateway worker`，再 `up -d --force-recreate prometheus alertmanager grafana mlflow minio`；
 6. **健康检查**：轮询 BFF `http://127.0.0.1:8088/healthz`、`/web/` 与 `/readyz`（下游 gRPC health，30 次 × 2s）；各领域服务另有 `/healthz` 可单独检查（如 `curl http://10.105.2.60:8081/healthz`）。
 

@@ -55,7 +55,7 @@ func mlflowVersionToProto(mv *mlflow.ModelVersion) *modelassetv1.RegisteredModel
 
 // RegisterModelFromRun 内部接口：worker 训练流水线完成后注册 MLflow 模型版本。
 func (s *Server) RegisterModelFromRun(ctx context.Context, req *modelassetv1.RegisterModelFromRunRequest) (*modelassetv1.RegisteredModelVersion, error) {
-	out, err := logic.NewTrainingLogic(ctx, s.svcCtx).RegisterModel(&types.RegisterModelReq{
+	out, err := logic.NewModelRegistryLogic(ctx, s.svcCtx).RegisterModel(&types.RegisterModelReq{
 		Name: req.GetName(), RunID: req.GetRunId(), Source: req.GetSource(), Description: req.GetDescription(),
 	})
 	if err != nil {
@@ -96,7 +96,7 @@ func (s *Server) ListModelVersions(ctx context.Context, req *modelassetv1.ListMo
 }
 
 func (s *Server) ListRegisteredModels(ctx context.Context, _ *modelassetv1.ListRegisteredModelsRequest) (*modelassetv1.ListRegisteredModelsResponse, error) {
-	items, err := logic.NewTrainingLogic(ctx, s.svcCtx).ListModels("")
+	items, err := logic.NewModelRegistryLogic(ctx, s.svcCtx).ListModels("")
 	if err != nil {
 		return nil, rpcutil.StatusError(err)
 	}
@@ -112,7 +112,7 @@ func (s *Server) ListRegisteredModels(ctx context.Context, _ *modelassetv1.ListR
 }
 
 func (s *Server) ListRegisteredModelVersions(ctx context.Context, req *modelassetv1.ListRegisteredModelVersionsRequest) (*modelassetv1.ListRegisteredModelVersionsResponse, error) {
-	items, err := logic.NewTrainingLogic(ctx, s.svcCtx).ListModelVersions(req.GetName(), "")
+	items, err := logic.NewModelRegistryLogic(ctx, s.svcCtx).ListModelVersions(req.GetName(), "")
 	if err != nil {
 		return nil, rpcutil.StatusError(err)
 	}
@@ -124,7 +124,7 @@ func (s *Server) ListRegisteredModelVersions(ctx context.Context, req *modelasse
 }
 
 func (s *Server) TransitionModelStage(ctx context.Context, req *modelassetv1.TransitionModelStageRequest) (*modelassetv1.RegisteredModelVersion, error) {
-	out, err := logic.NewTrainingLogic(ctx, s.svcCtx).TransitionStage(req.GetName(), req.GetVersion(), &types.TransitionStageBody{
+	out, err := logic.NewModelRegistryLogic(ctx, s.svcCtx).TransitionStage(req.GetName(), req.GetVersion(), &types.TransitionStageBody{
 		Stage: req.GetStage(), ArchiveExisting: req.GetArchiveExisting(),
 	})
 	if err != nil {

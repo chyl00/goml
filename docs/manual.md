@@ -75,10 +75,15 @@ go build ./services/...                    # 构建全部角色（server/bff 默
 
 ```bash
 cd /home/<deploy-user>/goproject
+bash scripts/ensure_deploy_env.sh deployments/.env
+bash scripts/gen_grpc_mtls_certs.sh deployments/certs
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis
+bash scripts/setup_db_app_role.sh
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build \
   bff identity task training modelasset inference ide governance gateway worker
-docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps bff -migrate=all
+PG_PASSWORD=$(grep -E '^POSTGRES_PASSWORD=' deployments/.env | tail -n 1 | cut -d= -f2- | tr -d '\r')
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps \
+  -e DB_USER=postgres -e DB_PASSWORD="$PG_PASSWORD" bff -migrate=all
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans --force-recreate \
   bff identity task training modelasset inference ide governance gateway worker
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana mlflow minio

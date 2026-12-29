@@ -21,6 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: architecture & duplication gate
         run: |
           python3 scripts/architecture/check_architecture.py
@@ -51,14 +53,22 @@ jobs:
         run: CGO_ENABLED=0 go build -tags embed_web ./services/... ./cmd/openapi-gen
       - name: openapi drift check
         run: go run ./cmd/openapi-gen -check
-      - name: proto & grpc stubs check
+      - name: Install buf and protoc plugins
         run: |
-          if command -v protoc >/dev/null 2>&1; then
-            protoc -I proto -I /usr/include --descriptor_set_out=/dev/null --include_imports proto/*/v1/*.proto
-          else
-            echo "::warning::protoc not installed, skip descriptor compile check"
-          fi
-          go build ./gen/...
+          go install github.com/bufbuild/buf/cmd/buf@v1.50.0
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+      - name: proto lint & descriptor check
+        run: |
+          make proto-lint
+          make proto-check
+      - name: proto breaking gate (pull request)
+        if: github.event_name == 'pull_request'
+        run: make proto-breaking BUF_BREAKING_BASELINE=origin/main
+      - name: proto generated stubs up-to-date
+        run: |
+          make proto
+          git diff --exit-code -- gen/
 
   backend-test:
     name: Backend Unit Tests
@@ -203,6 +213,7 @@ jobs:
             --exclude 'web/tsconfig.tsbuildinfo' --exclude 'docs/' \
             --exclude '/inference/' --exclude '/training/' --exclude 'deployments/loadtest/' \
             --exclude 'bin/' --exclude 'deployments/.env' --exclude 'deployments/.prometheus_metrics_token' \
+            --exclude 'deployments/certs/' \
             "$SOURCE_DIR"/ "$DEPLOY_PATH/"
           test -f "$DEPLOY_PATH/deployments/docker-compose.prod.yml" || { echo "::error::$DEPLOY_PATH/deployments/docker-compose.prod.yml not found after sync"; exit 1; }
           test -f "$DEPLOY_PATH/deployments/.env" || { echo "::error::$DEPLOY_PATH/deployments/.env is required on 60 (copy from legacy deployments/deployments/.env if migrating)"; exit 1; }
@@ -219,6 +230,12 @@ jobs:
             fi
             echo "generated dedicated INTERNAL_RPC_TOKEN in $ENV_FILE"
           fi
+      - name: Ensure DB app credential and gRPC mTLS certificates
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_PATH"
+          bash scripts/ensure_deploy_env.sh deployments/.env
+          bash scripts/gen_grpc_mtls_certs.sh deployments/certs
       - name: Prepare Prometheus metrics token file
         run: |
           set -euo pipefail
@@ -239,9 +256,12 @@ jobs:
           set -euo pipefail
           cd "$DEPLOY_PATH"
           docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis
+          bash scripts/setup_db_app_role.sh
           docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build \
             bff identity task training modelasset inference ide governance gateway worker
-          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps bff -migrate=all
+          PG_PASSWORD=$(grep -E '^POSTGRES_PASSWORD=' deployments/.env | tail -n 1 | cut -d= -f2- | tr -d '\r')
+          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps \
+            -e DB_USER=postgres -e DB_PASSWORD="$PG_PASSWORD" bff -migrate=all
       - name: Restart platform and monitoring services
         run: |
           set -euo pipefail

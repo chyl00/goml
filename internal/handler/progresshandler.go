@@ -8,9 +8,9 @@ import (
 
 	"github.com/zeromicro/go-zero/rest/pathvar"
 
+	"base/internal/domainerr"
 	"base/internal/errcode"
 	"base/internal/logic"
-	"base/internal/store"
 	"base/internal/svc"
 	"base/internal/types"
 )
@@ -45,7 +45,7 @@ func TaskProgressHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			return nil
 		})
 		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
+			if errors.Is(err, domainerr.ErrNotFound) {
 				errcode.WriteError(w, errcode.ErrNotFound, "task not found")
 				return
 			}

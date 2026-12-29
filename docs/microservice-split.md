@@ -410,7 +410,7 @@
 
 - 仍为单 PostgreSQL 库逻辑拆分，未拆库。
 - BFF 的 REST/OpenAI 数据面仍通过 HTTP 反向代理转发（保证对外契约零变更）；gRPC 已在服务端与核心服务间调用启用（见 9.7）。
-- 各服务已拆分为独立镜像，但仍共用同一份 Go 代码仓库、`vendor/` 与构建上下文（共享 `internal/` 公共层），尚未拆仓/拆库；每个进程仍会初始化通用依赖（Redis/K8s/Gateway 客户端），可按需继续瘦身。
+- 各服务已拆分为独立镜像，但仍共用同一份 Go 代码仓库、`vendor/` 与构建上下文（共享 `internal/` 公共层），尚未拆仓/拆库；9.9 已按角色按需装配依赖（不再所有进程初始化全部外部客户端）。
 
 ### 9.5 生产部署与 CI（现行）
 
@@ -474,3 +474,16 @@
   也可在 `.env` 中设置 `TASK_IMAGE_TAG=<tag>` 指向不同版本实现灰度/回滚。
 - **边界**：已实现独立构建、独立镜像与独立容器部署；代码层仍是单仓库（共享 `internal/`、`gen/`、`vendor/` 与构建上下文）。Web UI 嵌入通过 `embed_web` 构建标签收敛到 `bff` / `server` 两个角色，其余 9 个角色镜像不再执行 `npm ci && npm run build`，也不依赖 `web/dist`；尚未拆分为独立代码仓库/Go module。
 - **前端嵌入 build tag（2026-12-29）**：`web/embed.go` 增加 `//go:build embed_web`，未启用标签时由 `web/embed_stub.go` 提供空文件系统占位。仅 `bff` / `server` 的 Dockerfile 保留 Node builder 阶段并以 `-tags embed_web` 编译；其余 9 个角色移除 Node 阶段与 `web/dist` 拷贝，镜像构建不再执行 `npm ci && npm run build`。CI 在完成 web 构建后以 `-tags embed_web` 执行 vet/build/test，确保内嵌路径仍被验证；本地需 Web UI 时使用 `make build` 或 `go run -tags embed_web ./services/server`。
+
+### 9.9 gRPC/内部架构阶段 2/3 收口（2026-12-29）
+
+- **Proto 契约收缩与 buf 门禁**：7 个 proto 仅保留 28 个真实跨服务 RPC（identity 1 / task 8 / training 4 / modelasset 6 / inference 3 / gateway 2 / ide 2 / governance 3）；消息定义暂保留以降低调用方风险；新增 `proto/buf.yaml`（STANDARD lint + FILE breaking）与 `proto/buf.gen.yaml`；`Makefile` 新增 `proto-lint`/`proto-breaking`/`proto-check`，CI `backend-lint` 安装 buf v1.50.0 与 protoc 插件、执行 lint/descriptor、PR 对比 `origin/main` 做 breaking 检查并校验 `gen/` 无漂移。
+- **Store 强类型与哨兵错误下沉**：新增叶子包 `internal/domainerr` 统一定义共享哨兵（NotFound/IllegalTransition/NoSlot/CommitConflict/User/Role 等），handler、logic 与 `services/internal/rpcutil` 不再依赖 `internal/store`；新增 `internal/model/cluster.go`，`ClusterStore` 返回强类型 `*model.Cluster`/`[]*model.Cluster`，移除 `any` 断言。架构门禁登记 `domainerr` 并禁止 handler/rpcutil 导入 store。
+- **logic 领域拆分**：MLflow Model Registry 从 `TrainingLogic` 拆到 `internal/logic/modelregistrylogic.go`（`ModelRegistryLogic`）与 `internal/handler/modelhandler.go`，modelasset-service 只消费 ModelRegistryLogic。
+- **按角色装配依赖与 bootstrap 瘦身**：`internal/bootstrap/modules.go` 以 `roleModules` 表按角色开启 DB/UserStore/Redis/K8s/MLflow/ObjectStore/Gateway/AIProviders/Queue/WorkerRuntime/Events/ModelRegistrar/GatewayStats；bootstrap 仅按需构造连接与客户端，REST Server 依赖 go-zero 内置优雅停机，移除硬编码 sleep 与重复 Stop。
+- **Worker 拆分与高可用**：原 1206 行 `internal/worker/worker.go` 拆为 `worker.go` + `metrics_worker.go`/`task_worker.go`/`training_worker.go`/`inference_worker.go`；`Group` 管理所有后台 goroutine 与延迟任务（`After` 绑定生命周期、panic recover、`WaitTimeout` 超时主动取消），`requeueLater` 纳入 Group；新增 `store.LeaderElector`（PostgreSQL 会话级 advisory lock `pg_try_advisory_lock(hashtextextended(...))`），多副本 worker 仅 leader 运行循环，其余 standby 退避重试并在 leader 断连后接管。
+- **Gateway 拆分**：原 1673 行 `internal/gateway/gateway.go` 拆为 `gateway.go`/`models.go`/`quota_runtime.go`/`helpers.go`/`upstream.go`/`chat_completions.go`/`playground.go`，对外行为与测试保持不变。
+- **全链路追踪**：`tracing.Init` 始终注册 W3C TraceContext/Baggage propagator；`grpcx` unary/stream 服务端/客户端拦截器创建/传播 OTel span 并以当前 span 的 traceparent 写入 metadata；BFF 代理接入 `otelhttp.NewHandler`/`NewTransport` 并透传当前 span traceparent；gateway、MLflow、AI Provider 与 WebSearch HTTP 客户端统一接入 `otelhttp.NewTransport`。
+- **mTLS**：`config.GRPCTLSConfig`（`GRPC_TLS_ENABLED`/`CERT_FILE`/`KEY_FILE`/`CLIENT_CERT_FILE`/`CLIENT_KEY_FILE`/`CA_FILE`/`SERVER_NAME`）；`grpcx.LoadServerTLSConfig` 强制校验客户端证书、`LoadClientTLSConfig` 校验服务端；静态端点缺失 `ServerName` 时按 endpoint 主机名自动推导；生产环境启动强制 `grpcTls.enabled=true` 且证书有效；compose 挂载 `deployments/certs` 到 `/etc/grpc-tls`，CI 与 `scripts/gen_grpc_mtls_certs.sh` 幂等生成 CA/server/client 证书（目录不入库）。
+- **PostgreSQL schema/权限隔离**：新增 `database.schema`（`DB_SCHEMA`，默认 `public` 兼容既有库）通过 DSN `search_path` 注入，迁移前 `EnsureSchema` 幂等建 schema；生产应用容器改用最小权限角色 `ml_app`（`DB_APP_PASSWORD`，仅 DML、无 DDL/超级权限，`scripts/setup_db_app_role.sh` 创建并授予当前 schema 表/序列权限及默认权限），迁移/DDL 由部署流程以 `postgres` 管理员账号执行；`scripts/ensure_deploy_env.sh` 幂等补齐应用口令。
+- **验证**：`gofmt`、`go build ./...`、`go vet ./...`、`go test -race ./...`、`go vet/build -tags embed_web`、`make proto-check`、`openapi-gen -check`、架构门禁与重复代码扫描、前端 `vue-tsc/vitest/vite build` 全通过。

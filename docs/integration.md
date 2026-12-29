@@ -143,6 +143,8 @@ go build ./services/... && go run ./services/bff
 | `database.password` | `DB_PASSWORD` | postgres | PG 密码 |
 | `database.dbname` | `DB_NAME` | compute | 库名（**必填校验**） |
 | `database.sslmode` | `DB_SSLMODE` | disable | SSL 模式 |
+| `database.schema` | `DB_SCHEMA` | public | 平台表所在 schema；非 public 通过 DSN `search_path` 隔离，迁移时幂等创建 |
+| `database.maxOpenConns` | `DB_MAX_OPEN_CONNS` | 20 | 单进程连接池上限 |
 | `addr` | `ADDR` | :8080 | HTTP 监听地址 |
 | `k8s.namespace` | `K8S_NAMESPACE` | default | Job 下发目标命名空间 |
 | `redis.addr` | `REDIS_ADDR` | localhost:6379 | Redis 地址 |
@@ -150,6 +152,11 @@ go build ./services/... && go run ./services/bff
 | `redis.db` | `REDIS_DB` | 0 | Redis 逻辑库 |
 | `auth.secret` | `AUTH_SECRET` | 空 | JWT HS256 密钥（**空 = dev 免鉴权**） |
 | `internalRpcToken` | `INTERNAL_RPC_TOKEN` | 空 | 服务间 gRPC 内部令牌；生产必填且禁止复用 `AUTH_SECRET` |
+| `grpcTls.enabled` | `GRPC_TLS_ENABLED` | false | 服务间 gRPC mTLS 开关；**生产强制 true** |
+| `grpcTls.certFile` / `keyFile` | `GRPC_TLS_CERT_FILE` / `GRPC_TLS_KEY_FILE` | 空 | 服务端证书/私钥路径 |
+| `grpcTls.clientCertFile` / `clientKeyFile` | `GRPC_TLS_CLIENT_CERT_FILE` / `GRPC_TLS_CLIENT_KEY_FILE` | 空 | 客户端证书/私钥路径 |
+| `grpcTls.caFile` | `GRPC_TLS_CA_FILE` | 空 | 校验对端证书的 CA |
+| `grpcTls.serverName` | `GRPC_TLS_SERVER_NAME` | 空 | 客户端校验服务端证书名；留空按 endpoint 主机名推导 |
 | `auth.ttlHours` | `AUTH_TTL_HOURS` | 24 | token 有效期（小时） |
 | `scheduler.tickInterval` | — | 500 | 调度器轮询间隔（毫秒） |
 | `scheduler.terminalTTLHours` | — | 24 | 终态任务保留时长（小时） |
@@ -169,7 +176,8 @@ K8s 连接：服务进程内按 `KUBECONFIG` 环境变量 > `~/.kube/config` > i
 ### 3.2 生产部署要点
 
 - 生产使用 `deployments/docker-compose.prod.yml`：每个角色使用独立镜像 `mini-compute-platform/<role>:<tag>` 启动 10 个容器（由 `services/<role>/Dockerfile` 构建）；对外统一入口为 BFF `8088`，领域服务端口 8081–8090 仅建议内网/健康检查使用
-- 迁移通过 `docker compose ... run --rm --no-deps bff -migrate=all` 执行（46 个内嵌迁移，幂等）
+- 应用容器使用最小权限数据库账号 `ml_app`（`DB_APP_PASSWORD`，仅 DML 无 DDL，由 `scripts/setup_db_app_role.sh` 创建/授权），迁移通过 `docker compose ... run --rm --no-deps -e DB_USER=postgres -e DB_PASSWORD="$POSTGRES_PASSWORD" bff -migrate=all` 以管理员执行（46 个内嵌迁移，幂等）；`DB_SCHEMA` 可将平台表隔离到独立 schema
+- 服务间 gRPC 生产强制 mTLS：`scripts/gen_grpc_mtls_certs.sh deployments/certs` 生成 CA/服务端/客户端证书并挂载 `/etc/grpc-tls`，compose 注入 `GRPC_TLS_*` 环境变量
 - `auth.secret` 必须注入非空——否则任何人可匿名提交；各领域服务仍会独立校验 JWT/RBAC
 - `database.password` / `redis.password` 走环境变量，不进镜像
 - `/metrics` 在生产要求 Bearer token（`OBSERVABILITY_METRICS_TOKEN`，未配置时 fail-closed 403）；Prometheus 通过 `deployments/.prometheus_metrics_token` 认证

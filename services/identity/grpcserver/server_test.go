@@ -17,7 +17,7 @@ func TestRegisterIdentityService(t *testing.T) {
 	srv := grpc.NewServer()
 	Register(srv, nil, auth.New("test-secret", time.Hour))
 	rpctest.HasService(t, srv.GetServiceInfo(), identityv1.IdentityService_ServiceDesc.ServiceName,
-		"ValidateToken", "Login", "CreateUser", "ListUsers")
+		"ValidateToken")
 }
 
 func TestValidateTokenContract(t *testing.T) {

@@ -1,0 +1,12 @@
+version: v1
+lint:
+  use:
+    - STANDARD
+  except:
+    # 跨服务只读契约复用领域实体消息（如 Task / Project / TrainingJob），不强制每 RPC 独立包装消息。
+    - RPC_REQUEST_RESPONSE_UNIQUE
+    - RPC_REQUEST_STANDARD_NAME
+    - RPC_RESPONSE_STANDARD_NAME
+breaking:
+  use:
+    - FILE

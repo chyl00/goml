@@ -84,8 +84,8 @@ type AuditStore interface {
 // ClusterStore 多集群注册仓储。
 type ClusterStore interface {
 	CreateCluster(ctx context.Context, id, name, namespace, endpoint string, enabled bool) error
-	GetCluster(ctx context.Context, id string) (any, error)
-	ListClusters(ctx context.Context) ([]any, error)
+	GetCluster(ctx context.Context, id string) (*model.Cluster, error)
+	ListClusters(ctx context.Context) ([]*model.Cluster, error)
 	DeleteCluster(ctx context.Context, id string) error
 }
 

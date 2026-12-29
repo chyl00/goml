@@ -12,11 +12,11 @@ import (
 
 	"github.com/zeromicro/go-zero/rest/httpx" // go-zero HTTP 工具（httpx.Parse）
 
-	"base/internal/errcode" // 统一错误码枚举与响应
-	"base/internal/logic"   // 业务逻辑层
-	"base/internal/store"   // 哨兵错误：ErrNotFound
-	"base/internal/svc"     // 依赖容器
-	"base/internal/types"   // HTTP 契约
+	"base/internal/domainerr" // 领域哨兵错误：ErrNotFound
+	"base/internal/errcode"   // 统一错误码枚举与响应
+	"base/internal/logic"     // 业务逻辑层
+	"base/internal/svc"       // 依赖容器
+	"base/internal/types"     // HTTP 契约
 )
 
 // TaskSubmitHandler POST /api/v1/tasks —— 幂等提交
@@ -72,7 +72,7 @@ func TaskGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, err := l.GetTask(req.ID)
 		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
+			if errors.Is(err, domainerr.ErrNotFound) {
 				errcode.WriteError(w, errcode.ErrNotFound, "task not found")
 				return
 			}
@@ -112,7 +112,7 @@ func TaskCancelHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, err := l.CancelTask(req.ID)
 		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
+			if errors.Is(err, domainerr.ErrNotFound) {
 				errcode.WriteError(w, errcode.ErrNotFound, "task not found")
 				return
 			}
@@ -182,7 +182,7 @@ func CronGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, err := l.GetCron(req.ID)
 		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
+			if errors.Is(err, domainerr.ErrNotFound) {
 				errcode.WriteError(w, errcode.ErrNotFound, "cron job not found")
 				return
 			}
@@ -203,7 +203,7 @@ func CronDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		if err := l.DeleteCron(req.ID); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
+			if errors.Is(err, domainerr.ErrNotFound) {
 				errcode.WriteError(w, errcode.ErrNotFound, "cron job not found")
 				return
 			}
@@ -258,7 +258,7 @@ func TemplateGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, err := l.GetTemplate(req.ID)
 		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
+			if errors.Is(err, domainerr.ErrNotFound) {
 				errcode.WriteError(w, errcode.ErrNotFound, "template not found")
 				return
 			}
@@ -279,7 +279,7 @@ func TemplateDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		if err := l.DeleteTemplate(req.ID); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
+			if errors.Is(err, domainerr.ErrNotFound) {
 				errcode.WriteError(w, errcode.ErrNotFound, "template not found")
 				return
 			}
@@ -305,7 +305,7 @@ func TaskLogsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		jobName, err := l.ResolveLogJob(req.ID)
 		if err != nil {
 			switch {
-			case errors.Is(err, store.ErrNotFound):
+			case errors.Is(err, domainerr.ErrNotFound):
 				errcode.WriteError(w, errcode.ErrNotFound, "task not found")
 			case errors.Is(err, logic.ErrTaskNotDispatched):
 				errcode.WriteError(w, errcode.ErrInvalidRequest, "task has no k8s job (not dispatched)")
@@ -414,7 +414,7 @@ func DAGHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, err := l.GetDAG(req.ID)
 		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
+			if errors.Is(err, domainerr.ErrNotFound) {
 				errcode.WriteError(w, errcode.ErrNotFound, "task not found")
 				return
 			}

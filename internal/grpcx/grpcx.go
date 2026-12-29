@@ -134,7 +134,7 @@ func DialOptions(cfg ClientConfig) ([]grpc.DialOption, error) {
 		grpc.WithChainStreamInterceptor(ClientTraceStreamInterceptor(), StreamClientInterceptor(cfg.StreamTimeout)),
 	}
 	if cfg.TLS != nil {
-		opts = append(opts, grpc.WithTransportCredentials(credentials.NewTLS(cfg.TLS)))
+		opts = append(opts, grpc.WithTransportCredentials(credentials.NewTLS(ensureClientServerName(cfg))))
 	} else {
 		opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	}

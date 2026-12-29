@@ -14,44 +14,9 @@ import "google/protobuf/timestamp.proto";
 import "common/v1/common.proto";
 
 service IdeService {
-  // 工作空间
-  rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace);
+  // 工作空间（跨服务只读查询契约；写操作经 REST 由 ide-service 内部处理）
   rpc GetWorkspace(GetWorkspaceRequest) returns (Workspace);
   rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
-  rpc UpdateWorkspace(UpdateWorkspaceRequest) returns (Workspace);
-  rpc DeleteWorkspace(DeleteWorkspaceRequest) returns (common.v1.Empty);
-
-  // 仓库
-  rpc CreateRepo(CreateRepoRequest) returns (Repo);
-  rpc GetRepo(GetRepoRequest) returns (Repo);
-  rpc ListRepos(ListReposRequest) returns (ListReposResponse);
-  rpc UpdateRepo(UpdateRepoRequest) returns (Repo);
-  rpc DeleteRepo(DeleteRepoRequest) returns (common.v1.Empty);
-
-  // 文件（推荐统一使用带 path 的 RPC；REST 查询参数版由 BFF 适配）
-  rpc SaveFile(SaveFileRequest) returns (SaveFileResponse);
-  rpc GetFile(GetFileRequest) returns (RepoFile);
-  rpc ListFiles(ListFilesRequest) returns (ListFilesResponse);
-  rpc DeleteFile(DeleteFileRequest) returns (DeleteFileResponse);
-  rpc Mkdir(MkdirRequest) returns (PathResponse);
-  rpc MovePath(MovePathRequest) returns (MovePathResponse);
-
-  // 版本控制
-  rpc CreateCommit(CreateCommitRequest) returns (Commit);
-  rpc ListCommits(ListCommitsRequest) returns (ListCommitsResponse);
-  rpc GetCommit(GetCommitRequest) returns (Commit);
-  rpc DiffCommit(DiffCommitRequest) returns (DiffResponse);
-  rpc RollbackCommit(RollbackCommitRequest) returns (Commit);
-
-  // 实验运行
-  rpc CreateExperimentRun(CreateExperimentRunRequest) returns (ExperimentRun);
-  rpc GetExperimentRun(GetExperimentRunRequest) returns (ExperimentRun);
-  rpc ListExperimentRuns(ListExperimentRunsRequest) returns (ListExperimentRunsResponse);
-  rpc CancelExperimentRun(CancelExperimentRunRequest) returns (ExperimentRun);
-
-  // AI 辅助
-  rpc Assist(AssistRequest) returns (AssistResponse);
-  rpc GetAssistConfig(GetAssistConfigRequest) returns (AssistConfigResponse);
 }
 
 // ---------------- 工作空间 / 仓库 ----------------

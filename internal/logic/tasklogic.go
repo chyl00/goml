@@ -679,22 +679,14 @@ func (l *TaskLogic) CreateCluster(req *types.ClusterReq) (*types.ClusterResp, er
 	if err := l.svcCtx.Store.CreateCluster(l.ctx, req.ID, req.Name, req.Namespace, req.Endpoint, req.Enabled); err != nil {
 		return nil, err
 	}
-	c, err := l.svcCtx.Store.GetCluster(l.ctx, req.ID)
+	r, err := l.svcCtx.Store.GetCluster(l.ctx, req.ID)
 	if err != nil {
 		return nil, err
 	}
-	r, ok := c.(store.ClusterRow)
-	if !ok {
-		return nil, fmt.Errorf("unexpected cluster type %T", c)
-	}
-	resp := &types.ClusterResp{
-		ID: r.ID, Name: r.Name, Namespace: r.Namespace,
+	return &types.ClusterResp{
+		ID: r.ID, Name: r.Name, Namespace: r.Namespace, Endpoint: r.Endpoint,
 		Enabled: r.Enabled, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	}
-	if r.Endpoint.Valid {
-		resp.Endpoint = r.Endpoint.String
-	}
-	return resp, nil
+	}, nil
 }
 
 // ListClusters 列出所有集群
@@ -704,19 +696,14 @@ func (l *TaskLogic) ListClusters() ([]*types.ClusterResp, error) {
 		return nil, err
 	}
 	out := make([]*types.ClusterResp, 0, len(clusters))
-	for _, c := range clusters {
-		r, ok := c.(store.ClusterRow)
-		if !ok {
+	for _, r := range clusters {
+		if r == nil {
 			continue
 		}
-		resp := &types.ClusterResp{
-			ID: r.ID, Name: r.Name, Namespace: r.Namespace,
+		out = append(out, &types.ClusterResp{
+			ID: r.ID, Name: r.Name, Namespace: r.Namespace, Endpoint: r.Endpoint,
 			Enabled: r.Enabled, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-		}
-		if r.Endpoint.Valid {
-			resp.Endpoint = r.Endpoint.String
-		}
-		out = append(out, resp)
+		})
 	}
 	return out, nil
 }

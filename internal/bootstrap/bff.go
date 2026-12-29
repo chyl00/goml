@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/zeromicro/go-zero/rest"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"google.golang.org/grpc"
 
 	"base/internal/config"
@@ -54,12 +55,15 @@ func runBFF(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	defer proxy.Close()
-	readiness := newBFFReadinessChecker()
+	readiness, err := newBFFReadinessChecker(cfg)
+	if err != nil {
+		return err
+	}
 	defer readiness.Close()
 
 	server := rest.MustNewServer(cfg.RestConf,
 		rest.WithFileServer("/web", http.FS(spaFS{web.DistFS()})),
-		rest.WithNotFoundHandler(proxy),
+		rest.WithNotFoundHandler(otelhttp.NewHandler(proxy, "bff-proxy")),
 	)
 	defer server.Stop()
 
@@ -146,7 +150,11 @@ type bffReadinessChecker struct {
 	ttl       time.Duration
 }
 
-func newBFFReadinessChecker() *bffReadinessChecker {
+func newBFFReadinessChecker(cfg config.Config) (*bffReadinessChecker, error) {
+	clientTLS, err := grpcClientTLSConfig(&cfg)
+	if err != nil {
+		return nil, fmt.Errorf("bff readiness grpc client tls: %w", err)
+	}
 	targets := bffGRPCTargets()
 	c := &bffReadinessChecker{
 		conns:    make(map[string]*grpc.ClientConn, len(targets)),
@@ -157,7 +165,8 @@ func newBFFReadinessChecker() *bffReadinessChecker {
 		conn, err := grpcx.NewClient(grpcx.ClientConfig{
 			ServiceName: role + "-service",
 			Endpoints:   []string{addr},
-			Insecure:    true,
+			Insecure:    clientTLS == nil,
+			TLS:         clientTLS,
 			Timeout:     2 * time.Second,
 			Retry:       grpcx.RetryConfig{MaxAttempts: 1},
 		})
@@ -167,7 +176,7 @@ func newBFFReadinessChecker() *bffReadinessChecker {
 		}
 		c.conns[role] = conn
 	}
-	return c
+	return c, nil
 }
 
 func (c *bffReadinessChecker) Close() {
@@ -317,7 +326,7 @@ func (sp *serviceProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("X-Request-ID") == "" {
 		r.Header.Set("X-Request-ID", grpcx.NewRequestID())
 	}
-	r.Header.Set("Traceparent", grpcx.EnsureTraceparent(r.Header.Get("Traceparent")))
+	r.Header.Set("Traceparent", grpcx.TraceparentForContext(r.Context(), r.Header.Get("Traceparent")))
 	if r.Header.Get("X-Forwarded-Prefix") == "" {
 		r.Header.Set("X-Forwarded-Prefix", "/api/v1")
 	}

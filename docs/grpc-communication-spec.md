@@ -1,8 +1,8 @@
 # gRPC 通信规范与契约说明
 
 - 项目：ML Platform（Go 后端 + Vue 3 WebUI，仓库 `/home/<deploy-user>/goproject/src/base`）
-- 文档版本：v2.0（取代仓库旧版 `docs/grpc-communication-spec.md`）
-- 日期：2026-12-28
+- 文档版本：v2.2（取代仓库旧版 `docs/grpc-communication-spec.md`）
+- 日期：2026-12-29
 - 适用范围：BFF 与 7 个领域服务之间的内部同步/流式通信；不改变现有对外 REST / OpenAI 兼容接口
 - 配套文档：
   - [微服务拆分与数据归属方案](./microservice-split.md)
@@ -27,13 +27,14 @@
 ```
 proto/
   common/v1/common.proto            # 公共消息：Empty/PageRequest/PageResponse/ErrorDetail/RequestMeta
-  identity/v1/identity.proto        # IdentityService（10 RPC）
-  task/v1/task.proto                # TaskService（20 RPC）
-  training/v1/training.proto        # TrainingService（12 RPC）
-  modelasset/v1/modelasset.proto    # ModelAssetService（24 RPC）
-  inference/v1/inference.proto      # InferenceService（11 RPC）+ GatewayService（15 RPC）
-  ide/v1/ide.proto                  # IdeService（27 RPC）
-  governance/v1/governance.proto    # GovernanceService（17 RPC）
+  buf.yaml / buf.gen.yaml           # buf lint/breaking 与生成配置
+  identity/v1/identity.proto        # IdentityService（1 RPC：ValidateToken）
+  task/v1/task.proto                # TaskService（8 RPC：任务/集群）
+  training/v1/training.proto        # TrainingService（4 RPC）
+  modelasset/v1/modelasset.proto    # ModelAssetService（6 RPC）
+  inference/v1/inference.proto      # InferenceService（3 RPC）+ GatewayService（2 RPC）
+  ide/v1/ide.proto                  # IdeService（2 RPC）
+  governance/v1/governance.proto    # GovernanceService（3 RPC）
 gen/                                # protoc 生成物，go_package 前缀 base/gen/...
   common/v1/common.pb.go
   identity/v1/identity.pb.go, identity_grpc.pb.go
@@ -86,7 +87,7 @@ make proto
 
 ## 4. 服务与 RPC 全量清单
 
-共 **8 个 gRPC service 定义**（分布在 7 个服务包，inference 包含控制面与数据面两个 service），合计 **136 个 RPC**。
+共 **8 个 gRPC service 定义**（分布在 7 个服务包，inference 包含控制面与数据面两个 service），合计 **28 个真实跨服务 RPC**（其余 REST 业务能力不经 gRPC 暴露；消息定义暂保留以减少调用方迁移风险）。
 
 ### 4.1 服务总表
 
@@ -225,7 +226,7 @@ gRPC 状态码由服务端返回；同时可在 `status.WithDetails(&common.v1.E
 ### 6.2 传输安全
 
 - **开发/测试/单测**：允许 `ClientConfig{Insecure: true}`（明文，`insecure.NewCredentials()`），仅用于本机回环/静态 Endpoints；禁止在共享环境默认开启。
-- **预发/生产**：必须设置 `ClientConfig.TLS`（最低 TLS 1.2，生产建议 mTLS）；服务端通过 `grpc.Creds(credentials.NewTLS(...))` 暴露；证书轮换由部署层（cert-manager/Secret 挂载）负责。
+- **预发/生产**：强制 mTLS（`grpcx.LoadServerTLSConfig` 要求并校验客户端证书、`LoadClientTLSConfig` 校验服务端并出示客户端证书，最低 TLS 1.2）；生产配置校验 `grpcTls.enabled=true` 且证书路径非空，启动时提前校验证书可读有效；compose 通过 `scripts/gen_grpc_mtls_certs.sh` 生成 CA/server/client 证书并挂载 `/etc/grpc-tls`，证书轮换替换文件后重启即可。
 - **网络边界**：K8s NetworkPolicy 只允许 BFF 与白名单依赖方访问服务端口；数据面 `GatewayService` 与内部管理 RPC 可按端口/Service 隔离。
 - **租户/用户隔离**：所有资源型 RPC 必须进行归属校验；列表类 RPC 必须按用户/项目过滤，不能依赖前端传参过滤。
 
@@ -390,16 +391,16 @@ func ServeTask(impl taskv1.TaskServiceServer) error {
 
 ### 8.2 日志与链路追踪
 
-- 每个请求在 BFF 生成/透传 `mcp-request-id`，服务端记录到结构化日志字段 `request_id`；`ErrorDetail.trace_id` 填入 OpenTelemetry trace_id（若未接入 tracing 则填 `request_id`）。
+- 全链路 W3C TraceContext：`tracing.Init` 始终注册 TraceContext/Baggage 传播器；HTTP 入口使用 `otelhttp`，gRPC 服务端/客户端拦截器 `grpcx` 自动 Extract/Start span 并把当前 span 的 traceparent 注入下游 metadata；BFF 代理 Transport、gateway 上游客户端、MLflow/AI Provider HTTP 客户端均接入 `otelhttp.NewTransport`。
+- 每个请求在 BFF 生成/透传 `x-request-id`（gRPC metadata 同名字段），服务端记录结构化日志 `request_id`/`trace_id`；Prometheus 记录 `grpc_server_requests_total` 与 `grpc_server_request_duration_seconds`。
 - 日志禁止打印密码、JWT 全文、API Key、Authorization metadata；敏感字段统一脱敏。
-- 服务化阶段需补充：gRPC 服务端拦截器（认证/归属/日志/指标）、Prometheus 指标（请求量、错误码分布、延迟直方图、重试次数、流断开数）与告警阈值；当前 `internal/grpcx` 只提供 panic 恢复与客户端超时/重试，不内置 metrics 依赖。
 
 ### 8.3 安全与权限检查清单
 
 - [x] 客户端禁止 `TLS` 与 `Insecure` 都未配置（`NewClient` 显式报错）。
 - [x] 默认不自动重试非幂等写，降低重复提交风险。
 - [x] 服务端 panic 恢复为 `codes.Internal`，不泄露堆栈。
-- [ ] 服务端 TLS/mTLS 配置接入（随各服务 `main.go` 落地）。
+- [x] 服务端/客户端 mTLS 配置接入（`grpcx.LoadServerTLSConfig` / `LoadClientTLSConfig` + bootstrap 生产强制校验）。
 - [x] 服务端 gRPC 拦截器校验内部 token / Bearer JWT 并注入 claims（资源归属校验由 logic 层按 claims 执行）。
 - [ ] 审计事件 Outbox 与幂等消费（随 Phase 2 事件化落地）。
 

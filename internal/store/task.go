@@ -9,35 +9,28 @@ import (
 	"context"       // 请求上下文：取消信号/超时透传到 SQL（WithTimeout 控制查询超时）
 	"database/sql"  // database/sql：Go 标准库 SQL 接口（连接池/事务/查询）
 	"encoding/json" // JSON 编解码：command/depends_on/labels 是 JSONB 列，需 Marshal/Unmarshal
-	"errors"        // 哨兵错误：errors.Is 判断错误类型（ErrNotFound/ErrIllegalTransition）
+	"errors"        // errors.Is 判断 sql.ErrNoRows 与领域哨兵
 	"fmt"           // 错误包装：fmt.Errorf("...: %w", err) 保留原始错误链
 	"log"           // 日志：WakeDependents 失败记日志交由对账循环补偿
 	"strings"       // 动态拼 WHERE 条件
 	"time"          // 时间处理：sql.NullTime / make_interval
 
-	"base/internal/eventbus" // 事件发布器：状态变更后发布到 Redis Pub/Sub（对标 EventBridge）
-	"base/internal/model"    // 领域模型：Task/Phase（业务视角，不依赖 IO）
-	"base/internal/types"    // HTTP 契约：TemplateReq（请求体类型）
-	"base/internal/util"     // 公共工具：分页归一化
+	"base/internal/domainerr" // 共享领域哨兵错误
+	"base/internal/eventbus"  // 事件发布器：状态变更后发布到 Redis Pub/Sub（对标 EventBridge）
+	"base/internal/model"     // 领域模型：Task/Phase（业务视角，不依赖 IO）
+	"base/internal/types"     // HTTP 契约：TemplateReq（请求体类型）
+	"base/internal/util"      // 公共工具：分页归一化
 )
 
-// ErrNotFound 查询未命中（handler 据此返回 404）
-var ErrNotFound = errors.New("task not found")
-
-// ErrIllegalTransition 状态转移非法（当前 phase 与期望前态不符，并发下被改走）
-var ErrIllegalTransition = errors.New("illegal phase transition")
-
-// ErrNoSlot 并发分组名额已满（AcquireSlot 失败）
-var ErrNoSlot = errors.New("no slot available")
-
-// ErrCommitConflict commit 哈希碰撞（同 repo 下 hash 重复）
-var ErrCommitConflict = errors.New("commit hash conflict")
-
-// ErrNoChanges 工作区与目标版本无文件差异（commit / rollback 无意义）
-var ErrNoChanges = errors.New("no file changes")
-
-// ErrPathExists 文件/目录移动目标路径冲突
-var ErrPathExists = errors.New("path already exists")
+// 领域哨兵错误统一定义在 internal/domainerr；store 侧保留别名以兼容既有仓储调用方。
+var (
+	ErrNotFound          = domainerr.ErrNotFound
+	ErrIllegalTransition = domainerr.ErrIllegalTransition
+	ErrNoSlot            = domainerr.ErrNoSlot
+	ErrCommitConflict    = domainerr.ErrCommitConflict
+	ErrNoChanges         = domainerr.ErrNoChanges
+	ErrPathExists        = domainerr.ErrPathExists
+)
 
 // pgStore 是 Store 的 PG 实现
 var _ Store = (*pgStore)(nil) // 编译期确认 pgStore 实现全部分组接口
@@ -1250,17 +1243,6 @@ func (s *pgStore) ListAuditLogs(ctx context.Context, resource, resourceID string
 
 // ---- 多集群（第三梯队-11，对标 K8s Federation）----
 
-// ClusterRow 是 cluster 表的一行
-type ClusterRow struct {
-	ID        string
-	Name      string
-	Namespace string
-	Endpoint  sql.NullString
-	Enabled   bool
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
 // CreateCluster 幂等创建集群
 func (s *pgStore) CreateCluster(ctx context.Context, id, name, namespace, endpoint string, enabled bool) error {
 	var endpointArg any
@@ -1275,21 +1257,28 @@ func (s *pgStore) CreateCluster(ctx context.Context, id, name, namespace, endpoi
 	return err
 }
 
-// GetCluster 按 id 查集群
-func (s *pgStore) GetCluster(ctx context.Context, id string) (any, error) {
-	var r ClusterRow
+// GetCluster 按 id 查集群，返回强类型领域模型（避免调用方对 any 做类型断言）。
+func (s *pgStore) GetCluster(ctx context.Context, id string) (*model.Cluster, error) {
+	var r model.Cluster
+	var endpoint sql.NullString
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, name, namespace, endpoint, enabled, created_at, updated_at
 		FROM cluster WHERE id = $1`, id).
-		Scan(&r.ID, &r.Name, &r.Namespace, &r.Endpoint, &r.Enabled, &r.CreatedAt, &r.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		Scan(&r.ID, &r.Name, &r.Namespace, &endpoint, &r.Enabled, &r.CreatedAt, &r.UpdatedAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
 	}
-	return r, err
+	if endpoint.Valid {
+		r.Endpoint = endpoint.String
+	}
+	return &r, nil
 }
 
-// ListClusters 列出所有集群
-func (s *pgStore) ListClusters(ctx context.Context) ([]any, error) {
+// ListClusters 列出所有集群，返回强类型领域模型列表。
+func (s *pgStore) ListClusters(ctx context.Context) ([]*model.Cluster, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, namespace, endpoint, enabled, created_at, updated_at
 		FROM cluster ORDER BY created_at DESC`)
@@ -1297,13 +1286,17 @@ func (s *pgStore) ListClusters(ctx context.Context) ([]any, error) {
 		return nil, fmt.Errorf("list clusters: %w", err)
 	}
 	defer rows.Close()
-	var out []any
+	out := make([]*model.Cluster, 0)
 	for rows.Next() {
-		var r ClusterRow
-		if err := rows.Scan(&r.ID, &r.Name, &r.Namespace, &r.Endpoint, &r.Enabled, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		var r model.Cluster
+		var endpoint sql.NullString
+		if err := rows.Scan(&r.ID, &r.Name, &r.Namespace, &endpoint, &r.Enabled, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
-		out = append(out, r)
+		if endpoint.Valid {
+			r.Endpoint = endpoint.String
+		}
+		out = append(out, &r)
 	}
 	return out, rows.Err()
 }

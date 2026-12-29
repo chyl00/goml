@@ -13,8 +13,8 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"base/internal/domainerr"
 	"base/internal/logic"
-	"base/internal/store"
 )
 
 // StatusError 将领域错误映射为 gRPC status error，避免把内部错误泄露为 Unknown。
@@ -36,11 +36,11 @@ func StatusError(err error) error {
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, logic.ErrForbidden):
 		return status.Error(codes.PermissionDenied, err.Error())
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrUserNotFound):
+	case errors.Is(err, domainerr.ErrNotFound), errors.Is(err, domainerr.ErrUserNotFound):
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, logic.ErrConflict):
 		return status.Error(codes.AlreadyExists, err.Error())
-	case errors.Is(err, store.ErrIllegalTransition):
+	case errors.Is(err, domainerr.ErrIllegalTransition):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	default:
 		// 内部错误（SQL/约束/驱动细节）只写服务端日志，不通过 gRPC status 暴露给调用方。

@@ -13,42 +13,18 @@ import "google/protobuf/timestamp.proto";
 import "common/v1/common.proto";
 
 service InferenceService {
-  rpc SubmitInferenceService(SubmitInferenceServiceRequest) returns (InferenceServiceInfo);
   rpc GetInferenceService(GetInferenceServiceRequest) returns (InferenceServiceInfo);
   rpc ListInferenceServices(ListInferenceServicesRequest) returns (ListInferenceServicesResponse);
-  rpc UpdateInferenceService(UpdateInferenceServiceRequest) returns (InferenceServiceInfo);
-  rpc DeleteInferenceService(DeleteInferenceServiceRequest) returns (common.v1.Empty);
-  rpc ScaleInferenceService(ScaleInferenceServiceRequest) returns (InferenceServiceInfo);
-  rpc ReleaseInferenceService(ReleaseInferenceServiceRequest) returns (InferenceServiceInfo);
-  rpc RollbackInferenceService(RollbackInferenceServiceRequest) returns (InferenceServiceInfo);
-  rpc DeployModelVersion(DeployModelVersionRequest) returns (InferenceServiceInfo);
   rpc GetInferenceLineage(GetInferenceServiceRequest) returns (InferenceLineageResponse);
-  // 内部评测执行引擎：由 governance-service 的评测任务编排调用，结果回写 governance 的 inference_evaluation。
-  rpc Evaluate(EvaluateRequest) returns (EvaluateResponse);
 }
 
 service GatewayService {
-  // OpenAI 兼容数据面
-  rpc ChatCompletions(ChatCompletionRequest) returns (stream ChatCompletionChunk);
+  // 跨服务只读契约：模型目录与实时流量快照
   rpc Models(ModelsRequest) returns (ModelsResponse);
-  rpc BatchInference(BatchInferenceRequest) returns (BatchInferenceResponse);
-  rpc GetBatchInference(GetBatchInferenceRequest) returns (BatchInferenceStatus);
-
-  // 网关治理与用量
   rpc GetGatewayStats(GetGatewayStatsRequest) returns (GatewayStatsResponse);
-  rpc ListRequestLogs(ListRequestLogsRequest) returns (ListRequestLogsResponse);
-  rpc ListUsage(ListUsageRequest) returns (ListUsageResponse);
-  rpc GetUsageSummary(GetUsageSummaryRequest) returns (UsageSummary);
-  rpc GetCanaryStats(GetCanaryStatsRequest) returns (CanaryStatsResponse);
-  rpc ListProviders(ListProvidersRequest) returns (ListProvidersResponse);
-  rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
-  rpc Playground(PlaygroundRequest) returns (PlaygroundResponse);
-
-  // 推理 API Key 管理
-  rpc CreateAPIKey(CreateAPIKeyRequest) returns (APIKey);
-  rpc ListAPIKeys(ListAPIKeysRequest) returns (ListAPIKeysResponse);
-  rpc RevokeAPIKey(RevokeAPIKeyRequest) returns (common.v1.Empty);
 }
+
+
 
 // ---------------- 推理服务 ----------------
 

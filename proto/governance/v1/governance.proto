@@ -15,28 +15,8 @@ import "common/v1/common.proto";
 
 service GovernanceService {
   // 项目与租户配额
-  rpc CreateProject(CreateProjectRequest) returns (Project);
   rpc GetProject(GetProjectRequest) returns (Project);
   rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
-  rpc UpdateProject(UpdateProjectRequest) returns (Project);
-  rpc DeleteProject(DeleteProjectRequest) returns (common.v1.Empty);
-
-  // 审计日志（admin）
-  rpc ListAuditLogs(ListAuditLogsRequest) returns (ListAuditLogsResponse);
-
-  // 仪表盘 / 收藏 / Webhook 模板
-  rpc CreateDashboard(CreateDashboardRequest) returns (Dashboard);
-  rpc ListDashboards(ListDashboardsRequest) returns (ListDashboardsResponse);
-  rpc CreateFavorite(CreateFavoriteRequest) returns (Favorite);
-  rpc ListFavorites(ListFavoritesRequest) returns (ListFavoritesResponse);
-  rpc DeleteFavorite(DeleteFavoriteRequest) returns (common.v1.Empty);
-  rpc CreateWebhookTemplate(CreateWebhookTemplateRequest) returns (WebhookTemplate);
-  rpc ListWebhookTemplates(ListWebhookTemplatesRequest) returns (ListWebhookTemplatesResponse);
-
-  // 推理评测编排（质量门禁 + 成本/延迟统计）
-  rpc CreateEvaluation(CreateEvaluationRequest) returns (Evaluation);
-  rpc ListEvaluations(ListEvaluationsRequest) returns (ListEvaluationsResponse);
-  rpc GetEvaluation(GetEvaluationRequest) returns (Evaluation);
 
   // 新用户 3 步上手向导
   rpc GetQuickStart(GetQuickStartRequest) returns (QuickStartResponse);

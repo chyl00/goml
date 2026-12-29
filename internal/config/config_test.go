@@ -96,6 +96,7 @@ func TestEnvBindingTable(t *testing.T) {
 var moduleAbbrev = map[string]string{
 	"database": "DB",
 	"training": "TRAIN",
+	"grpcTls":  "GRPC_TLS",
 }
 
 // moduleEnvOverride 无法用“包含模块名”规则表达的顶层环境变量名（云原生惯例）。

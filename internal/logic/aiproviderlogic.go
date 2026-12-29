@@ -21,6 +21,8 @@ import (
 	"base/internal/svc"
 	"base/internal/types"
 	"base/internal/util"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 // ErrAIProviderNotFound 用户自定义 API 模型不存在或不属于当前用户。
@@ -276,6 +278,7 @@ func (l *AIAssistLogic) callCustomProvider(ctx context.Context, provider *store.
 		return nil, fmt.Errorf("%w: 自定义模型 endpoint 不被允许: %v", ErrInvalidArgument, err)
 	}
 	client := util.NewSafeHTTPClient(30*time.Second, allowPrivate)
+	client.Transport = otelhttp.NewTransport(client.Transport)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("custom model request failed: %v", sanitizeUpstreamError(err, apiKey))

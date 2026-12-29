@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"github.com/zeromicro/go-zero/rest" // go-zero rest server
 
 	_ "github.com/jackc/pgx/v5/stdlib" // pgx 通过 stdlib 注册 database/sql 驱动
@@ -83,6 +84,11 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 		log.Printf("effective config: %s", line)
 	}
 
+	// ---- gRPC mTLS 证书启动校验（启用时 fail-fast）----
+	if err := validateGRPCTLSFiles(cfg); err != nil {
+		return err
+	}
+
 	// ---- 分布式追踪（noop 零开销；OTLP 端点由 OTEL_EXPORTER_OTLP_ENDPOINT 注入）----
 	tracing.Init(cfg.Tracing.Enabled, cfg.Tracing.Exporter, cfg.Tracing.SampleRatio)
 
@@ -98,83 +104,132 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 		return runBFF(ctx, *cfg)
 	}
 
+	// ---- 按角色装配依赖模块 ----
+	mods := roleModulesFor(role)
+	if migrateTo != "" || bootstrapAdmin != "" {
+		mods.Database = true // CLI 迁移/引导管理员需要数据库，即使当前角色是 bff
+	}
+
 	// ---- PG 连接池 ----
-	db, err := sql.Open("pgx", cfg.Database.DSN())
-	if err != nil {
-		return fmt.Errorf("open db: %w", err)
-	}
-	defer db.Close()
-	maxOpenConns := cfg.Database.MaxOpenConns
-	if maxOpenConns <= 0 {
-		maxOpenConns = 20
-	}
-	db.SetMaxOpenConns(maxOpenConns)
-	db.SetMaxIdleConns(5)
-	db.SetConnMaxLifetime(30 * time.Minute)
-	if err := db.Ping(); err != nil {
-		return fmt.Errorf("ping db: %w（先执行 migrations/001_init.sql + 002_extensions.sql）", err)
-	}
-	log.Println("connected to postgres")
-
-	// ---- CLI：-migrate 执行内嵌迁移后退出（Helm release hook Job 调用）----
-	if migrateTo != "" {
-		if err := migration.Apply(db); err != nil {
-			return fmt.Errorf("apply migrations: %w", err)
-		}
-		log.Println("migrations applied, exit")
-		return nil
-	}
-
-	// ---- CLI：-bootstrap-admin 一次性创建管理员账号（替代公开默认种子账号，S-01）----
-	if bootstrapAdmin != "" {
-		if err := migration.Apply(db); err != nil {
-			return fmt.Errorf("apply migrations before bootstrap admin: %w", err)
-		}
-		generatedPassword := os.Getenv("BOOTSTRAP_ADMIN_PASSWORD")
-		password, generated, err := BootstrapAdminUser(db, bootstrapAdmin, generatedPassword)
+	var db *sql.DB
+	if mods.Database {
+		db, err = sql.Open("pgx", cfg.Database.DSN())
 		if err != nil {
-			return fmt.Errorf("bootstrap admin %q: %w", bootstrapAdmin, err)
+			return fmt.Errorf("open db: %w", err)
 		}
-		if generated {
-			// 一次性打印：不落日志文件、不写入数据库明文，提示运维立即保存后登录并修改。
-			fmt.Printf("bootstrap admin %q created. Generated one-time password (shown once): %s\n", bootstrapAdmin, password)
+		defer db.Close()
+		maxOpenConns := cfg.Database.MaxOpenConns
+		if maxOpenConns <= 0 {
+			maxOpenConns = 20
+		}
+		db.SetMaxOpenConns(maxOpenConns)
+		db.SetMaxIdleConns(5)
+		db.SetConnMaxLifetime(30 * time.Minute)
+		if err := db.Ping(); err != nil {
+			return fmt.Errorf("ping db: %w（先执行 migrations/001_init.sql + 002_extensions.sql）", err)
+		}
+		log.Println("connected to postgres")
+	}
+
+	if mods.Database {
+		// ---- CLI：-migrate 执行内嵌迁移后退出（Helm release hook Job 调用）----
+		if migrateTo != "" {
+			if err := migration.EnsureSchema(db, cfg.Database.Schema); err != nil {
+				return fmt.Errorf("ensure database schema: %w", err)
+			}
+			if err := migration.Apply(db); err != nil {
+				return fmt.Errorf("apply migrations: %w", err)
+			}
+			log.Println("migrations applied, exit")
+			return nil
+		}
+
+		// ---- CLI：-bootstrap-admin 一次性创建管理员账号（替代公开默认种子账号，S-01）----
+		if bootstrapAdmin != "" {
+			if err := migration.EnsureSchema(db, cfg.Database.Schema); err != nil {
+				return fmt.Errorf("ensure database schema: %w", err)
+			}
+			if err := migration.Apply(db); err != nil {
+				return fmt.Errorf("apply migrations before bootstrap admin: %w", err)
+			}
+			generatedPassword := os.Getenv("BOOTSTRAP_ADMIN_PASSWORD")
+			password, generated, err := BootstrapAdminUser(db, bootstrapAdmin, generatedPassword)
+			if err != nil {
+				return fmt.Errorf("bootstrap admin %q: %w", bootstrapAdmin, err)
+			}
+			if generated {
+				// 一次性打印：不落日志文件、不写入数据库明文，提示运维立即保存后登录并修改。
+				fmt.Printf("bootstrap admin %q created. Generated one-time password (shown once): %s\n", bootstrapAdmin, password)
+			} else {
+				log.Printf("bootstrap admin %q created using BOOTSTRAP_ADMIN_PASSWORD", bootstrapAdmin)
+			}
+			return nil
+		}
+	}
+
+	// ---- K8s Client：仅需要集群的角色创建，连不上不阻塞启动 ----
+	var k8sClient *k8s.Client
+	if mods.K8s {
+		k8sClient, err = k8s.New(cfg.K8s.Namespace)
+		if err != nil {
+			log.Printf("k8s client unavailable (run without cluster): %v", err)
 		} else {
-			log.Printf("bootstrap admin %q created using BOOTSTRAP_ADMIN_PASSWORD", bootstrapAdmin)
+			log.Println("connected to kubernetes")
 		}
-		return nil
-	}
-
-	// ---- K8s Client：连不上不阻塞启动 ----
-	k8sClient, err := k8s.New(cfg.K8s.Namespace)
-	if err != nil {
-		log.Printf("k8s client unavailable (run without cluster): %v", err)
 	} else {
-		log.Println("connected to kubernetes")
+		log.Printf("role=%s: kubernetes client not required, skipped", role)
 	}
 
-	// ---- Redis：连不上降级 ----
-	rdb, err := redisx.New(cfg.Redis)
-	if err != nil {
-		log.Printf("redis unavailable (queue, semantic cache and redis rate-limit disabled; dispatch falls back to DB/direct scan): %v", err)
+	// ---- Redis：仅需要队列/限流/网关/认证限流的角色创建，连不上降级 ----
+	var rdb *redis.Client
+	if mods.Redis {
+		rdb, err = redisx.New(cfg.Redis)
+		if err != nil {
+			log.Printf("redis unavailable (queue, semantic cache and redis rate-limit disabled; dispatch falls back to DB/direct scan): %v", err)
+		}
+		if rdb != nil {
+			defer func() { _ = rdb.Close() }()
+		}
+	} else {
+		log.Printf("role=%s: redis not required, skipped", role)
 	}
 
-	// ---- 阶段 3 组件 ----
-	taskQueue := queue.New(rdb)
-	limiter := limiter.New(rdb)      // 并发分组限流（Redis 信号量）
-	doneCache := cache.New(rdb)      // 终态幂等缓存
-	apiLimiter := ratelimit.New(rdb) // API 限流（令牌桶，对标 AWS Batch TPS）
-	evPublisher := eventbus.New(rdb) // 事件发布器（对标 EventBridge）
+	// ---- 阶段 3 组件（按需构造）----
+	var taskQueue *queue.Queue
+	if mods.Queue && rdb != nil {
+		taskQueue = queue.New(rdb)
+	}
+	var limiterClient *limiter.Limiter
+	var doneCache *cache.Cache
+	if mods.WorkerRuntime {
+		limiterClient = limiter.New(rdb) // 并发分组限流（Redis 信号量）
+		doneCache = cache.New(rdb)       // 终态幂等缓存
+	}
+	apiLimiter := ratelimit.New(rdb) // API 限流（令牌桶，对标 AWS Batch TPS；nil 客户端 fail-open）
+	var evPublisher *eventbus.Publisher
+	if mods.Events {
+		evPublisher = eventbus.New(rdb) // 事件发布器（对标 EventBridge）
+	}
+	if rdb != nil {
+		handler.SetAuthRedisClient(rdb)
+	}
 
 	// 鉴权：config.Load 已强制校验 auth.secret 非空且非公开默认值，不再存在免鉴权 dev 模式。
 	authSvc := auth.New(cfg.Auth.Secret, time.Duration(cfg.Auth.TTLHours)*time.Hour)
 
 	// ---- 依赖容器（go-zero 约定：Config 首字段）----
-	st := store.New(db)
-	st.SetPublisher(evPublisher) // 注入事件发布器到 store（状态变更时发布事件）
+	var st store.Store
+	if db != nil {
+		st = store.New(db)
+		if evPublisher != nil {
+			st.SetPublisher(evPublisher) // 注入事件发布器到 store（状态变更时发布事件）
+		}
+	}
 
-	// ---- 用户仓储（登录查凭据；dev 模式可为 nil）----
-	userStore := store.NewUserStore(db)
-
+	var userStore store.UserStore
+	if mods.UserStore && db != nil {
+		userStore = store.NewUserStore(db)
+	}
 	// ---- JWT token_version：改角色/改密后旧 token 立即失效（查询失败 fail-closed 返回 401）----
 	if authSvc != nil && userStore != nil {
 		authSvc.SetTokenVersionChecker(func(ctx context.Context, username string) (int, error) {
@@ -186,82 +241,97 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 		})
 	}
 
-	// ---- 阶段 B：MLflow 客户端（Tracking URI 为空则 nil，实验/模型 API 返回 503 降级）----
-	mlflowClient := mlflow.New(cfg.MLflow.TrackingURI)
-	if mlflowClient != nil {
-		log.Printf("mlflow tracking: %s", mlflowClient.BaseURL())
+	// ---- 阶段 B：MLflow 客户端（仅相关角色创建；Tracking URI 为空则 nil，API 降级 503）----
+	var mlflowClient *mlflow.Client
+	if mods.MLflow {
+		mlflowClient = mlflow.New(cfg.MLflow.TrackingURI)
+		if mlflowClient != nil {
+			log.Printf("mlflow tracking: %s", mlflowClient.BaseURL())
+		}
 	}
 
 	svcCtx := svc.NewServiceContext(*cfg, st, userStore, k8sClient, taskQueue, doneCache, evPublisher, mlflowClient)
-	svcCtx.AIProviders = store.NewAIProviderStore(db)
-
-	// ---- 数据集内容对象存储（MinIO datasets bucket；未配置时上传/预览降级 503，元数据操作不受影响）----
-	if objStore := objectstore.New(cfg.Minio); objStore != nil {
-		svcCtx.ObjectStore = objStore
-		log.Println("object storage enabled (minio datasets bucket)")
+	if mods.AIProviders && db != nil {
+		svcCtx.AIProviders = store.NewAIProviderStore(db)
 	}
 
-	// ---- 阶段 C：推理网关（OpenAI 兼容入口：鉴权/路由/并发限制/流式转发/TTFT 采集）----
-	gw := gateway.New(cfg.Gateway, st)
-	svcCtx.Gateway = gw
-	// 项目预算软限告警：日志 + Prometheus 指标；配置了 Webhook 时同时异步回调（按项目/类型/周期去重）
-	gw.SetQuotaSoftLimitHook(func(project, kind string, used, limit, ratio float64) {
-		log.Printf("gateway: budget soft limit project=%s kind=%s used=%.2f limit=%.2f ratio=%.2f", project, kind, used, limit, ratio)
-		metrics.IncInferenceBudgetSoftLimit(project, kind)
-		if cfg.Gateway.BudgetAlertWebhookURL != "" {
-			webhook.Send(cfg.Gateway.BudgetAlertWebhookURL, "budget:"+project, kind,
-				fmt.Sprintf("project %s %s budget soft limit reached: %.2f/%.2f (%.1f%%)", project, kind, used, limit, ratio*100))
+	// ---- 数据集内容对象存储（仅 modelasset/all 角色需要；未配置时上传/预览降级 503）----
+	if mods.ObjectStore {
+		if objStore := objectstore.New(cfg.Minio); objStore != nil {
+			svcCtx.ObjectStore = objStore
+			log.Println("object storage enabled (minio datasets bucket)")
 		}
-	})
+	}
 
-	// 语义缓存：Redis 可用时多实例共享（相同语义请求直接命中缓存，降本降延迟）
-	gw.SetLifecycleContext(ctx)
-	if rdb != nil {
-		gw.SetSemanticCache(gateway.NewSemanticCache(rdb, 10*time.Minute))
-		gw.SetQuotaRedis(rdb) // 配额 Redis 原子后端（多副本一致计数）
-		handler.SetAuthRedisClient(rdb)
-		log.Println("semantic cache enabled (redis backend)")
+	// ---- 阶段 C：推理网关（仅网关/推理/治理/IDE/all 角色创建）----
+	var gw *gateway.Gateway
+	if mods.Gateway {
+		gw = gateway.New(cfg.Gateway, st)
+		svcCtx.Gateway = gw
+		// 项目预算软限告警：日志 + Prometheus 指标；配置了 Webhook 时同时异步回调（按项目/类型/周期去重）
+		gw.SetQuotaSoftLimitHook(func(project, kind string, used, limit, ratio float64) {
+			log.Printf("gateway: budget soft limit project=%s kind=%s used=%.2f limit=%.2f ratio=%.2f", project, kind, used, limit, ratio)
+			metrics.IncInferenceBudgetSoftLimit(project, kind)
+			if cfg.Gateway.BudgetAlertWebhookURL != "" {
+				webhook.Send(cfg.Gateway.BudgetAlertWebhookURL, "budget:"+project, kind,
+					fmt.Sprintf("project %s %s budget soft limit reached: %.2f/%.2f (%.1f%%)", project, kind, used, limit, ratio*100))
+			}
+		})
+		// 语义缓存：Redis 可用时多实例共享（相同语义请求直接命中缓存，降本降延迟）
+		gw.SetLifecycleContext(ctx)
+		if rdb != nil {
+			gw.SetSemanticCache(gateway.NewSemanticCache(rdb, 10*time.Minute))
+			gw.SetQuotaRedis(rdb) // 配额 Redis 原子后端（多副本一致计数）
+			log.Println("semantic cache enabled (redis backend)")
+		}
 	}
 
 	// ---- 服务间 gRPC 客户端：worker 训练流水线注册模型版本走 modelasset-service ----
-	modelRegistrar, closeModelAssetConn := newModelAssetRegistrar(role, cfg)
+	var modelRegistrar worker.ModelRegistrar
+	closeModelAssetConn := func() {}
+	if mods.ModelRegistrar {
+		modelRegistrar, closeModelAssetConn = newModelAssetRegistrar(role, cfg)
+	}
 	defer closeModelAssetConn()
 
-	// ---- 后台循环与控制器依赖 ----
-	// 单进程 all 角色直接读本地 gateway；拆分部署的 worker 通过 gRPC 向 gateway 读真实流量。
-	var trafficStats func(string) (k8s.ModelTrafficStats, bool)
-	switch role {
-	case routing.RoleAll:
-		trafficStats = func(modelName string) (k8s.ModelTrafficStats, bool) {
-			snap, ok := gw.Traffic(modelName)
-			if !ok {
-				return k8s.ModelTrafficStats{}, false
+	// ---- 后台循环与控制器依赖（仅 all/worker 构造）----
+	var workerDeps worker.Deps
+	if mods.WorkerRuntime {
+		// 单进程 all 角色直接读本地 gateway；拆分部署的 worker 通过 gRPC 向 gateway 读真实流量。
+		var trafficStats func(string) (k8s.ModelTrafficStats, bool)
+		switch {
+		case role == routing.RoleAll && gw != nil:
+			trafficStats = func(modelName string) (k8s.ModelTrafficStats, bool) {
+				snap, ok := gw.Traffic(modelName)
+				if !ok {
+					return k8s.ModelTrafficStats{}, false
+				}
+				return k8s.ModelTrafficStats{
+					Inflight:      snap.Inflight,
+					P95LatencyMs:  snap.P95LatencyMs,
+					LastRequestAt: snap.LastRequestAt,
+					Requests:      snap.Requests,
+				}, true
 			}
-			return k8s.ModelTrafficStats{
-				Inflight:      snap.Inflight,
-				P95LatencyMs:  snap.P95LatencyMs,
-				LastRequestAt: snap.LastRequestAt,
-				Requests:      snap.Requests,
-			}, true
+		case mods.GatewayStats:
+			var closeGatewayStats func()
+			trafficStats, closeGatewayStats = newGatewayStatsProvider(role, cfg)
+			defer closeGatewayStats()
+		default:
+			trafficStats = func(string) (k8s.ModelTrafficStats, bool) { return k8s.ModelTrafficStats{}, false }
 		}
-	case routing.RoleWorker:
-		var closeGatewayStats func()
-		trafficStats, closeGatewayStats = newGatewayStatsProvider(role, cfg)
-		defer closeGatewayStats()
-	default:
-		trafficStats = func(string) (k8s.ModelTrafficStats, bool) { return k8s.ModelTrafficStats{}, false }
-	}
-	workerDeps := worker.Deps{
-		Config:         cfg,
-		Store:          st,
-		Queue:          taskQueue,
-		Limiter:        limiter,
-		DoneCache:      doneCache,
-		K8s:            k8sClient,
-		MLflow:         mlflowClient,
-		ModelRegistrar: modelRegistrar,
-		RedisAvailable: rdb != nil,
-		TrafficStats:   trafficStats,
+		workerDeps = worker.Deps{
+			Config:         cfg,
+			Store:          st,
+			Queue:          taskQueue,
+			Limiter:        limiterClient,
+			DoneCache:      doneCache,
+			K8s:            k8sClient,
+			MLflow:         mlflowClient,
+			ModelRegistrar: modelRegistrar,
+			RedisAvailable: rdb != nil,
+			TrafficStats:   trafficStats,
+		}
 	}
 
 	// ---- worker 角色：只跑后台循环与 K8s 控制器，暴露健康检查端口，不注册业务 API ----
@@ -316,24 +386,14 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 		bg = worker.Start(ctx, workerDeps)
 	}
 
-	// ---- 启动监听（go-zero server.Start() 阻塞直到 Stop()）----
+	// ---- 启动监听（go-zero 内置信号监听：SIGTERM 时 Shutdown 等待在途请求排空，Start 返回即排空完成）----
 	log.Printf("service role=%s listening on %s", role, cfg.Addr)
-	// 优雅关闭：信号 ctx 取消时调用 server.Stop() 解除 Start() 阻塞，
-	// 否则 NotifyContext 吞掉 SIGTERM 默认终止行为，进程既不退出也不打日志，
-	// K8s 滚动发布期间旧进程不摘流量。
 	go func() {
 		<-ctx.Done()
-		log.Printf("shutting down role=%s: draining in-flight requests ...", role)
-		server.Stop()
+		log.Printf("shutting down role=%s: waiting for go-zero graceful shutdown ...", role)
 	}()
 	server.Start()
 
-	// Stop() 已解除阻塞：给在途流式请求最多 10s 完成，避免长流被截断
-	if role == routing.RoleAll {
-		time.Sleep(10 * time.Second)
-	} else {
-		time.Sleep(2 * time.Second)
-	}
 	if bg != nil && !bg.WaitTimeout(5*time.Second) {
 		log.Println("warning: some background workers did not exit within 5s")
 	}

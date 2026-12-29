@@ -12,15 +12,6 @@ import "google/protobuf/timestamp.proto";
 import "common/v1/common.proto";
 
 service IdentityService {
-  rpc Login(LoginRequest) returns (LoginResponse);
-  rpc Register(RegisterRequest) returns (RegisterResponse);
-  rpc ForgotPassword(ForgotPasswordRequest) returns (ForgotPasswordResponse);
-  rpc ResetPassword(ResetPasswordRequest) returns (common.v1.Empty);
-  rpc GetCurrentUser(GetCurrentUserRequest) returns (User);
-  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);
-  rpc CreateUser(CreateUserRequest) returns (User);
-  rpc UpdateUserRoles(UpdateUserRolesRequest) returns (User);
-  rpc ListRoles(ListRolesRequest) returns (ListRolesResponse);
   // 内部接口：token 自省（网关/排障用，常规鉴权走本地 JWT 校验）
   rpc ValidateToken(ValidateTokenRequest) returns (ValidateTokenResponse);
 }

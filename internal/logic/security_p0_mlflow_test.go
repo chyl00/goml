@@ -112,6 +112,8 @@ func TestP0MLflowProxyTenantIsolation(t *testing.T) {
 	la := NewTrainingLogic(p0ClaimsCtx("alice", false), svcCtx)
 	lb := NewTrainingLogic(p0ClaimsCtx("bob", false), svcCtx)
 	ladm := NewTrainingLogic(p0ClaimsCtx("root", true), svcCtx)
+	lreg := NewModelRegistryLogic(p0ClaimsCtx("alice", false), svcCtx)
+	lregadm := NewModelRegistryLogic(p0ClaimsCtx("root", true), svcCtx)
 
 	// 1) 实验列表按归属过滤
 	exps, err := la.ListExperiments()
@@ -181,28 +183,28 @@ func TestP0MLflowProxyTenantIsolation(t *testing.T) {
 	}
 
 	// 5) 共享 MLflow Registry：非 admin 全部拒绝，admin 正常
-	if _, err := la.RegisterModel(&types.RegisterModelReq{Name: "m1", RunID: "run-alice"}); !errors.Is(err, ErrForbidden) {
+	if _, err := lreg.RegisterModel(&types.RegisterModelReq{Name: "m1", RunID: "run-alice"}); !errors.Is(err, ErrForbidden) {
 		t.Errorf("alice RegisterModel = %v, want ErrForbidden", err)
 	}
-	if _, err := la.ListModels(""); !errors.Is(err, ErrForbidden) {
+	if _, err := lreg.ListModels(""); !errors.Is(err, ErrForbidden) {
 		t.Errorf("alice ListModels = %v, want ErrForbidden", err)
 	}
-	if _, err := la.ListModelVersions("m1", ""); !errors.Is(err, ErrForbidden) {
+	if _, err := lreg.ListModelVersions("m1", ""); !errors.Is(err, ErrForbidden) {
 		t.Errorf("alice ListModelVersions = %v, want ErrForbidden", err)
 	}
-	if _, err := la.TransitionStage("m1", "1", &types.TransitionStageBody{Stage: "Production"}); !errors.Is(err, ErrForbidden) {
+	if _, err := lreg.TransitionStage("m1", "1", &types.TransitionStageBody{Stage: "Production"}); !errors.Is(err, ErrForbidden) {
 		t.Errorf("alice TransitionStage = %v, want ErrForbidden", err)
 	}
-	if models, err := ladm.ListModels(""); err != nil || len(models) != 1 {
+	if models, err := lregadm.ListModels(""); err != nil || len(models) != 1 {
 		t.Fatalf("admin ListModels = %+v, err=%v", models, err)
 	}
-	if _, err := ladm.RegisterModel(&types.RegisterModelReq{Name: "m1", RunID: "run-alice"}); err != nil {
+	if _, err := lregadm.RegisterModel(&types.RegisterModelReq{Name: "m1", RunID: "run-alice"}); err != nil {
 		t.Fatalf("admin RegisterModel: %v", err)
 	}
-	if _, err := ladm.ListModelVersions("m1", ""); err != nil {
+	if _, err := lregadm.ListModelVersions("m1", ""); err != nil {
 		t.Fatalf("admin ListModelVersions: %v", err)
 	}
-	if _, err := ladm.TransitionStage("m1", "1", &types.TransitionStageBody{Stage: "Production"}); err != nil {
+	if _, err := lregadm.TransitionStage("m1", "1", &types.TransitionStageBody{Stage: "Production"}); err != nil {
 		t.Fatalf("admin TransitionStage: %v", err)
 	}
 }

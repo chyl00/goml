@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"crypto/subtle"
+	"fmt"
 	"log"
 	"net"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -42,7 +44,7 @@ func startGRPCServer(ctx context.Context, role string, cfg *config.Config, svcCt
 		return nil
 	}
 	internalToken := cfg.InternalRPCSecret()
-	srv := grpc.NewServer(
+	srvOpts := []grpc.ServerOption{
 		grpc.ChainUnaryInterceptor(
 			grpcx.UnaryServerObservabilityInterceptor(),
 			grpcx.RecoveryUnaryInterceptor(),
@@ -53,7 +55,15 @@ func startGRPCServer(ctx context.Context, role string, cfg *config.Config, svcCt
 			grpcx.RecoveryStreamInterceptor(),
 			grpcStreamAuth(authSvc, internalToken),
 		),
-	)
+	}
+	serverTLS, err := grpcServerTLSConfig(cfg)
+	if err != nil {
+		return fmt.Errorf("grpc server tls: %w", err)
+	}
+	if serverTLS != nil {
+		srvOpts = append(srvOpts, grpc.Creds(credentials.NewTLS(serverTLS)))
+	}
+	srv := grpc.NewServer(srvOpts...)
 	registerRoleGRPC(srv, role, svcCtx, authSvc)
 	healthSrv := grpcx.RegisterHealth(srv, "")
 
@@ -253,10 +263,16 @@ func gatewayGRPCAddr(role string) string {
 // 调用携带 x-internal-token metadata；返回 close 函数在进程退出时关闭连接。
 func newModelAssetRegistrar(role string, cfg *config.Config) (workpkg.ModelRegistrar, func()) {
 	addr := modelAssetGRPCAddr(role)
+	clientTLS, tlsErr := grpcClientTLSConfig(cfg)
+	if tlsErr != nil {
+		log.Printf("modelasset grpc client tls init failed (%s): %v", addr, tlsErr)
+		return nil, func() {}
+	}
 	conn, err := grpcx.NewClient(grpcx.ClientConfig{
 		ServiceName: "modelasset-service",
 		Endpoints:   []string{addr},
-		Insecure:    true,
+		Insecure:    clientTLS == nil,
+		TLS:         clientTLS,
 		Timeout:     10 * time.Second,
 	})
 	if err != nil {

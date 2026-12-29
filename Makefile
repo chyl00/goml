@@ -1,4 +1,8 @@
-.PHONY: test test-unit test-integration test-api lint lint-go lint-web arch-check openapi openapi-check proto proto-check build deploy clean
+.PHONY: test test-unit test-integration test-api lint lint-go lint-web arch-check openapi openapi-check proto proto-lint proto-breaking proto-check build deploy clean
+
+BUF ?= buf
+BUF_BREAKING_BASELINE ?= main
+PROTO_GEN_PATH := $$PATH:$$(go env GOPATH)/bin:$$HOME/go/bin:/home/cyl/goproject/bin
 
 # 一键测试：单元 + 集成 + API
 test: test-unit test-integration test-api
@@ -36,14 +40,20 @@ openapi:
 openapi-check:
 	go run ./cmd/openapi-gen -check
 
-# gRPC proto 契约校验与 Go 桩代码生成
-proto-check:
-	protoc -I proto -I /usr/include --descriptor_set_out=/dev/null --include_imports proto/*/v1/*.proto
+# gRPC proto 契约校验与 Go 桩代码生成（buf lint + 兼容性门禁 + buf generate）
+proto-lint:
+	cd proto && PATH="$(PROTO_GEN_PATH)" $(BUF) lint
+
+proto-breaking:
+	PATH="$(PROTO_GEN_PATH)" $(BUF) breaking proto --against '.git#branch=$(BUF_BREAKING_BASELINE),subdir=proto'
+
+proto-check: proto-lint
+	cd proto && PATH="$(PROTO_GEN_PATH)" $(BUF) build -o /dev/null
 	go build ./gen/...
 
 proto:
 	rm -rf gen && mkdir -p gen
-	protoc -I proto -I /usr/include --go_out=gen --go_opt=paths=source_relative --go-grpc_out=gen --go-grpc_opt=paths=source_relative proto/*/v1/*.proto
+	cd proto && PATH="$(PROTO_GEN_PATH)" $(BUF) generate
 
 # 构建：先编译前端（供 go:embed 内嵌），再编译 Go 二进制
 build:
@@ -68,8 +78,9 @@ deploy:
 	  --exclude 'web/tsconfig.tsbuildinfo' --exclude 'docs/' --exclude 'inference/' \
 	  --exclude 'training/' --exclude 'deployments/loadtest/' --exclude 'bin/' \
 	  --exclude 'deployments/.env' --exclude 'deployments/.prometheus_metrics_token' \
+	  --exclude 'deployments/certs/' \
 	  -e "ssh -i $(DEPLOY_SSH_KEY)" ./ $(DEPLOY_USER)@$(DEPLOY_HOST):$(DEPLOY_PATH)/
-	ssh -i $(DEPLOY_SSH_KEY) $(DEPLOY_USER)@$(DEPLOY_HOST) 'set -euo pipefail; cd '$(DEPLOY_PATH)'; test -f deployments/.env; token=$$(sed -n "s/^OBSERVABILITY_METRICS_TOKEN=//p" deployments/.env | tail -n 1 | tr -d "\r" || true); printf "%s" "$$token" > deployments/.prometheus_metrics_token; chmod 644 deployments/.prometheus_metrics_token; docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis; docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build bff identity task training modelasset inference ide governance gateway worker; docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps bff -migrate=all; docker rm -f compute-server >/dev/null 2>&1 || true; docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans --force-recreate bff identity task training modelasset inference ide governance gateway worker; docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana'
+	ssh -i $(DEPLOY_SSH_KEY) $(DEPLOY_USER)@$(DEPLOY_HOST) 'set -euo pipefail; cd '$(DEPLOY_PATH)'; test -f deployments/.env; bash scripts/ensure_deploy_env.sh deployments/.env; bash scripts/gen_grpc_mtls_certs.sh deployments/certs; token=$$(sed -n "s/^OBSERVABILITY_METRICS_TOKEN=//p" deployments/.env | tail -n 1 | tr -d "\r" || true); printf "%s" "$$token" > deployments/.prometheus_metrics_token; chmod 644 deployments/.prometheus_metrics_token; docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis; bash scripts/setup_db_app_role.sh; docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build bff identity task training modelasset inference ide governance gateway worker; pg_pw=$$(sed -n "s/^POSTGRES_PASSWORD=//p" deployments/.env | tail -n 1 | tr -d "\r"); docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps -e DB_USER=postgres -e DB_PASSWORD="$$pg_pw" bff -migrate=all; docker rm -f compute-server >/dev/null 2>&1 || true; docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans --force-recreate bff identity task training modelasset inference ide governance gateway worker; docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana'
 
 clean:
 	rm -rf bin/ web/dist/

@@ -12,20 +12,10 @@ import "google/protobuf/timestamp.proto";
 import "common/v1/common.proto";
 
 service TrainingService {
-  rpc SubmitTraining(SubmitTrainingRequest) returns (TrainingJob);
   rpc GetTraining(GetTrainingRequest) returns (TrainingJob);
   rpc ListTrainings(ListTrainingsRequest) returns (ListTrainingsResponse);
   rpc CancelTraining(CancelTrainingRequest) returns (TrainingJob);
   rpc RetryTraining(RetryTrainingRequest) returns (TrainingJob);
-  rpc CloneTraining(CloneTrainingRequest) returns (TrainingJob);
-  rpc StreamTrainingLogs(StreamTrainingLogsRequest) returns (stream LogChunk);
-  rpc EstimateTrainingCost(EstimateTrainingCostRequest) returns (EstimateTrainingCostResponse);
-
-  // 训练流水线
-  rpc SubmitPipeline(SubmitPipelineRequest) returns (Pipeline);
-  rpc GetPipeline(GetPipelineRequest) returns (Pipeline);
-  rpc ListPipelines(ListPipelinesRequest) returns (ListPipelinesResponse);
-  rpc RetryPipeline(RetryPipelineRequest) returns (Pipeline);
 }
 
 message TrainingDiagnosis {

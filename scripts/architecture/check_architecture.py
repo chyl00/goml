@@ -138,8 +138,8 @@ def check_web() -> tuple[list[str], list[str]]:
 #   store 为唯一 SQL 写入层；gateway 为推理传输/治理层，严禁依赖 logic。
 #   logic 为业务编排层，只通过 ports 契约消费网关能力，不导入 gateway 实现。
 #   handler 为 HTTP 入口；bootstrap 为组合根（显式装配依赖）；svc 为 go-zero 依赖容器。
-# 说明：handler 仅允许导入 store 用于 errors.Is(store.ErrNotFound/ErrIllegalTransition) 哨兵映射，
-#       不执行任何 SQL；后续如需完全隔离可迁移哨兵到 errcode 后再移除该边。
+# 说明：共享业务哨兵错误统一定义在 internal/domainerr；handler 与 services/internal/rpcutil
+#       禁止直接依赖 internal/store（只做错误映射，不触碰 SQL 实现）。
 GO_ALLOWED: dict[str, set[str]] = {
     "auth": {"auth", "types"},
     "bootstrap": {
@@ -151,18 +151,19 @@ GO_ALLOWED: dict[str, set[str]] = {
     "config": {"config", "constants", "util"},
     "constants": {"constants"},
     "cron": {"cron"},
+    "domainerr": {"domainerr"},
     "errcode": {"errcode", "types"},
     "eventbus": {"eventbus"},
     "gateway": {"gateway", "config", "metrics", "model", "ports", "provider", "store", "types", "util"},
     "grpcx": {"grpcx"},
     "handler": {
-        "handler", "auth", "config", "constants", "errcode", "gateway", "logic", "metrics",
-        "mlflow", "model", "ports", "ratelimit", "routing", "store", "svc", "swagger", "types", "validation",
+        "handler", "auth", "config", "constants", "domainerr", "errcode", "gateway", "logic", "metrics",
+        "mlflow", "model", "ports", "ratelimit", "routing", "svc", "swagger", "types", "validation",
     },
     "k8s": {"k8s", "model", "config", "constants", "util", "metrics"},
     "limiter": {"limiter"},
     "logic": {
-        "logic", "auth", "config", "k8s", "mapping", "metrics", "mlflow", "model", "ports",
+        "logic", "auth", "config", "domainerr", "k8s", "mapping", "metrics", "mlflow", "model", "ports",
         "store", "svc", "types", "util", "validation", "webhook",
     },
     "mapping": {"mapping", "k8s", "model"},
@@ -178,7 +179,7 @@ GO_ALLOWED: dict[str, set[str]] = {
     "redisx": {"redisx", "config"},
     "routing": {"routing"},
     "scheduler": {"scheduler", "config", "cron", "model", "store", "types", "util"},
-    "store": {"store", "model", "config", "constants", "util", "errcode", "migration", "eventbus", "types"},
+    "store": {"store", "model", "config", "constants", "domainerr", "util", "errcode", "migration", "eventbus", "types"},
     "svc": {"svc", "cache", "config", "eventbus", "k8s", "mlflow", "objectstore", "ports", "provider", "queue", "store", "types"},
     "swagger": {"swagger", "model", "types"},
     "tracing": {"tracing"},
@@ -245,12 +246,30 @@ def check_go(go_internal: Path | None = None) -> list[str]:
     return violations
 
 
+def check_service_boundaries() -> list[str]:
+    """校验 services 下不允许的跨层依赖：rpcutil 是协议适配层，禁止直连 store 实现。"""
+    root = ROOT / "services"
+    if not root.exists():
+        return []
+    violations: list[str] = []
+    for f in sorted(root.rglob("*.go")):
+        if f.name.endswith("_test.go"):
+            continue
+        rel = f.relative_to(root).as_posix()
+        if not rel.startswith("internal/rpcutil/"):
+            continue
+        text = f.read_text(encoding="utf-8", errors="replace")
+        if '"base/internal/store"' in text:
+            violations.append(f"[go] services/{rel} 禁止直接依赖 internal/store（请使用 domainerr 哨兵错误）")
+    return violations
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
     web_v, layers = check_web()
-    go_v = check_go()
+    go_v = check_go() + check_service_boundaries()
     all_v = web_v + go_v
     if args.verbose:
         print("web layers:", ", ".join(layers))
