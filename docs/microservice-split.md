@@ -472,4 +472,5 @@
   docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --no-deps --force-recreate task
   ```
   也可在 `.env` 中设置 `TASK_IMAGE_TAG=<tag>` 指向不同版本实现灰度/回滚。
-- **边界**：已实现独立构建、独立镜像与独立容器部署；代码层仍是单仓库（共享 `internal/`、`gen/`、`vendor/` 与构建上下文），每次构建仍需要先产出 `web/dist`（`internal/bootstrap` 对 `base/web` 的 `go:embed` 依赖），尚未拆分为独立代码仓库/Go module。
+- **边界**：已实现独立构建、独立镜像与独立容器部署；代码层仍是单仓库（共享 `internal/`、`gen/`、`vendor/` 与构建上下文）。Web UI 嵌入通过 `embed_web` 构建标签收敛到 `bff` / `server` 两个角色，其余 9 个角色镜像不再执行 `npm ci && npm run build`，也不依赖 `web/dist`；尚未拆分为独立代码仓库/Go module。
+- **前端嵌入 build tag（2026-12-29）**：`web/embed.go` 增加 `//go:build embed_web`，未启用标签时由 `web/embed_stub.go` 提供空文件系统占位。仅 `bff` / `server` 的 Dockerfile 保留 Node builder 阶段并以 `-tags embed_web` 编译；其余 9 个角色移除 Node 阶段与 `web/dist` 拷贝，镜像构建不再执行 `npm ci && npm run build`。CI 在完成 web 构建后以 `-tags embed_web` 执行 vet/build/test，确保内嵌路径仍被验证；本地需 Web UI 时使用 `make build` 或 `go run -tags embed_web ./services/server`。

@@ -64,9 +64,9 @@ PG 定时备份 CronJob（`postgresql.backup.enabled`）默认每天凌晨 2 点
 ### 方式三：本地开发直跑
 
 ```bash
-go run ./services/server   # all-in-one 单进程（role=all，默认 8080）；需先执行 migrations/*.sql 建表
-go run ./services/bff      # 微服务模式统一入口（默认 8088；上游地址由 IDENTITY_URL/TASK_URL/... 配置）
-go build ./services/...    # 构建全部角色（server/bff/identity/task/training/modelasset/inference/ide/governance/gateway/worker）
+go run -tags embed_web ./services/server   # all-in-one 单进程（role=all，默认 8080；需先执行 npm run build 并建表）
+go run -tags embed_web ./services/bff      # 微服务模式统一入口（默认 8088；上游地址由 IDENTITY_URL/TASK_URL/... 配置）
+go build ./services/...                    # 构建全部角色（server/bff 默认不内嵌 Web UI；需要 UI 时追加 -tags embed_web）
 ```
 
 ### 方式四：生产微服务部署（Docker Compose，10 角色，现行生产形态）

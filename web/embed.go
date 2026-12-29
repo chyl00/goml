@@ -1,3 +1,5 @@
+//go:build embed_web
+
 package web
 
 import (
@@ -6,7 +8,7 @@ import (
 )
 
 // FS 内嵌 Vite 构建产物（dist/），由 `npm run build` 生成后随二进制发布。
-// 构建顺序：cd web && npm run build → go build ./services/server
+// 仅 bff / server 角色以 `-tags embed_web` 构建时启用。
 //
 //go:embed all:dist
 var FS embed.FS

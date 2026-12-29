@@ -231,12 +231,12 @@ func (q *Manager) Check(id string, ident auth.Identity, now time.Time) (int, str
 }
 
 // checkRedis Redis 原子后端检查：项目成本/月预算/日预算预留 → TPM → Key RPM/预算/TPM。
-// 任一后续检查拒绝时通过 defer 统一回滚已预留的日/月 token 位，避免失败请求泄漏预算。
+// 任一后续检查拒绝时通过 defer 统一回滚已预留的日/月 token 位与 Key RPM 请求位，避免失败请求泄漏配额。
 func (q *Manager) checkRedis(id string, ident auth.Identity, now time.Time) (status int, msg string) {
 	limit, hasProjectLimit := q.limits[ident.Project]
 	day := now.Format("2006-01-02")
 	month := now.Format("2006-01")
-	var reservedDay, reservedMonth bool
+	var reservedDay, reservedMonth, reservedRPM bool
 	success := false
 	defer func() {
 		if success {
@@ -247,6 +247,9 @@ func (q *Manager) checkRedis(id string, ident auth.Identity, now time.Time) (sta
 		}
 		if reservedMonth {
 			q.rollbackKey(monthKey(ident.Project, month), monthTTL(now))
+		}
+		if reservedRPM {
+			q.rollbackKey(minuteBucket(rpmPrefix, id, now), keyTTL)
 		}
 	}()
 	if hasProjectLimit {
@@ -328,6 +331,7 @@ func (q *Manager) checkRedis(id string, ident auth.Identity, now time.Time) (sta
 		if ok == 0 {
 			return http.StatusTooManyRequests, "api key rpm limit exceeded"
 		}
+		reservedRPM = true
 	}
 	if ident.TokenBudget > 0 {
 		used, err := q.cli.Get(context.Background(), tokenPrefix+id).Int64()

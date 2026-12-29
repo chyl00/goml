@@ -1,20 +1,12 @@
 # Mini Compute Platform — inference 角色独立镜像（推理控制面与网关数据面领域服务）
 # 仅编译并打包本角色二进制；构建上下文为仓库根目录。
-# 说明：internal/bootstrap 引用 base/web 的 go:embed，因此各角色镜像都需要先构建 web/dist。
-FROM node:24-alpine AS web-builder
-WORKDIR /src/web
-COPY web/package.json web/package-lock.json ./
-RUN npm ci
-COPY web/ ./
-RUN npm run build
-
+# 说明：非前端角色不内嵌 Web UI（不启用 embed_web），无需 Node 构建阶段或 web/dist。
 FROM golang:1.26 AS builder
 WORKDIR /src
 COPY go.mod go.sum ./
 ARG GOPROXY=https://goproxy.cn,direct
 RUN GOPROXY=${GOPROXY} go mod download
 COPY . .
-COPY --from=web-builder /src/web/dist ./web/dist
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/inference ./services/inference
 
 FROM gcr.io/distroless/static-debian12:nonroot

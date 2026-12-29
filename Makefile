@@ -48,7 +48,7 @@ proto:
 # 构建：先编译前端（供 go:embed 内嵌），再编译 Go 二进制
 build:
 	cd web && npm run build
-	CGO_ENABLED=0 go build -o bin/server ./services/server
+	CGO_ENABLED=0 go build -tags embed_web -o bin/server ./services/server
 
 # Helm 模板校验
 helm-template:

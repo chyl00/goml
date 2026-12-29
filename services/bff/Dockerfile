@@ -1,6 +1,6 @@
 # Mini Compute Platform — bff 角色独立镜像（平台统一入口（内嵌 Web UI + 反向代理，不提供 gRPC 业务服务））
 # 仅编译并打包本角色二进制；构建上下文为仓库根目录。
-# 说明：internal/bootstrap 引用 base/web 的 go:embed，因此各角色镜像都需要先构建 web/dist。
+# 说明：仅 bff/server 内嵌 Web UI（build tag embed_web），因此保留 Node 构建阶段生成 web/dist。
 FROM node:24-alpine AS web-builder
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
@@ -15,7 +15,7 @@ ARG GOPROXY=https://goproxy.cn,direct
 RUN GOPROXY=${GOPROXY} go mod download
 COPY . .
 COPY --from=web-builder /src/web/dist ./web/dist
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/bff ./services/bff
+RUN CGO_ENABLED=0 go build -tags embed_web -trimpath -ldflags="-s -w" -o /out/bff ./services/bff
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /out/bff /app/bff

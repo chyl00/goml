@@ -240,3 +240,31 @@ func TestRedisCostAndMonthlyBudgetsWithSoftHook(t *testing.T) {
 		t.Fatalf("monthly token counter = %q err=%v, want 4", v, err)
 	}
 }
+
+// TestRedisCheckRollsBackRPMReservationOnLaterReject 回归：Key RPM 预留成功后，
+// 若后续 TokenBudget / TPMLimit 检查拒绝，必须回滚已占用的 RPM 分钟桶名额。
+func TestRedisCheckRollsBackRPMReservationOnLaterReject(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	ident := gwauth.Identity{APIKeyID: "k-rpm-rb", Project: "proj", RPMLimit: 2, TokenBudget: 1}
+	q, mr := newRedisQuota(t, nil)
+	if err := mr.Set(tokenPrefix+ident.APIKeyID, "1"); err != nil {
+		t.Fatalf("seed token budget: %v", err)
+	}
+	rpmKey := minuteBucket(rpmPrefix, ident.APIKeyID, now)
+	if code, _ := q.Check(ident.APIKeyID, ident, now); code != http.StatusTooManyRequests {
+		t.Fatalf("exhausted token budget must reject after RPM reservation, got %d", code)
+	}
+	if v, err := mr.Get(rpmKey); err != nil || v != "0" {
+		t.Fatalf("rejected request leaked RPM reservation: value=%q err=%v, want 0", v, err)
+	}
+	// 清除失效的 TokenBudget 计数后，两次 RPM 名额应全部可用，第三次才 429。
+	mr.Del(tokenPrefix + ident.APIKeyID)
+	for i := 0; i < 2; i++ {
+		if code, msg := q.Check(ident.APIKeyID, ident, now); code != 0 {
+			t.Fatalf("request %d should pass after rollback: code=%d msg=%q", i+1, code, msg)
+		}
+	}
+	if code, _ := q.Check(ident.APIKeyID, ident, now); code != http.StatusTooManyRequests {
+		t.Fatalf("third request should hit rpm limit, got %d", code)
+	}
+}

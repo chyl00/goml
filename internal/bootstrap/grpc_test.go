@@ -13,6 +13,7 @@ import (
 
 	"base/internal/auth"
 	"base/internal/grpcx"
+	"base/internal/routing"
 )
 
 func TestAuthenticateGRPCInternalToken(t *testing.T) {
@@ -80,5 +81,38 @@ func TestCheckGRPCHealth(t *testing.T) {
 
 	if err := checkGRPCHealth(context.Background(), "test", lis.Addr().String()); err != nil {
 		t.Fatalf("expected health check ok, got %v", err)
+	}
+}
+
+func TestRegisterRoleGRPCServiceMatrix(t *testing.T) {
+	cases := map[string][]string{
+		routing.RoleBFF:        nil,
+		routing.RoleWorker:     nil,
+		routing.RoleIdentity:   {"identity.v1.IdentityService"},
+		routing.RoleTask:       {"task.v1.TaskService"},
+		routing.RoleTraining:   {"training.v1.TrainingService"},
+		routing.RoleModelAsset: {"modelasset.v1.ModelAssetService"},
+		routing.RoleInference:  {"inference.v1.InferenceService", "inference.v1.GatewayService"},
+		routing.RoleIDE:        {"ide.v1.IdeService"},
+		routing.RoleGovernance: {"governance.v1.GovernanceService"},
+		routing.RoleGateway:    {"inference.v1.GatewayService"},
+		routing.RoleAll: {
+			"identity.v1.IdentityService", "task.v1.TaskService", "training.v1.TrainingService",
+			"modelasset.v1.ModelAssetService", "inference.v1.InferenceService", "inference.v1.GatewayService",
+			"ide.v1.IdeService", "governance.v1.GovernanceService",
+		},
+	}
+	for role, want := range cases {
+		srv := grpc.NewServer()
+		registerRoleGRPC(srv, role, nil, nil)
+		info := srv.GetServiceInfo()
+		if len(info) != len(want) {
+			t.Errorf("role %s registered %d services, want %d: %v", role, len(info), len(want), info)
+		}
+		for _, name := range want {
+			if _, ok := info[name]; !ok {
+				t.Errorf("role %s missing service %s", role, name)
+			}
+		}
 	}
 }

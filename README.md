@@ -318,9 +318,9 @@ make test-integration # 集成测试（需 TEST_PG_DSN，未设置自动 SKIP）
 make lint-go         # gofmt + go vet 门禁
 make arch-check       # 架构分层依赖 + 循环依赖 + 重复代码阈值
 make build            # 前端构建（供 go:embed）+ Go 二进制（CGO_ENABLED=0 静态）
-go run ./services/server   # all-in-one 单进程（默认 role=all，8080；需先执行 migrations/*.sql 或连上 PG 后 server -migrate）
-go run ./services/bff      # 微服务模式统一入口（默认 8088；上游地址由 IDENTITY_URL/TASK_URL/... 配置）
-go build ./services/...    # 构建全部角色（server/bff/identity/task/training/modelasset/inference/ide/governance/gateway/worker）
+go run -tags embed_web ./services/server   # all-in-one 单进程（默认 role=all，8080；需先 npm run build 生成 web/dist）
+go run -tags embed_web ./services/bff      # 微服务模式统一入口（默认 8088；上游地址由 IDENTITY_URL/TASK_URL/... 配置）
+go build ./services/...                    # 构建全部角色（server/bff 默认不内嵌 Web UI；需要 UI 时追加 -tags embed_web）
 ```
 
 **数据库迁移**（迁移 SQL 随二进制 `//go:embed` 内嵌，幂等可重复执行）：
@@ -341,7 +341,7 @@ npm test         # vitest 单测
 ```
 
 启动后浏览器访问 **http://localhost:8080/web**（all-in-one 单进程）或 **http://localhost:8088/web**（BFF 微服务模式）即可打开 Web UI 控制台（前端已 go:embed 内嵌进二进制，无需额外部署）。
-开发模式可用 `npm run dev`（vite dev server，代理 `/api/v1` 与 `/web`）。`make build` 目前只产出 `bin/server`（all 兼容），构建全部角色请用 `go build ./services/...` 或直接构建镜像。
+开发模式可用 `npm run dev`（vite dev server，代理 `/api/v1` 与 `/web`）。`make build` 目前只产出 `bin/server`（all 兼容，已带 `-tags embed_web`），构建全部角色请用 `go build ./services/...` 或直接构建镜像；Web UI 只嵌入 `bff` / `server` 两个角色（`embed_web` 构建标签），其余 9 个服务构建不依赖 `web/dist`。
 
 > **当前开发机实际情况**：后端在 WSL Ubuntu 用 Go 1.26 + `vendor/` 开发与测试；Windows 侧 Node 22（CI 使用 Node 24，可在 Windows 侧执行 `npm test` / `npm run build`）；本机 Docker Desktop 未启用 WSL integration 且未启动，因此本地不跑完整 Compose 栈，容器/数据库/监控联调统一在 60 服务器执行。Playwright E2E 不写死内网地址：`E2E_BASE_URL=http://<prod-host>:8088 npm run test:e2e`（默认 `http://localhost:8088`）。
 
