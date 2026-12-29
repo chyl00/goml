@@ -17,6 +17,7 @@ import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
 import ResourceSelect from '@/shared/components/ResourceSelect.vue'
+import LogViewer from '@/shared/components/LogViewer.vue'
 
 const auth = useAuthStore()
 const canWrite = computed(() => auth.hasPermission('training:write'))
@@ -60,6 +61,10 @@ function configValue(config: string | undefined, key: string): string {
   const m = new RegExp(`^\\s*${key}:\\s*(.+?)\\s*$`, 'm').exec(config || '')
   return m ? m[1].replace(/^["']|["']$/g, '') : ''
 }
+function configNumber(config: string | undefined, key: string, fallback: number): number {
+  const n = Number(configValue(config, key))
+  return Number.isFinite(n) && n > 0 ? n : fallback
+}
 const modelNameOptions = computed(() => stringOptions([
   ...llmModels.value.map((m) => m.id),
   ...formOptions.modelNames,
@@ -86,10 +91,10 @@ const checkpointOptions = computed(() => stringOptions([
   ...data.value.map((t: TrainingJob) => t.checkpointS3Uri),
 ]))
 
-// 对齐后端 types.SubmitTrainingReq：id(必填幂等键) / name / modelName / image / workers / gpuPerWorker / config / resume / spot / checkpointS3Uri
+// 对齐后端 types.SubmitTrainingReq：id 由前端自动生成幂等键；config 默认由可视化微调参数生成，仅在手动 YAML 模式下直接使用。
 const defaultTrainingForm = () => ({
-  id: '', name: '', modelName: '', experimentName: '', image: '',
-  workers: 1, gpuPerWorker: 0, config: '', timeoutSeconds: 3600,
+  name: '', modelName: '', experimentName: '', image: '',
+  workers: 1, gpuPerWorker: 0, config: '', customConfig: false, timeoutSeconds: 3600,
   finetuneType: 'lora', baseModel: '', datasetId: '', lr: 0.0002, epochs: 3, batchSize: 8,
   loraRank: 16, loraAlpha: 32, resume: false, spot: false, checkpointS3Uri: '',
 })
@@ -113,10 +118,6 @@ function buildFinetuneYaml(f: ReturnType<typeof defaultTrainingForm>): string {
   return lines.join('\n') + '\n'
 }
 
-function generateConfig() {
-  form.config = buildFinetuneYaml(form)
-}
-
 function finetuneTypeOf(config?: string): string {
   const m = /finetune_type:\s*([a-zA-Z0-9_-]+)/.exec(config || '')
   return m ? m[1].toUpperCase() : '—'
@@ -125,15 +126,17 @@ function finetuneTypeOf(config?: string): string {
 const { modalOpen, submitting, form, open, close, submit: submitForm } = useFormModal(
   defaultTrainingForm,
   async (f) => {
-    const newId = f.id || genId('train')
-    if (!f.config.trim() && f.finetuneType) f.config = buildFinetuneYaml(f)
+    const newId = genId('train')
+    // 手动 YAML 模式才直接采用文本框内容；普通模式始终根据上方可视化参数重新生成，避免旧 YAML 静默覆盖表单修改。
+    const config = f.customConfig ? f.config.trim() : buildFinetuneYaml(f).trim()
+    if (!config) throw new Error('请填写训练配置 YAML，或关闭「手动编辑 YAML」由表单自动生成')
     const overrides = {
       image: f.image,
       modelName: f.modelName,
       experimentName: f.experimentName,
       workers: f.workers,
       gpuPerWorker: f.gpuPerWorker,
-      config: f.config,
+      config,
       timeoutSeconds: f.timeoutSeconds,
       resume: f.resume,
       spot: f.spot,
@@ -144,7 +147,7 @@ const { modalOpen, submitting, form, open, close, submit: submitForm } = useForm
       : await apiPost.createTraining({
         id: newId, name: f.name, modelName: f.modelName, experimentName: f.experimentName,
         image: f.image, workers: f.workers, gpuPerWorker: f.gpuPerWorker,
-        config: f.config, timeoutSeconds: f.timeoutSeconds,
+        config, timeoutSeconds: f.timeoutSeconds,
         resume: f.resume, spot: f.spot, checkpointS3Uri: f.checkpointS3Uri,
       })
     await reload()
@@ -188,17 +191,28 @@ function openModal() {
 }
 
 function openCloneModal(record: TrainingJob) {
+  const cfg = record.config || ''
+  const ft = configValue(cfg, 'finetune_type').toLowerCase()
   cloningFrom.value = record.id
   open({
-    id: '',
     name: record.name ? `${record.name}-clone` : `${record.id}-clone`,
     modelName: record.modelName || '',
     experimentName: record.experimentName || '',
     image: record.image || formOptions.defaultTrainingImage,
     workers: record.workers || 1,
     gpuPerWorker: record.gpuPerWorker || 0,
-    config: record.config || '',
+    config: cfg,
+    // 克隆时原 YAML 可能含自定义字段：默认保留手动模式，并同步解析出的可视参数方便切换。
+    customConfig: Boolean(cfg.trim()),
     timeoutSeconds: record.timeoutSeconds || 3600,
+    finetuneType: finetuneOptions.value.some((o) => o.value === ft) ? ft : 'lora',
+    baseModel: configValue(cfg, 'base_model'),
+    datasetId: configValue(cfg, 'dataset_id'),
+    lr: configNumber(cfg, 'lr', 0.0002),
+    epochs: configNumber(cfg, 'epochs', 3),
+    batchSize: configNumber(cfg, 'batch_size', 8),
+    loraRank: configNumber(cfg, 'lora_rank', 16),
+    loraAlpha: configNumber(cfg, 'lora_alpha', 32),
     resume: Boolean(record.resume),
     spot: Boolean(record.spot),
     checkpointS3Uri: record.checkpointS3Uri || '',
@@ -371,10 +385,7 @@ async function openMonitor(record: TrainingJob) {
         @ok="submitForm"
       >
         <a-form layout="vertical">
-          <a-row :gutter="12">
-            <a-col :span="12"><a-form-item label="作业 ID（可选，留空自动生成）"><a-input v-model:value="form.id" placeholder="auto" /></a-form-item></a-col>
-            <a-col :span="12"><a-form-item label="作业名称" required><a-input v-model:value="form.name" /></a-form-item></a-col>
-          </a-row>
+          <a-form-item label="作业名称" required><a-input v-model:value="form.name" /></a-form-item>
           <a-row :gutter="12">
             <a-col :span="12">
               <a-form-item label="模型名（可搜索选择已有模型或输入新名称）">
@@ -458,17 +469,8 @@ async function openMonitor(record: TrainingJob) {
           <a-row :gutter="12" v-if="form.finetuneType === 'lora' || form.finetuneType === 'qlora'">
             <a-col :span="8"><a-form-item label="LoRA alpha"><a-input-number v-model:value="form.loraAlpha" :min="1" :max="4096" style="width: 100%" /></a-form-item></a-col>
             <a-col :span="16">
-              <a-form-item label="配置生成">
-                <a-button size="small" @click="generateConfig">生成训练配置 YAML</a-button>
+              <a-form-item label="参数说明">
                 <span class="field-hint inline-hint">{{ form.finetuneType === 'qlora' ? 'QLoRA 将自动写入 load_in_4bit: true（4bit 量化基座）' : 'LoRA 仅训练低秩适配器，写入 lora_rank / lora_alpha' }}</span>
-              </a-form-item>
-            </a-col>
-          </a-row>
-          <a-row :gutter="12" v-else>
-            <a-col :span="24">
-              <a-form-item label="配置生成">
-                <a-button size="small" @click="generateConfig">生成训练配置 YAML</a-button>
-                <span class="field-hint inline-hint">微调类型将写入 finetune_type，并作为 MLflow Run tag 上报</span>
               </a-form-item>
             </a-col>
           </a-row>
@@ -495,23 +497,47 @@ async function openMonitor(record: TrainingJob) {
               </a-form-item>
             </a-col>
           </a-row>
-          <a-form-item label="训练配置 YAML（留空提交时按上方微调配置自动生成）">
-            <a-textarea v-model:value="form.config" :rows="6" placeholder="finetune_type: lora&#10;base_model: Qwen/Qwen2.5-7B-Instruct&#10;lr: 0.0002" />
+          <a-form-item label="训练配置">
+            <a-checkbox v-model:checked="form.customConfig">高级：手动编辑训练配置 YAML</a-checkbox>
+            <div class="field-hint" style="margin-top: 4px">
+              关闭时，提交会按上方微调类型、基座模型、数据集和超参数自动生成配置；开启后仅使用下方 YAML，上方微调参数不会写入配置。
+            </div>
+            <a-alert
+              v-if="form.customConfig"
+              type="warning"
+              show-icon
+              style="margin-top: var(--space-2)"
+              message="手动 YAML 模式已开启"
+              description="请确认 YAML 中的 lr、epochs、base_model 等与上方表单保持一致；自定义字段会原样提交。"
+            />
+            <a-textarea
+              v-if="form.customConfig"
+              v-model:value="form.config"
+              :rows="6"
+              class="config-textarea"
+              placeholder="finetune_type: lora&#10;base_model: Qwen/Qwen2.5-7B-Instruct&#10;lr: 0.0002"
+            />
           </a-form-item>
         </a-form>
       </FormModal>
 
-      <a-modal v-model:open="logsOpen" :title="`训练日志（实时流）${currentLogId ? ' · ' + currentLogId : ''}`" :footer="null" width="760px" @cancel="closeLogs()">
-        <div v-if="logWorkerCount > 1 || logRank > 0" class="log-rank-bar">
-          查看 Rank：
-          <a-input-number v-model:value="logRank" :min="0" :max="logWorkerCount - 1" size="small" />
-          <a-button size="small" @click="viewLogs(currentLogId, logRank, logWorkerCount)">切换</a-button>
-        </div>
-        <a-spin v-if="logsLoading" size="small" />
-        <a-alert v-else-if="logsError" :message="logsError" type="error" show-icon :closable="false">
-          <a-button size="small" @click="retryLogs()">重试</a-button>
-        </a-alert>
-        <pre v-else class="code-block" style="max-height: 480px">{{ logs || '(暂无日志)' }}</pre>
+      <a-modal v-model:open="logsOpen" :title="`训练日志（实时流）${currentLogId ? ' · ' + currentLogId : ''}`" :footer="null" width="780px" @cancel="closeLogs()">
+        <LogViewer
+          :logs="logs"
+          :loading="logsLoading"
+          :error="logsError"
+          :filename="`training-${currentLogId || 'job'}-rank-${logRank}-logs.txt`"
+          empty-text="暂无日志输出（任务可能仍在排队）"
+          @retry="retryLogs"
+        >
+          <template v-if="logWorkerCount > 1 || logRank > 0" #toolbar>
+            <div class="log-rank-bar">
+              <span>Worker Rank</span>
+              <a-input-number v-model:value="logRank" :min="0" :max="logWorkerCount - 1" size="small" />
+              <a-button size="small" @click="viewLogs(currentLogId, logRank, logWorkerCount)">切换</a-button>
+            </div>
+          </template>
+        </LogViewer>
       </a-modal>
 
       <a-drawer v-model:open="monitorOpen" title="训练监控 · 指标曲线" :width="640">
@@ -557,7 +583,8 @@ async function openMonitor(record: TrainingJob) {
 </template>
 
 <style scoped>
-.log-rank-bar { margin-bottom: var(--space-2); display: flex; align-items: center; gap: var(--space-2); }
+.log-rank-bar { display: flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-xs); color: var(--mcp-text-muted); }
+.config-textarea { margin-top: var(--space-2); font-family: var(--font-mono); }
 .field-hint { font-size: var(--font-size-2xs); color: var(--mcp-text-muted); line-height: 1.5; }
 .inline-hint { margin-left: var(--space-2); display: inline-block; }
 .cell-muted { color: var(--mcp-text-muted); font-size: var(--font-size-2xs); }

@@ -650,7 +650,9 @@ function explainLine(msg: ChatUiMessage): string {
           </template>
           <a-button type="text" size="small" title="模型与 API 接入信息" aria-label="模型与 API 接入信息"><ApiOutlined aria-hidden="true" /></a-button>
         </a-popover>
-        <a-button type="text" size="small" title="清空对话" aria-label="清空对话" :disabled="messages.length === 0" @click="clearChat"><ClearOutlined aria-hidden="true" /></a-button>
+        <a-popconfirm title="清空当前对话？" ok-text="清空" cancel-text="取消" @confirm="clearChat">
+          <a-button type="text" size="small" title="清空对话" aria-label="清空对话" :disabled="messages.length === 0"><ClearOutlined aria-hidden="true" /></a-button>
+        </a-popconfirm>
         <a-button type="text" size="small" title="参数设置" aria-label="参数设置" :aria-expanded="showSettings" @click="showSettings = !showSettings"><SettingOutlined aria-hidden="true" /></a-button>
       </div>
     </div>

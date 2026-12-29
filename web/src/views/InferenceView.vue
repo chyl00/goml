@@ -113,10 +113,10 @@ function buildAutoscaling(f: AutoFields & { autoscalingEnabled: boolean }): Infe
   }
 }
 
-// 对齐后端 types.SubmitInferenceServiceReq：id(必填幂等键) / name / modelName(必填) / modelVersion / image(k8s 必填) / replicas / autoscaling / env
+// 对齐后端 types.SubmitInferenceServiceReq：id 由前端自动生成幂等键 / name / modelName(必填) / modelVersion / image(k8s 必填) / replicas / autoscaling / env
 const { modalOpen, submitting: formSubmitting, form, open, submit: submitForm } = useFormModal(
   () => ({
-    id: '', name: '', modelName: '', modelVersion: 'v1', modelVersionRef: '', image: '',
+    name: '', modelName: '', modelVersion: 'v1', modelVersionRef: '', image: '',
     replicas: 1, minReplicas: 1, maxReplicas: 1, gpuPerReplica: 1, maxConcurrency: 0,
     autoscalingEnabled: false, ...defaultAutoFields(), env: '',
   }),
@@ -128,7 +128,7 @@ const { modalOpen, submitting: formSubmitting, form, open, submit: submitForm } 
     const minR = Math.max(1, Math.round(Number(f.minReplicas) || 1))
     const maxR = Math.max(minR, Math.round(Number(f.maxReplicas) || minR))
     await apiPost.createInference({
-      id: f.id || genId('infer'),
+      id: genId('infer'),
       name: f.name,
       modelName: f.modelName,
       modelVersion: f.modelVersion.trim() || 'v1',
@@ -514,10 +514,7 @@ function actionKey(id: string, type: string): boolean {
     <template #extra>
       <FormModal v-model:open="modalOpen" title="创建推理服务" :confirm-loading="formSubmitting" :width="560" @ok="submitForm">
         <a-form layout="vertical">
-          <a-row :gutter="12">
-            <a-col :span="12"><a-form-item label="服务 ID（可选，留空自动生成）"><a-input v-model:value="form.id" placeholder="auto" /></a-form-item></a-col>
-            <a-col :span="12"><a-form-item label="服务名"><a-input v-model:value="form.name" placeholder="例如 qwen-chat-prod" /></a-form-item></a-col>
-          </a-row>
+          <a-form-item label="服务名"><a-input v-model:value="form.name" placeholder="例如 qwen-chat-prod" /></a-form-item>
           <a-row :gutter="12">
             <a-col :span="12">
               <a-form-item label="模型名" required>
@@ -692,7 +689,7 @@ function actionKey(id: string, type: string): boolean {
           show-icon
           style="margin-bottom: var(--space-3)"
           :message="`模型 ${canaryModel} 的 Canary 路由实时窗口`"
-          description="灰度权重由模型路由 bindings.canary/weight 控制；错误率或平均延迟超过网关门禁阈值时自动回滚并进入冷却期。"
+          description="灰度权重由网关路由中的 Canary 配置控制；错误率或平均延迟超过网关门禁阈值时自动回滚并进入冷却期。"
         />
         <a-alert v-if="canaryError" type="error" show-icon style="margin-bottom: var(--space-3)" :message="canaryError" />
         <a-alert
@@ -700,7 +697,7 @@ function actionKey(id: string, type: string): boolean {
           type="warning"
           show-icon
           message="当前模型未配置灰度路由"
-          description="在 gateway.models[].bindings 中将目标 provider 标记为 canary: true 并设置权重后，可在此观察灰度窗口统计。"
+          description="请联系管理员在网关路由中为目标 Provider 配置 Canary 权重，之后可在此观察灰度窗口统计。"
         />
         <a-table
           v-if="canaryRows.length"

@@ -37,9 +37,9 @@ async function loadOwners() {
   owners.value = Array.from(candidates)
 }
 
-// 对齐后端 types.CreateProjectReq：id(幂等键) / name / namespace / owner / tokenBudgetDaily / tpmLimit
+// 对齐后端 types.CreateProjectReq：id 由前端自动生成幂等键 / name / namespace / owner / tokenBudgetDaily / tpmLimit
 const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
-  () => ({ id: '', name: '', namespace: '', owner: auth.user?.username || '', tokenBudgetDaily: 0, tpmLimit: 0 }),
+  () => ({ name: '', namespace: '', owner: auth.user?.username || '', tokenBudgetDaily: 0, tpmLimit: 0 }),
   async (f) => {
     const name = f.name.trim()
     if (!name) throw new Error('请输入项目名称')
@@ -52,7 +52,7 @@ const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
     }
     if (!f.owner.trim()) throw new Error('请选择项目负责人')
     await apiPost.createProject({
-      id: f.id.trim() || genId('proj'),
+      id: genId('proj'),
       name,
       namespace,
       owner: f.owner.trim(),
@@ -128,7 +128,6 @@ async function remove(id: string) {
     <template #extra>
       <FormModal v-model:open="modalOpen" title="创建项目" :confirm-loading="submitting" :width="480" @ok="submitForm">
         <a-form layout="vertical">
-          <a-form-item label="项目 ID（可选，留空自动生成）"><a-input v-model:value="form.id" placeholder="auto" /></a-form-item>
           <a-form-item label="名称" required><a-input v-model:value="form.name" /></a-form-item>
           <a-form-item label="K8s Namespace（可选，空则用名称）"><a-input v-model:value="form.namespace" /></a-form-item>
           <a-form-item label="负责人" required>

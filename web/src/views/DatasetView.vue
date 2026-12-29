@@ -4,7 +4,7 @@ import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import message from '@/shared/utils/message'
 import { useAuthStore } from '@/stores/auth'
 import { apiGet, apiPost, apiDel } from '@/shared/api/endpoints'
-import { useList } from '@/shared/composables/useCrud'
+import { useList, useConfirm } from '@/shared/composables/useCrud'
 import { notifyOk, useFormModal } from '@/shared/composables/useFormModal'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatDateTime } from '@/shared/utils/format'
@@ -19,6 +19,7 @@ const auth = useAuthStore()
 const canWrite = computed(() => auth.hasPermission('datasets:write'))
 const canDelete = computed(() => auth.hasPermission('datasets:admin'))
 const { loading, data, error, reload } = useList<Dataset>((limit = 50) => apiGet.datasets(limit))
+const confirm = useConfirm()
 
 // 项目候选：与后端 /projects 可见范围一致，避免手填 projectId 出错。
 const projects = ref<Project[]>([])
@@ -87,19 +88,27 @@ async function submitUpload() {
   }
 }
 
-// ---- 删除 ----
+// ---- 删除（不可恢复，必须二次确认）----
 const deletingId = ref('')
 async function remove(ds: Dataset) {
-  deletingId.value = ds.id
-  try {
-    await apiDel.deleteDataset(ds.id)
-    notifyOk(`已删除数据集 ${ds.name}`)
-    await reload({ limit: 50, silent: true })
-  } catch (e) {
-    message.error(getErrorMessage(e, '删除失败'))
-  } finally {
-    deletingId.value = ''
-  }
+  if (!canDelete.value) return
+  await confirm(
+    '删除数据集',
+    `确定删除数据集「${ds.name}」吗？其全部版本与样本将不可访问，该操作不可恢复。`,
+    async () => {
+      deletingId.value = ds.id
+      try {
+        await apiDel.deleteDataset(ds.id)
+        await reload({ limit: 50, silent: true })
+      } catch (e) {
+        message.error(getErrorMessage(e, '删除失败'))
+        throw e
+      } finally {
+        deletingId.value = ''
+      }
+    },
+    { okText: '删除', successMessage: '数据集已删除' },
+  )
 }
 
 // ---- 版本抽屉 + 样本预览 ----
@@ -112,6 +121,7 @@ const preview = ref<DatasetPreview | null>(null)
 const previewLoading = ref(false)
 const previewOffset = ref(0)
 const previewPageSize = 20
+let previewSeq = 0
 
 const previewColumns = computed(() =>
   (preview.value?.columns ?? []).map((c) => ({ title: c.name, dataIndex: c.name, ellipsis: true })),
@@ -122,6 +132,7 @@ async function openVersions(ds: Dataset) {
   selectedVersion.value = null
   preview.value = null
   previewOffset.value = 0
+  previewSeq += 1
   versionsOpen.value = true
   versionsLoading.value = true
   try {
@@ -134,31 +145,35 @@ async function openVersions(ds: Dataset) {
   }
 }
 
-async function selectVersion(v: DatasetVersion) {
-  selectedVersion.value = v
-  previewOffset.value = 0
+async function loadPreview(v: DatasetVersion, offset: number) {
+  const seq = ++previewSeq
   previewLoading.value = true
   try {
-    preview.value = await apiGet.datasetPreview(v.datasetId, v.version, 0, previewPageSize)
+    const res = await apiGet.datasetPreview(v.datasetId, v.version, offset, previewPageSize)
+    if (seq === previewSeq) preview.value = res
   } catch (e) {
-    message.error(getErrorMessage(e, '加载预览失败'))
+    if (seq === previewSeq) message.error(getErrorMessage(e, '加载预览失败'))
   } finally {
-    previewLoading.value = false
+    if (seq === previewSeq) previewLoading.value = false
   }
 }
 
-async function gotoPreviewPage(offset: number) {
+function selectVersion(v: DatasetVersion) {
+  selectedVersion.value = v
+  previewOffset.value = 0
+  preview.value = null
+  void loadPreview(v, 0)
+}
+
+function gotoPreviewPage(offset: number) {
   const v = selectedVersion.value
   if (!v) return
   previewOffset.value = offset
-  previewLoading.value = true
-  try {
-    preview.value = await apiGet.datasetPreview(v.datasetId, v.version, offset, previewPageSize)
-  } catch (e) {
-    message.error(getErrorMessage(e, '加载预览失败'))
-  } finally {
-    previewLoading.value = false
-  }
+  void loadPreview(v, offset)
+}
+
+function previewRowKey(_record: Record<string, unknown>, index?: number): string {
+  return String(previewOffset.value + (index ?? 0))
 }
 
 const previewTotalPages = computed(() => Math.max(1, Math.ceil((preview.value?.total ?? 0) / previewPageSize)))
@@ -302,7 +317,7 @@ onMounted(() => {
           :data-source="preview.rows"
           :columns="previewColumns"
           :pagination="false"
-          row-key="label"
+          :row-key="previewRowKey"
           size="small"
         />
         <a-empty v-else-if="!previewLoading" description="该版本无预览数据" />

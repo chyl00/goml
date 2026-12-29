@@ -87,17 +87,12 @@ function onTypeChange() {
   form.targetIds = []
 }
 
-// 创建导出：ID 可留空由后端生成；targetIds 改为多选已有模型版本/实验数据，避免手填 ID 出错。
+// 创建导出：ID 由后端自动生成；targetIds 多选已有模型版本/实验数据，避免手填 ID 出错。
 const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
-  () => ({ id: '', type: 'model_version', targetIds: [] as string[], format: 'zip', destPath: '', projectId: '' }),
+  () => ({ type: 'model_version', targetIds: [] as string[], format: 'zip', destPath: '', projectId: '' }),
   async (f) => {
-    const id = f.id.trim()
-    if (id && !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
-      throw new Error('导出 ID 仅支持字母、数字、下划线和短横线，长度 1–64')
-    }
     if (!f.targetIds.length) throw new Error('请至少选择一个导出目标')
     const job = await apiPost.createExport({
-      id: id || undefined,
       type: f.type,
       targetIds: f.targetIds,
       format: f.format,
@@ -209,7 +204,6 @@ onMounted(() => {
             message="从已有模型版本/实验数据中搜索并多选目标；模型版本与实验数据页面勾选后也可一键导出。导出完成后在列表点击「下载归档」。"
             style="margin-bottom: var(--space-3)"
           />
-          <a-form-item label="导出 ID（可选，留空自动生成）"><a-input v-model:value="form.id" placeholder="自动" /></a-form-item>
           <a-form-item label="导出类型" required>
             <ResourceSelect v-model:value="form.type" :options="exportTypeOptions" :allow-clear="false" @change="onTypeChange" />
           </a-form-item>

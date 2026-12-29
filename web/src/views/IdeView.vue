@@ -29,6 +29,7 @@ import { mergeOptions, stringOptions, useFormOptions } from '@/shared/composable
 import IdeFileTree from '@/shared/components/ide/IdeFileTree.vue'
 import DiffViewer from '@/shared/components/ide/DiffViewer.vue'
 import AiAssistantPanel from '@/shared/components/ide/AiAssistantPanel.vue'
+import LogViewer from '@/shared/components/LogViewer.vue'
 
 // CodeMirror 6 及语言包按需异步加载：避免进入 IDE 首屏就下载编辑器大 chunk。
 const CodeEditor = defineAsyncComponent(() => import('@/shared/components/ide/CodeEditor.vue'))
@@ -155,14 +156,27 @@ function enterRepo() {
   })
 }
 
-function switchRepo(value: unknown) {
-  const next = String(value || '')
-  if (!next || next === repoId.value) return
+function navigateToRepo(next: string) {
   const target = allRepos.value.find((r) => String(r.id) === next)
   router.push({
     path: '/ide',
     query: { repo: next, name: target?.name || next, ...(target?.workspaceId ? { ws: String(target.workspaceId) } : {}) },
   })
+}
+
+async function switchRepo(value: unknown) {
+  const next = String(value || '')
+  if (!next || next === repoId.value) return
+  if (dirtyPaths.value.length === 0) {
+    navigateToRepo(next)
+    return
+  }
+  await confirm(
+    '切换代码仓库',
+    `当前有 ${dirtyPaths.value.length} 个文件未保存，切换仓库后这些修改将丢失。是否继续？`,
+    () => { navigateToRepo(next) },
+    { okText: '放弃修改并切换', successMessage: false },
+  )
 }
 
 const filesOnly = computed(() => files.value.filter((f) => !f.isDir))
@@ -381,9 +395,12 @@ async function closeTab(path: string) {
   const tab = tabs.value.find((t) => t.path === path)
   if (!tab) return
   if (isDirty(tab)) {
-    confirm('关闭未保存的文件', `${path} 有未保存的修改，关闭后将丢失。确认关闭？`, async () => {
-      removeTab(path)
-    })
+    confirm(
+      '关闭未保存的文件',
+      `${path} 有未保存的修改，关闭后将丢失。确认关闭？`,
+      async () => { removeTab(path) },
+      { okText: '关闭', successMessage: false },
+    )
     return
   }
   removeTab(path)
@@ -1862,20 +1879,15 @@ function goRepos() {
     </a-drawer>
 
     <!-- 训练日志弹窗 -->
-    <a-modal v-model:open="logsOpen" :title="`训练日志 · ${logsJobId}`" width="880" :footer="null" centered @cancel="closeLogs">
-      <div class="log-toolbar">
-        <span class="log-url">/api/v1/training-jobs/{{ logsJobId }}/logs?rank=0</span>
-        <div>
-          <a-button size="small" :loading="logsLoading" @click="retryLogs">重试</a-button>
-          <a-button size="small" style="margin-left: var(--space-1-5)" @click="closeLogs">关闭</a-button>
-        </div>
-      </div>
-      <a-alert v-if="logsError" type="error" show-icon :message="logsError" style="margin-bottom: var(--space-2)" />
-      <div class="log-box">
-        <div v-if="logsLoading && !logs" class="log-empty">正在连接日志流…</div>
-        <pre v-else-if="logs">{{ logs }}</pre>
-        <div v-else class="log-empty">暂无日志输出（任务可能仍在排队）</div>
-      </div>
+    <a-modal v-model:open="logsOpen" :title="`训练日志 · ${logsJobId || '训练任务'}`" width="880" :footer="null" centered @cancel="closeLogs">
+      <LogViewer
+        :logs="logs"
+        :loading="logsLoading"
+        :error="logsError"
+        :filename="`training-${logsJobId || 'job'}-logs.txt`"
+        empty-text="暂无日志输出（任务可能仍在排队）"
+        @retry="retryLogs"
+      />
     </a-modal>
 
     <!-- 差异对比抽屉 -->
@@ -2131,11 +2143,6 @@ function goRepos() {
 .detail-section-title { font-size: var(--font-size-xs); font-weight: 600; color: var(--mcp-text-secondary); margin-bottom: var(--space-1); }
 .json-pre { margin: 0; padding: var(--space-2-25) var(--space-2-5); background: var(--mcp-text-strong); color: var(--mcp-border-subtle); border-radius: 7px; font-size: var(--font-size-11-5); line-height: 1.55; overflow-x: auto; max-height: 220px; font-family: 'JetBrains Mono', Consolas, monospace; }
 
-.log-toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--space-2); gap: var(--space-2); }
-.log-url { font-size: var(--font-size-xs); color: var(--mcp-text-muted); font-family: monospace; }
-.log-box { background: var(--mcp-canvas); border-radius: 8px; padding: var(--space-3); min-height: 260px; max-height: 56vh; overflow: auto; }
-.log-box pre { margin: 0; color: var(--mcp-border-subtle); font-size: var(--font-size-xs); line-height: 1.55; white-space: pre-wrap; word-break: break-word; font-family: 'JetBrains Mono', Consolas, monospace; }
-.log-empty { color: var(--mcp-border-strong); font-size: var(--font-size-12-5); padding: var(--space-5) 0; text-align: center; }
 
 .quick-list { margin-top: var(--space-2); max-height: 380px; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-0-5); }
 .quick-empty { padding: var(--space-5); text-align: center; font-size: var(--font-size-12-5); color: var(--mcp-text-muted); }
@@ -2189,6 +2196,5 @@ function goRepos() {
   .bottom-panel { height: 200px; }
   .detail-grid { grid-template-columns: 1fr; }
   .empty-actions { flex-wrap: wrap; justify-content: center; }
-  .log-toolbar { flex-wrap: wrap; }
 }
 </style>

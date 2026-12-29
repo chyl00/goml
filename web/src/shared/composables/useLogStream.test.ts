@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
     onMessage: (f: { data: string }) => void
     onError: (e: { message: string }) => void
     onOpen: () => void
+    onClose: () => void
   },
   open: vi.fn(),
   close: vi.fn(),
@@ -18,7 +19,7 @@ vi.mock('./useSSEStream', () => ({
   },
 }))
 
-import { useLogStream } from './useLogStream'
+import { MAX_LOG_CHARS, useLogStream } from './useLogStream'
 
 describe('useLogStream', () => {
   it('start 打开并清空状态，消息累积与错误/重试/关闭清理正常', async () => {
@@ -41,9 +42,24 @@ describe('useLogStream', () => {
     expect(s.logs.value).toBe('')
     expect(mocks.open).toHaveBeenCalledTimes(2)
 
+    // 正常关闭/流结束：from loading 状态收敛，不残留加载动画
+    s.loading.value = true
+    mocks.opts!.onClose()
+    expect(s.loading.value).toBe(false)
+
     s.close()
     await nextTick()
     expect(s.open.value).toBe(false)
     expect(mocks.close).toHaveBeenCalled()
+  })
+
+  it('日志过长时截断旧内容并保留尾部与提示', () => {
+    const s = useLogStream()
+    s.start('/api/v1/tasks/t1/logs')
+    mocks.opts!.onMessage({ data: 'a'.repeat(MAX_LOG_CHARS + 256) })
+    mocks.opts!.onMessage({ data: 'latest-line' })
+    expect(s.logs.value.startsWith('[日志过长，已截断较早内容')).toBe(true)
+    expect(s.logs.value.endsWith('latest-line\n')).toBe(true)
+    expect(s.logs.value.length).toBeLessThan(MAX_LOG_CHARS + 128)
   })
 })

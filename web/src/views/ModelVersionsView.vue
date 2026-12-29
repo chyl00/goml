@@ -121,18 +121,17 @@ function jsonOrUndefined(text: string): Record<string, unknown> | undefined {
   return text.trim() ? parseJsonField(text) as Record<string, unknown> : undefined
 }
 
-// 注册版本：ID / 版本号留空由后端自动生成；本地权重路径自动归档并计算 SHA256；
+// 注册版本：ID / 版本号由系统自动生成；本地权重路径自动归档并计算 SHA256；
 // 消融组内未填写 ablationVars 时后端自动相对基线计算差异。
 const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
   () => ({
-    id: '', modelName: '', version: '', trainingJobId: '', weightPath: '',
+    modelName: '', version: '', trainingJobId: '', weightPath: '',
     metrics: '', hyperparams: '', ablationGroup: '', ablationVars: '',
     baselineVersionId: '', experimentBatch: '', iteration: undefined as number | undefined,
     experimenter: '', description: '', projectId: '',
   }),
   async (f) => {
     const payload: CreateModelVersionReq = {
-      id: f.id.trim() || undefined,
       modelName: f.modelName.trim(),
       version: f.version.trim() || undefined,
       trainingJobId: f.trainingJobId || undefined,
@@ -369,7 +368,7 @@ onMounted(() => {
           <a-alert
             type="info"
             show-icon
-            message="ID 与版本号可留空，由后端自动生成唯一版本标识；填写本地权重路径后会自动归档并记录 SHA256。"
+            message="版本号可留空，由系统自动生成；填写本地权重路径后会自动归档并记录 SHA256。"
             style="margin-bottom: var(--space-3)"
           />
           <a-row :gutter="12">
@@ -387,8 +386,7 @@ onMounted(() => {
             <a-col :span="12"><a-form-item label="版本号（留空自动生成 vN）"><a-input v-model:value="form.version" placeholder="自动" /></a-form-item></a-col>
           </a-row>
           <a-row :gutter="12">
-            <a-col :span="8"><a-form-item label="版本 ID（可选）"><a-input v-model:value="form.id" placeholder="自动" /></a-form-item></a-col>
-            <a-col :span="8">
+            <a-col :span="12">
               <a-form-item label="消融实验组">
                 <a-auto-complete
                   v-model:value="form.ablationGroup"
@@ -399,7 +397,7 @@ onMounted(() => {
                 />
               </a-form-item>
             </a-col>
-            <a-col :span="8">
+            <a-col :span="12">
               <a-form-item label="实验人">
                 <a-auto-complete
                   v-model:value="form.experimenter"

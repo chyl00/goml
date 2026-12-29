@@ -37,6 +37,10 @@ const modalWidth = computed(() => clampToViewport(parseWidth(props.width, 560), 
     :width="modalWidth"
     :ok-text="okText"
     :cancel-text="cancelText"
+    :mask-closable="!confirmLoading"
+    :keyboard="!confirmLoading"
+    :closable="!confirmLoading"
+    :cancel-button-props="{ disabled: !!confirmLoading }"
     centered
     wrap-class-name="app-form-modal"
     @update:open="emit('update:open', $event)"

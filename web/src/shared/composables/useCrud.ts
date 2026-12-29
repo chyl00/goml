@@ -46,19 +46,35 @@ export function useList<T>(fetcher: (limit?: number) => Promise<T[]>) {
   return { loading, data, error, reload }
 }
 
+export interface ConfirmOptions {
+  okText?: string
+  cancelText?: string
+  /** 危险操作样式，默认 true；纯提示型确认（如放弃未保存修改）可设为 false */
+  danger?: boolean
+  /** 成功后提示文案；传 false 不弹成功 toast（例如仅关闭标签或切换页面） */
+  successMessage?: string | false
+}
+
 // 高危操作二次确认（删除/取消等）
 export function useConfirm() {
-  return async function confirm(title: string, content: string, fn: () => Promise<boolean | void> | boolean | void) {
+  return async function confirm(
+    title: string,
+    content: string,
+    fn: () => Promise<boolean | void> | boolean | void,
+    options: ConfirmOptions = {},
+  ) {
     const { default: Modal } = await import('ant-design-vue/es/modal')
     Modal.confirm({
       title,
       content,
-      okText: '确认',
-      cancelText: '取消',
-      okButtonProps: { danger: true },
+      okText: options.okText ?? '确认',
+      cancelText: options.cancelText ?? '取消',
+      okButtonProps: { danger: options.danger !== false },
       onOk: async () => {
         const ok = await fn()
-        if (ok !== false) message.success('操作成功')
+        if (ok !== false && options.successMessage !== false) {
+          message.success(options.successMessage ?? '操作成功')
+        }
       },
     })
   }

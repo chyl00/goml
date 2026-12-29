@@ -298,7 +298,7 @@ const compareRows = computed(() => {
       </a-alert>
 
       <div v-else-if="!data.models.length" class="empty-panel">
-        <a-empty description="模型目录为空：请先在网关配置中注册模型与 Provider（configs/config.yml 的 gateway.models）">
+        <a-empty description="模型目录为空：请联系管理员在网关配置中注册模型与 Provider">
           <a-button type="primary" @click="reload()">重新加载</a-button>
         </a-empty>
       </div>

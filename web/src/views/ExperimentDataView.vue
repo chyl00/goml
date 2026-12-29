@@ -184,17 +184,16 @@ function jsonOrUndefined(text: string): Record<string, unknown> | undefined {
   return text.trim() ? parseJsonField(text) as Record<string, unknown> : undefined
 }
 
-// 创建实验数据：ID / dataVersion 留空由后端自动生成；关联模型版本时自动补齐权重/超参数/批次等并写入关系映射。
+// 创建实验数据：ID 自动生成，dataVersion 可留空；关联模型版本时自动补齐权重/超参数/批次等并写入关系映射。
 const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
   () => ({
-    id: '', dataVersion: '', sourceDataset: '', sourceDatasetVersion: '',
+    dataVersion: '', sourceDataset: '', sourceDatasetVersion: '',
     modelVersionId: '', weightPath: '', hyperparams: '', trainingEnv: '',
     experimenter: '', metrics: '', experimentBatch: '', trainingJobId: '',
     codeVersion: '', description: '', projectId: '',
   }),
   async (f) => {
     const payload: CreateExperimentDataReq = {
-      id: f.id.trim() || undefined,
       dataVersion: f.dataVersion.trim() || undefined,
       sourceDataset: f.sourceDataset.trim() || undefined,
       sourceDatasetVersion: f.sourceDatasetVersion.trim() || undefined,
@@ -394,13 +393,12 @@ onMounted(() => {
           <a-alert
             type="info"
             show-icon
-            message="ID 与数据版本可留空自动生成；选择关联模型版本后，权重路径/超参数/批次等留空项会自动从模型版本补齐，并写入全链路关系映射。"
+            message="数据版本可留空自动生成；选择关联模型版本后，权重路径/超参数/批次等留空项会自动从模型版本补齐，并写入全链路关系映射。"
             style="margin-bottom: var(--space-3)"
           />
           <a-row :gutter="12">
-            <a-col :span="8"><a-form-item label="数据 ID（可选）"><a-input v-model:value="form.id" placeholder="自动" /></a-form-item></a-col>
-            <a-col :span="8"><a-form-item label="数据版本（可选）"><a-input v-model:value="form.dataVersion" placeholder="自动 dv-N" /></a-form-item></a-col>
-            <a-col :span="8">
+            <a-col :span="12"><a-form-item label="数据版本（可选）"><a-input v-model:value="form.dataVersion" placeholder="自动 dv-N" /></a-form-item></a-col>
+            <a-col :span="12">
               <a-form-item label="实验人">
                 <a-auto-complete
                   v-model:value="form.experimenter"

@@ -11,6 +11,7 @@ import type { InferenceService, LLMModel, LLMProvider, PlaygroundResp } from '@/
 import { useAuthStore } from '@/stores/auth'
 import { MAX_PERSISTED_ROUNDS, usePlaygroundStore, type PlaygroundChatMessage } from '@/stores/playground'
 import { useSSEStream, type SSEFrame } from '@/shared/composables/useSSEStream'
+import { useConfirm } from '@/shared/composables/useCrud'
 import {
   parsePlaygroundDelta, parsePlaygroundDone, parsePlaygroundStreamError,
 } from '@/shared/utils/playgroundStream'
@@ -36,6 +37,7 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const store = usePlaygroundStore()
+const confirm = useConfirm()
 const userKey = computed(() => auth.user?.username || 'guest')
 watch(userKey, (username) => store.hydrate(username), { immediate: true })
 
@@ -251,11 +253,18 @@ function selectModel(id: string) {
   syncQueryModel()
 }
 
-function clearConversation() {
+async function clearConversation() {
   if (sending.value) return
-  store.clearConversation(selectedModelId.value)
-  lastMeta.value = null
-  sendError.value = ''
+  await confirm(
+    '清空对话',
+    '确定清空与当前模型的全部对话记录吗？该操作不可恢复。',
+    () => {
+      store.clearConversation(selectedModelId.value)
+      lastMeta.value = null
+      sendError.value = ''
+    },
+    { okText: '清空', successMessage: false },
+  )
 }
 
 async function scrollToBottom() {

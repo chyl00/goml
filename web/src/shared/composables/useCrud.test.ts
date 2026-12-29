@@ -107,4 +107,20 @@ describe('useConfirm', () => {
     expect(fn).toHaveBeenCalled()
     expect(message.success).not.toHaveBeenCalled()
   })
+
+  it('支持自定义按钮文案、成功提示与关闭成功 toast', async () => {
+    const confirm = useConfirm()
+    const fn = vi.fn()
+    await confirm('清空对话', '确定清空？', fn, { okText: '清空', successMessage: false })
+    const calls = (Modal.confirm as ReturnType<typeof vi.fn>).mock.calls
+    const opts = calls[calls.length - 1][0] as {
+      okText: string
+      onOk: () => Promise<void>
+    }
+    expect(opts.okText).toBe('清空')
+    vi.mocked(message.success).mockClear()
+    await opts.onOk()
+    expect(fn).toHaveBeenCalled()
+    expect(message.success).not.toHaveBeenCalled()
+  })
 })

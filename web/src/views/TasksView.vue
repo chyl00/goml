@@ -15,7 +15,7 @@ import type { Task } from '@/shared/types'
 import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
-import ResourceSelect from '@/shared/components/ResourceSelect.vue'
+import LogViewer from '@/shared/components/LogViewer.vue'
 
 const { loading, data, error, reload } = useList(apiGet.tasks)
 const confirm = useConfirm()
@@ -25,7 +25,6 @@ const { options: formOptions } = useFormOptions()
 const acting = ref(false)
 
 const currentUser = computed(() => auth.user?.username || '')
-const submitterOptions = computed(() => stringOptions([currentUser.value, ...formOptions.submitters]))
 // 镜像候选：后端配置默认镜像 + 历史训练/推理/任务镜像；仍保留输入框以支持拉取新镜像。
 const imageOptions = computed(() => mergeOptions(
   [{ value: formOptions.defaultTrainingImage, label: `${formOptions.defaultTrainingImage}（默认训练镜像）` }],
@@ -39,10 +38,8 @@ const concurrencyOptions = computed(() => stringOptions([
 
 const { modalOpen, submitting, form, open, close, submit: submitForm } = useFormModal(
   () => ({
-    id: '',
     image: '',
     command: '',
-    submitter: '',
     timeoutSeconds: 3600,
     concurrencyGroup: 'default',
   }),
@@ -53,11 +50,12 @@ const { modalOpen, submitting, form, open, close, submit: submitForm } = useForm
     const command = splitCommandLine(f.command)
     if (!command.length) throw new Error('请输入启动命令')
     const created = await apiPost.createTask({
-      ...f,
-      id: f.id.trim() || genId('task'),
+      id: genId('task'),
       image,
-      submitter: currentUser.value || f.submitter,
       command,
+      submitter: currentUser.value,
+      timeoutSeconds: f.timeoutSeconds,
+      concurrencyGroup: f.concurrencyGroup,
     })
     invalidateFormOptions()
     await reload()
@@ -70,7 +68,6 @@ function openTask() {
   if (!canWrite.value) return
   open()
   if (!form.image) form.image = formOptions.defaultTrainingImage
-  form.submitter = currentUser.value || form.submitter
 }
 
 const {
@@ -82,6 +79,7 @@ const {
   close: closeLogs,
   retry: retryLogs,
 } = useLogStream()
+const currentLogId = ref('')
 
 onMounted(reload)
 // 有非终态任务时每 4s 静默刷新（不闪 loading）；全部终态自动停
@@ -103,6 +101,7 @@ async function cancel(id: string) {
 }
 
 function viewLogs(id: string) {
+  currentLogId.value = id
   startLogs(apiStreamUrl.taskLogs(id))
 }
 </script>
@@ -151,7 +150,6 @@ function viewLogs(id: string) {
     <template #extra>
       <FormModal v-model:open="modalOpen" title="提交任务" :confirm-loading="submitting" :width="560" @ok="submitForm">
         <a-form layout="vertical">
-          <a-form-item label="任务 ID（可选，留空自动生成）"><a-input v-model:value="form.id" placeholder="auto" /></a-form-item>
           <a-form-item label="镜像（可搜索选择已有镜像或直接输入）" required>
             <a-auto-complete
               v-model:value="form.image"
@@ -169,14 +167,6 @@ function viewLogs(id: string) {
               style="width: 100%"
             />
           </a-form-item>
-          <a-form-item label="提交人（自动取当前登录用户）">
-            <ResourceSelect
-              :value="currentUser || form.submitter"
-              :options="submitterOptions"
-              placeholder="当前登录用户"
-              disabled
-            />
-          </a-form-item>
           <a-form-item label="超时（秒）"><a-input-number v-model:value="form.timeoutSeconds" :min="1" style="width: 100%" /></a-form-item>
           <a-form-item label="并发分组（可选择已有分组或直接输入）">
             <a-auto-complete
@@ -189,12 +179,15 @@ function viewLogs(id: string) {
         </a-form>
       </FormModal>
 
-      <a-modal v-model:open="logsOpen" title="任务日志（实时流）" :footer="null" width="720px" @cancel="closeLogs()">
-        <a-spin v-if="logsLoading" size="small" />
-        <a-alert v-else-if="logsError" :message="logsError" type="error" show-icon :closable="false">
-          <a-button size="small" @click="retryLogs()">重试</a-button>
-        </a-alert>
-        <pre v-else class="code-block" style="max-height: 480px">{{ logs || '(暂无日志)' }}</pre>
+      <a-modal v-model:open="logsOpen" :title="`任务日志（实时流）${currentLogId ? ' · ' + currentLogId : ''}`" :footer="null" width="760px" @cancel="closeLogs()">
+        <LogViewer
+          :logs="logs"
+          :loading="logsLoading"
+          :error="logsError"
+          :filename="`task-${currentLogId || 'job'}-logs.txt`"
+          empty-text="暂无日志输出（任务可能仍在排队）"
+          @retry="retryLogs"
+        />
       </a-modal>
     </template>
   </ListPage>
