@@ -20,6 +20,7 @@ import (
 	"base/internal/store"
 	"base/internal/svc"
 	"base/internal/types"
+	"base/internal/util"
 )
 
 // ErrAIProviderNotFound 用户自定义 API 模型不存在或不属于当前用户。
@@ -54,7 +55,7 @@ func (l *AIProviderLogic) Create(owner string, req types.AIProviderReq) (*types.
 	if l.svcCtx.AIProviders == nil {
 		return nil, fmt.Errorf("%w: ai provider store not initialized", ErrAIUnavailable)
 	}
-	name, baseURL, modelName, err := validateAIProviderReq(req, true)
+	name, baseURL, modelName, err := validateAIProviderReq(req, true, l.svcCtx.Config.Gateway.AllowPrivateEndpoints)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +91,7 @@ func (l *AIProviderLogic) Update(owner string, id int64, req types.AIProviderReq
 		}
 		return nil, err
 	}
-	name, baseURL, modelName, err := validateAIProviderReq(req, false)
+	name, baseURL, modelName, err := validateAIProviderReq(req, false, l.svcCtx.Config.Gateway.AllowPrivateEndpoints)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +130,7 @@ func (l *AIProviderLogic) Delete(owner string, id int64) error {
 	return err
 }
 
-func validateAIProviderReq(req types.AIProviderReq, requireKey bool) (name, baseURL, modelName string, err error) {
+func validateAIProviderReq(req types.AIProviderReq, requireKey, allowPrivate bool) (name, baseURL, modelName string, err error) {
 	name = strings.TrimSpace(req.Name)
 	if name == "" || len([]rune(name)) > 64 {
 		return "", "", "", fmt.Errorf("%w: 模型名称不能为空且不超过 64 个字符", ErrInvalidArgument)
@@ -138,9 +139,16 @@ func validateAIProviderReq(req types.AIProviderReq, requireKey bool) (name, base
 	if baseURL == "" || len(baseURL) > 512 {
 		return "", "", "", fmt.Errorf("%w: Base URL 不能为空且不超过 512 个字符", ErrInvalidArgument)
 	}
+	// 兼容用户粘贴完整 /chat/completions 地址：统一还原为 Base URL，调用时再拼接路径。
+	for strings.HasSuffix(strings.ToLower(baseURL), "/chat/completions") {
+		baseURL = strings.TrimRight(baseURL[:len(baseURL)-len("/chat/completions")], "/")
+	}
 	u, parseErr := url.Parse(baseURL)
 	if parseErr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", "", "", fmt.Errorf("%w: Base URL 必须是 http(s)://host 形式的合法地址", ErrInvalidArgument)
+	}
+	if err := util.ValidateEndpointURL(baseURL, allowPrivate); err != nil {
+		return "", "", "", fmt.Errorf("%w: Base URL 不被允许: %v", ErrInvalidArgument, err)
 	}
 	modelName = strings.TrimSpace(req.Model)
 	if modelName == "" || len([]rune(modelName)) > 128 || strings.ContainsAny(modelName, "\r\n\t") {
@@ -262,7 +270,12 @@ func (l *AIAssistLogic) callCustomProvider(ctx context.Context, provider *store.
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 
 	start := time.Now()
-	client := &http.Client{}
+	allowPrivate := l.svcCtx.Config.Gateway.AllowPrivateEndpoints
+	// 存储的历史 Base URL 在每次调用前按当前策略复验，并通过安全客户端在建连阶段再次校验实际 IP。
+	if err := util.ValidateEndpointURL(provider.BaseURL, allowPrivate); err != nil {
+		return nil, fmt.Errorf("%w: 自定义模型 endpoint 不被允许: %v", ErrInvalidArgument, err)
+	}
+	client := util.NewSafeHTTPClient(30*time.Second, allowPrivate)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("custom model request failed: %v", sanitizeUpstreamError(err, apiKey))
