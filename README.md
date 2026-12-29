@@ -73,7 +73,7 @@ compute-bff :8088  （内嵌 Web UI /web/；按路由前缀反向代理，不访
 
 - **单仓库多角色**：`services/{bff,identity,task,training,modelasset,inference,ide,governance,gateway,worker}` 各自独立目录（`main.go` + 专属 `grpcserver/`）；`services/server` 保留 `-role=all` 单进程兼容模式（本地开发/排障）。每个领域服务与 gateway 同时监听 HTTP `:8080` 与 gRPC `:9090`（`GRPC_ADDR` 可配，`off` 关闭）。
 - **路由单一事实源**：`internal/routing.ClassifyPath` 统一决定 BFF 转发目标与各角色路由注册，每个领域服务只注册归属自己的业务路由；服务间共享 PostgreSQL `compute` 库按表归属划分，尚未拆库。
-- **统一镜像**：`deployments/Dockerfile.runtime` 一次编译全部角色二进制到 `/app/*`，默认 entrypoint 为 `/app/bff`；生产 compose 用同一镜像 `mini-compute-platform:latest` 以不同 entrypoint 启动 10 个角色容器。
+- **独立镜像**：每个角色在 `services/<role>/Dockerfile` 独立构建，镜像 `mini-compute-platform/<role>:<tag>` 仅包含本角色二进制与配置（BFF 额外内嵌 Web UI）；生产 compose 按角色分别启动 10 个容器，可通过 `BFF_IMAGE_TAG`、`IDENTITY_IMAGE_TAG` 等环境变量单独固定或升级某个服务版本。
 
 **业务执行链路（任务 / 训练 / 推理）**：
 
@@ -349,7 +349,7 @@ npm test         # vitest 单测
 
 ### 60 服务器生产部署
 
-生产单机部署在 **60 服务器**，编排文件 `deployments/docker-compose.prod.yml`，采用 **BFF 统一入口 + 9 个角色服务** 形态：10 个平台容器全部使用同一镜像 `mini-compute-platform:latest`，通过不同 entrypoint 分别运行 `bff/identity/task/training/modelasset/inference/ide/governance/gateway/worker`。平台统一入口为 **8088**（BFF 同时提供 Web UI 与 API 反向代理），各领域服务另映射 8081–8090 便于内网 IP+端口直连和健康检查。部署根目录为 **`/home/<deploy-user>/goproject`**（不要把仓库同步到 `~/goproject/deployments`，否则会形成 `deployments/deployments` 嵌套旧副本）。`.env` 位于部署根下的 `deployments/.env`（权限 600）；Compose 命令统一显式传入 `--env-file deployments/.env`，避免依赖不同 Compose 版本的默认 `.env` 加载位置。生产环境变量必须显式提供，缺失时 compose 直接报错：
+生产单机部署在 **60 服务器**，编排文件 `deployments/docker-compose.prod.yml`，采用 **BFF 统一入口 + 9 个角色服务** 形态：10 个平台容器分别使用独立镜像 `mini-compute-platform/<role>:latest`（由 `services/<role>/Dockerfile` 单独构建），分别运行 `bff/identity/task/training/modelasset/inference/ide/governance/gateway/worker`。平台统一入口为 **8088**（BFF 同时提供 Web UI 与 API 反向代理），各领域服务另映射 8081–8090 便于内网 IP+端口直连和健康检查。部署根目录为 **`/home/<deploy-user>/goproject`**（不要把仓库同步到 `~/goproject/deployments`，否则会形成 `deployments/deployments` 嵌套旧副本）。`.env` 位于部署根下的 `deployments/.env`（权限 600）；Compose 命令统一显式传入 `--env-file deployments/.env`，避免依赖不同 Compose 版本的默认 `.env` 加载位置。生产环境变量必须显式提供，缺失时 compose 直接报错：
 
 ```bash
 # deployments/.env 必需环境变量（示例，chmod 600；模板见 deployments/.env.example）
@@ -367,16 +367,17 @@ DASHSCOPE_API_KEY=
 ARK_API_KEY=
 ```
 
-手动部署 / 迁移（统一使用 `--env-file deployments/.env`；`bff` 是镜像构建服务名，构建产物即全角色共用镜像）：
+手动部署 / 迁移（统一使用 `--env-file deployments/.env`；每个服务使用独立 Dockerfile 与独立镜像标签，可单独构建/升级某个服务）：
 
 ```bash
 cd /home/<deploy-user>/goproject
 # 如从旧单进程部署迁移，先清理旧 compute-server 容器释放 8088 端口
 docker rm -f compute-server 2>/dev/null || true
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis
-docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build bff
-docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps --entrypoint /app/server bff -migrate=all
-docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans \
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build \
+  bff identity task training modelasset inference ide governance gateway worker
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps bff -migrate=all
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans --force-recreate \
   bff identity task training modelasset inference ide governance gateway worker
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana mlflow minio
 ```
@@ -469,9 +470,9 @@ GitHub 托管的 `ubuntu-latest` runner 无法访问内网 `<prod-host>`；deplo
 1. **Fetch source snapshot**：通过 `https://api.github.com/repos/<owner>/<repo>/tarball/<sha>` 下载并解压当前提交源码（失败重试，避免 `actions/checkout` 卡死）；
 2. **Validate + Sync**：校验本机 `docker`、`docker compose v2`、`rsync` 及 `DEPLOY_PATH`（拒绝以 `/deployments` 结尾的旧嵌套路径）；将源码 rsync 到 `$DEPLOY_PATH`（`--delete` 清理陈旧文件；排除 `.env`、`deployments/.prometheus_metrics_token`、`docs/`、`inference/`、`training/`、`bin/` 等）；
 3. **准备指标 token**：从 `.env` 的 `OBSERVABILITY_METRICS_TOKEN` 生成 `deployments/.prometheus_metrics_token`（权限 644，仅本机 Prometheus 容器可读）；为空时给出 warning，`/metrics` 按 fail-closed 保持 403；
-4. **构建镜像 + 迁移**：`up -d --wait postgres redis` → `build bff`（构建全角色统一镜像）→ `run --rm --no-deps --entrypoint /app/server bff -migrate=all`；
-5. **重建 10 个平台容器 + 可观测栈**：清理旧 `compute-server` 后 `up -d --remove-orphans bff identity task training modelasset inference ide governance gateway worker`，再 `up -d --force-recreate prometheus alertmanager grafana mlflow minio`；
-6. **健康检查**：轮询 BFF `http://127.0.0.1:8088/healthz` 与 `/web/`（30 次 × 2s）；各领域服务另有 `/healthz` 可单独检查（如 `curl http://10.105.2.60:8081/healthz`）。
+4. **构建镜像 + 迁移**：`up -d --wait postgres redis` → `build bff identity task training modelasset inference ide governance gateway worker`（按角色分别构建独立镜像）→ `run --rm --no-deps bff -migrate=all`；
+5. **重建 10 个平台容器 + 可观测栈**：清理旧 `compute-server` 后 `up -d --remove-orphans --force-recreate bff identity task training modelasset inference ide governance gateway worker`，再 `up -d --force-recreate prometheus alertmanager grafana mlflow minio`；
+6. **健康检查**：轮询 BFF `http://127.0.0.1:8088/healthz`、`/web/` 与 `/readyz`（下游 gRPC health，30 次 × 2s）；各领域服务另有 `/healthz` 可单独检查（如 `curl http://10.105.2.60:8081/healthz`）。
 
 注意：手动部署时也需要先生成指标 token 文件，否则 Prometheus 无法读取 `credentials_file`：
 
@@ -481,7 +482,7 @@ printf '%s' "$OBSERVABILITY_METRICS_TOKEN" > deployments/.prometheus_metrics_tok
 chmod 644 deployments/.prometheus_metrics_token
 ```
 
-**发布标签（Release，tag 触发）**：`git tag v0.2.0 && git push origin v0.2.0` → [release.yml](.github/workflows/release.yml) 构建多架构镜像（amd64/arm64）推 GHCR + 打包 Helm Chart 推 OCI 仓库 + GitHub Release 附件。
+**发布标签（Release，tag 触发）**：`git tag v0.2.0 && git push origin v0.2.0` → [release.yml](.github/workflows/release.yml) 按 11 个角色构建多架构镜像（amd64/arm64）推 GHCR（`mini-compute-platform/<role>`）+ 打包 Helm Chart 推 OCI 仓库 + GitHub Release 附件。
 
 ```bash
 helm upgrade --install mcp helm/ -n compute --create-namespace
@@ -603,7 +604,8 @@ internal/
   constants/        集中常量（API 前缀 / Redis key / devToken）
 training/           PyTorch 训练项目：train.py / ml_model.py / prepare_dataset.py / config.example.yaml / Dockerfile
 migrations/         46 个 SQL 迁移（40 张表：task / cron / template / sensor / audit / cluster / users / training_job / training_pipeline / inference_service / 网关治理 / dataset / user_ai_provider 等）
-deployments/        Dockerfile.runtime（全角色镜像）/ docker-compose.yml（本地 all-in-one）/ docker-compose.prod.yml（10 角色生产编排）/ CRD / mlflow / Grafana / Prometheus / airflow DAG
+services/<role>/    main.go + grpcserver/ + Dockerfile（每角色独立镜像构建文件）
+deployments/        docker-compose.yml（本地 all-in-one）/ docker-compose.prod.yml（10 角色独立镜像生产编排）/ CRD / mlflow / Grafana / Prometheus / airflow DAG
 inference/          阶段 C 推理后端（mock_server.py：OpenAI 兼容 + SSE + vLLM 风格 /metrics，用于 kind 弹性伸缩/滚动更新验证）
 helm/               Helm Chart（PG / Redis / server / HPA / ServiceMonitor）
 tests/              集成测试（REST API + PG 状态机 + 训练任务/MLflow 降级）

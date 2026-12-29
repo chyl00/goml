@@ -2,7 +2,7 @@
 
 > 状态：清单扫描完成，公共模块抽离已落地（本提交），迁移路线与治理规范见下文。
 >
-> **现行运行架构提示（2026-12-28）**：本文记录的是 0.2.0→0.3.0 时期的代码分层与公共模块治理（逻辑单体阶段），仍作为 `internal/` 分层规范参考；当前生产形态已演进为 **BFF（:8088）+ 7 个领域服务 + gateway + worker** 的单仓库多角色微服务（同一镜像不同 entrypoint，Docker Compose 编排）。角色边界、路由归属、端口、部署与 CI 流程请以 [微服务拆分与数据归属方案](./microservice-split.md) 第 9 节、[README](../README.md) 和 [运维命令手册](./platform-runbook.md) 为准。
+> **现行运行架构提示（2026-12-28）**：本文记录的是 0.2.0→0.3.0 时期的代码分层与公共模块治理（逻辑单体阶段），仍作为 `internal/` 分层规范参考；当前生产形态已演进为 **BFF（:8088）+ 7 个领域服务 + gateway + worker** 的单仓库多角色微服务（每个角色独立 `services/<role>/Dockerfile` 与独立镜像，Docker Compose 编排）。角色边界、路由归属、端口、部署与 CI 流程请以 [微服务拆分与数据归属方案](./microservice-split.md) 第 9 节、[README](../README.md) 和 [运维命令手册](./platform-runbook.md) 为准。
 
 ## 一、重复代码清单与分布统计（扫描结果）
 

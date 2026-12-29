@@ -10,10 +10,14 @@ permissions:
   contents: write # 创建 Release 附件
 
 jobs:
-  # ---- 多架构镜像 ----
+  # ---- 多架构镜像（每个角色独立镜像）----
   image:
-    name: Docker multi-arch image
+    name: Docker multi-arch image (${{ matrix.role }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [server, bff, identity, task, training, modelasset, inference, ide, governance, gateway, worker]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -32,7 +36,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository_owner }}/mini-compute-platform
+          images: ghcr.io/${{ github.repository_owner }}/mini-compute-platform/${{ matrix.role }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -42,7 +46,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: deployments/Dockerfile
+          file: services/${{ matrix.role }}/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

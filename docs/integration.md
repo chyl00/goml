@@ -4,7 +4,7 @@
 本文档面向**接入方**（调用 API 的客户端）与**运维方**（部署配置）。
 线上故障排查见 [故障排查手册](./troubleshooting.md)。
 
-> **运行形态说明**：当前生产部署（60 服务器）采用 **BFF 统一入口（:8088）+ 9 个角色服务**（identity/task/training/modelasset/inference/ide/governance/gateway/worker，同一镜像不同 entrypoint）；本地开发仍可使用 `services/server` all-in-one 单进程（:8080，同时注册全部 gRPC 服务 :9090）。生产端口、直连地址、部署命令与 CI 流程见 [README「60 服务器生产部署」](../README.md#60-服务器生产部署)、[微服务拆分与数据归属方案](./microservice-split.md) 和 [运维命令手册](./platform-runbook.md)。调用方在生产只需访问 BFF 的 `http://<host>:8088`，API 路径与本文档一致。
+> **运行形态说明**：当前生产部署（60 服务器）采用 **BFF 统一入口（:8088）+ 9 个角色服务**（identity/task/training/modelasset/inference/ide/governance/gateway/worker，每个角色独立 Dockerfile 与独立镜像 `mini-compute-platform/<role>`）；本地开发仍可使用 `services/server` all-in-one 单进程（:8080，同时注册全部 gRPC 服务 :9090）。生产端口、直连地址、部署命令与 CI 流程见 [README「60 服务器生产部署」](../README.md#60-服务器生产部署)、[微服务拆分与数据归属方案](./microservice-split.md) 和 [运维命令手册](./platform-runbook.md)。调用方在生产只需访问 BFF 的 `http://<host>:8088`，API 路径与本文档一致。
 
 ---
 
@@ -167,8 +167,8 @@ K8s 连接：服务进程内按 `KUBECONFIG` 环境变量 > `~/.kube/config` > i
 
 ### 3.2 生产部署要点
 
-- 生产使用 `deployments/docker-compose.prod.yml`：同一镜像 `mini-compute-platform:latest` 启动 10 个角色容器；对外统一入口为 BFF `8088`，领域服务端口 8081–8090 仅建议内网/健康检查使用
-- 迁移通过 `--entrypoint /app/server bff -migrate=all` 执行（46 个内嵌迁移，幂等）
+- 生产使用 `deployments/docker-compose.prod.yml`：每个角色使用独立镜像 `mini-compute-platform/<role>:<tag>` 启动 10 个容器（由 `services/<role>/Dockerfile` 构建）；对外统一入口为 BFF `8088`，领域服务端口 8081–8090 仅建议内网/健康检查使用
+- 迁移通过 `docker compose ... run --rm --no-deps bff -migrate=all` 执行（46 个内嵌迁移，幂等）
 - `auth.secret` 必须注入非空——否则任何人可匿名提交；各领域服务仍会独立校验 JWT/RBAC
 - `database.password` / `redis.password` 走环境变量，不进镜像
 - `/metrics` 在生产要求 Bearer token（`OBSERVABILITY_METRICS_TOKEN`，未配置时 fail-closed 403）；Prometheus 通过 `deployments/.prometheus_metrics_token` 认证

@@ -1,9 +1,9 @@
 # 微服务拆分与数据归属方案
 
 - 项目：ML Platform（Go 后端 + Vue 3 WebUI，仓库 `/home/<deploy-user>/goproject/src/base`）
-- 文档版本：v2.1（v2.0 设计稿 + 2026-12-28 P0–P4 物理进程拆分落地记录）
-- 日期：2026-12-28
-- 适用阶段：v2.1 已将单进程模块化单体拆分为「BFF + 7 领域服务 + inference 数据面 gateway + worker」多进程部署（同一镜像多角色入口）；数据仍共用单 PostgreSQL 实例、按表归属单写方
+- 文档版本：v2.2（v2.0 设计稿 + 2026-12-28 P0–P4 物理进程拆分与 gRPC 启用 + 2026-12-29 每角色独立镜像打包部署）
+- 日期：2026-12-29
+- 适用阶段：已将单进程模块化单体拆分为「BFF + 7 领域服务 + inference 数据面 gateway + worker」多进程部署，每角色独立 Dockerfile/镜像/容器；数据仍共用单 PostgreSQL 实例、按表归属单写方
 
 ---
 
@@ -381,7 +381,7 @@
 - **路由单一事实源**：`internal/routing` 定义 7 个领域角色与 `ClassifyPath`；`handler.RegisterRoutesForRole` 按角色只注册归属本域的业务路由、公共 auth 路由（identity）与 `/v1`,`/v2`（gateway）。
 - **BFF 统一入口**：`role=bff` 无状态运行，不访问数据库；内嵌 Web UI（`/web/`），以 `httputil.ReverseProxy` 按 `routing.ClassifyPath` 将 `/api/v1/**` 转发到对应领域服务，`/v1`,`/v2` 转发到 gateway（`FlushInterval=-1` 支持 SSE）；服务地址由 `IDENTITY_URL`/`TASK_URL`/`TRAINING_URL`/`MODELASSET_URL`/`INFERENCE_URL`/`IDE_URL`/`GOVERNANCE_URL`/`GATEWAY_URL` 配置。
 - **worker 独立**：`role=worker` 只跑后台循环与 K8s 控制器，仅暴露 `/healthz` `/readyz`（`:8090` 宿主机端口）。
-- **镜像与编排**：`deployments/Dockerfile.runtime` 一次构建全部角色二进制到 `/app/*`；`deployments/docker-compose.prod.yml` 用同一镜像启动 `bff`、7 个领域服务、`gateway`、`worker`，并映射宿主机端口 8081–8090；Prometheus 抓取全部角色 `/metrics`。
+- **镜像与编排**：每个角色目录提供独立 `services/<role>/Dockerfile`，分别构建 `mini-compute-platform/<role>:<tag>`（镜像内仅含本角色二进制与配置）；`deployments/docker-compose.prod.yml` 按角色独立使用对应镜像启动 10 个容器，并映射宿主机端口 8081–8090；Prometheus 抓取全部角色 `/metrics`。详见 9.8。
 
 ### 9.2 运行角色与直连入口（60 服务器）
 
@@ -410,19 +410,19 @@
 
 - 仍为单 PostgreSQL 库逻辑拆分，未拆库。
 - BFF 的 REST/OpenAI 数据面仍通过 HTTP 反向代理转发（保证对外契约零变更）；gRPC 已在服务端与核心服务间调用启用（见 9.7）。
-- 领域服务共享同一镜像与环境变量；每个进程仍会初始化通用依赖（Redis/K8s/Gateway 客户端），可按需继续瘦身。
+- 各服务已拆分为独立镜像，但仍共用同一份 Go 代码仓库、`vendor/` 与构建上下文（共享 `internal/` 公共层），尚未拆仓/拆库；每个进程仍会初始化通用依赖（Redis/K8s/Gateway 客户端），可按需继续瘦身。
 
 ### 9.5 生产部署与 CI（现行）
 
-- **编排文件**：`deployments/docker-compose.prod.yml`（10 个平台角色服务 + `postgres` / `redis` / `minio` / `mlflow` / `prometheus` / `alertmanager` / `grafana`，可选 `vllm` profile）；镜像由 `deployments/Dockerfile.runtime` 一次构建，全部二进制位于 `/app/*`，默认 entrypoint `/app/bff`，各服务用 `entrypoint: ["/app/<role>"]` 切换角色。
+- **编排文件**：`deployments/docker-compose.prod.yml`（10 个平台角色服务 + `postgres` / `redis` / `minio` / `mlflow` / `prometheus` / `alertmanager` / `grafana`，可选 `vllm` profile）；每个角色使用独立 `services/<role>/Dockerfile` 与独立镜像 `mini-compute-platform/<role>:${<ROLE>_IMAGE_TAG:-latest}`，镜像内置 `ENTRYPOINT ["/app/<role>"]`。
 - **手动部署流程**（部署目录 `/home/<deploy-user>/goproject`）：
   1. `docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis` 拉起数据库/缓存；
-  2. `docker compose ... build bff` 构建全角色统一镜像 `mini-compute-platform:latest`；
-  3. `docker compose ... run --rm --no-deps --entrypoint /app/server bff -migrate=all` 执行内嵌迁移；
-  4. `docker compose ... up -d --remove-orphans bff identity task training modelasset inference ide governance gateway worker` 启动 10 角色；
+  2. `docker compose ... build bff identity task training modelasset inference ide governance gateway worker` 按角色构建 10 个独立镜像；
+  3. `docker compose ... run --rm --no-deps bff -migrate=all` 执行内嵌迁移（BFF 镜像入口支持 `-migrate`）；
+  4. `docker compose ... up -d --remove-orphans --force-recreate bff identity task training modelasset inference ide governance gateway worker` 启动 10 角色；
   5. `docker compose ... up -d --force-recreate prometheus alertmanager grafana mlflow minio` 刷新监控与基础设施；
   6. 健康检查：`http://127.0.0.1:8088/healthz`、`http://127.0.0.1:8088/web/` 以及各角色 `8081–8090/healthz`。
-- **CI/CD**（`.github/workflows/ci.yml`）：`backend-lint`（架构门禁、gofmt、web 构建、go vet、`go build ./services/...`、OpenAPI drift、proto）、`backend-test`（`go test -race ./services/... ./cmd/... ./internal/...`）、`frontend-lint`、`docker-build`（`Dockerfile.runtime` 与 mlflow 镜像）、`deploy`（60 服务器 self-hosted runner）。`deploy` 通过 GitHub API tarball 拉取源码快照（规避 60 直接访问 codeload 超时），rsync 同步时排除 `.git`、`web/node_modules`、`web/dist`、`docs/`、`/inference/`、`/training/`、`deployments/loadtest/`、`bin/`、`deployments/.env` 与 metrics token 文件；随后执行迁移、启动 10 角色并校验 BFF `/healthz`、`/web/` 与 `/readyz`（下游 gRPC health）。
+- **CI/CD**（`.github/workflows/ci.yml`）：`backend-lint`（架构门禁、gofmt、web 构建、go vet、`go build ./services/...`、OpenAPI drift、proto）、`backend-test`（`go test -race ./services/... ./cmd/... ./internal/...`）、`frontend-lint`、`docker-build`（循环构建 11 个角色独立镜像 `mini-compute-platform/<role>:<sha|latest>` 与 mlflow 镜像）、`deploy`（60 服务器 self-hosted runner）。`deploy` 通过 GitHub API tarball 拉取源码快照（规避 60 直接访问 codeload 超时），rsync 同步时排除 `.git`、`web/node_modules`、`web/dist`、`docs/`、`/inference/`、`/training/`、`deployments/loadtest/`、`bin/`、`deployments/.env` 与 metrics token 文件；随后执行迁移、启动 10 角色并校验 BFF `/healthz`、`/web/` 与 `/readyz`（下游 gRPC health）。
 - **监控**：`deployments/prometheus.prod.yml` 单 job `compute-server` 抓取 `bff:8088` 及 8 个领域服务 `:8080`，统一 Bearer token（`deployments/.prometheus_metrics_token`）；`vllm:8000` 为可选 profile job。
 - **验证记录**：60 服务器上 10 个容器（`compute-bff/identity/task/training/modelasset/inference/ide/governance/gateway/worker`）均 Up，对应 `8088/8081/8082/8091/8084/8085/8086/8087/8089/8090` 健康检查全部 200；BFF 统一入口 `http://10.105.2.60:8088/web/` 可访问并已通过管理员登录验证关键 API。
 
@@ -454,5 +454,22 @@
 - **gRPC Server 装配**：`internal/bootstrap/grpc.go` 按角色注册 `gen/` 服务实现与 `grpc.health.v1.Health`，监听 `GRPC_ADDR`（默认 `:9090`，`off` 关闭）；`bootstrap.RunRole` 在 HTTP Server 前启动 gRPC 并随信号优雅停止（`GracefulStop`，5s 超时后 `Stop`）。
 - **鉴权**：统一 unary/stream 拦截器；health 免鉴权；服务间携带 `x-internal-token`（等于 `AUTH_SECRET`，常量时间比较），外部/透传身份使用 `Authorization: Bearer <JWT>` 校验并注入 claims。
 - **实际服务间调用**：worker 训练流水线 `register` 步骤优先经 `modelasset-service.RegisterModelFromRun` 注册 MLflow 模型版本（metadata 携带 `x-internal-token`），失败时记录日志并回退直连 MLflow；BFF `/readyz` 用 `grpcx.NewClient` 并发探活 8 个下游 gRPC health，任一失败返回 503。
-- **部署**：`Dockerfile.runtime` 构建 `./services/<role>`；compose `x-domain-env` 增加 `GRPC_ADDR: ":9090"`、`x-domain-service` 增加 `expose: ["9090"]`（不映射宿主机）；BFF 设置 `GRPC_ADDR: "off"` 与 8 个 `*_GRPC_ADDR` 指向 `<role>:9090`；worker 设置 `MODELASSET_GRPC_ADDR=modelasset:9090`。
+- **部署**：每角色 `services/<role>/Dockerfile` 构建 `./services/<role>` 为独立镜像；compose `x-domain-env` 包含 `GRPC_ADDR: ":9090"`、`x-domain-service` 增加 `expose: ["9090"]`（不映射宿主机）；BFF 设置 `GRPC_ADDR: "off"` 与 8 个 `*_GRPC_ADDR` 指向 `<role>:9090`；worker 设置 `GRPC_ADDR: "off"`、`MODELASSET_GRPC_ADDR=modelasset:9090`。
 - **BFF 仍以 HTTP 反代为主**：本轮保证现有 REST 路径与响应不变；gRPC 承载服务端提供 + worker→modelasset 调用 + 就绪探针，后续可按领域逐步把 BFF 路由切到 gRPC 客户端。
+
+### 9.8 每角色独立镜像打包与部署（2026-12-29）
+
+- **独立 Dockerfile**：`services/{server,bff,identity,task,training,modelasset,inference,ide,governance,gateway,worker}/Dockerfile` 各自构建，仅编译并打包本角色 `/app/<role>`，运行镜像仍为 `distroless/static-debian12:nonroot`，仅包含单个二进制与 `/configs/config.yml`。
+- **镜像标签**：统一仓库前缀 + 角色名：`mini-compute-platform/<role>:<tag>`（如 `mini-compute-platform/bff:latest`、`mini-compute-platform/modelasset:<sha>`）；compose 支持 `BFF_IMAGE_TAG`、`IDENTITY_IMAGE_TAG`、`TASK_IMAGE_TAG`、`TRAINING_IMAGE_TAG`、`MODELASSET_IMAGE_TAG`、`INFERENCE_IMAGE_TAG`、`IDE_IMAGE_TAG`、`GOVERNANCE_IMAGE_TAG`、`GATEWAY_IMAGE_TAG`、`WORKER_IMAGE_TAG` 分别固定或升级某服务版本（默认 `latest`）。
+- **compose 改造**：`deployments/docker-compose.prod.yml` 移除统一镜像与 `entrypoint` 覆盖，每个服务声明自己的 `image` + `build.dockerfile`；worker 不再声明 9090 暴露并显式设置 `GRPC_ADDR=off`；`deployments/docker-compose.yml` 本地 all-in-one 改引用 `services/server/Dockerfile`；删除旧的 `deployments/Dockerfile.runtime` 与 `deployments/Dockerfile`。
+- **CI/Release 改造**：
+  - `.github/workflows/ci.yml` 的 `docker-build` 循环构建 11 个角色镜像（同时打 `<sha>` 与 `latest` 标签）；
+  - `deploy` 在 60 上按角色构建 10 个生产镜像，执行 `run --rm --no-deps bff -migrate=all`，再 `up -d --remove-orphans --force-recreate` 重建平台容器并校验 `/healthz`、`/web/`、`/readyz`；
+  - `.github/workflows/release.yml` 改为角色矩阵，为每个角色推送多架构 GHCR 镜像 `ghcr.io/<owner>/mini-compute-platform/<role>`。
+- **独立升级方式**：修改单个服务后只需重建该镜像并单独重建容器，例如
+  ```bash
+  docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build task
+  docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --no-deps --force-recreate task
+  ```
+  也可在 `.env` 中设置 `TASK_IMAGE_TAG=<tag>` 指向不同版本实现灰度/回滚。
+- **边界**：已实现独立构建、独立镜像与独立容器部署；代码层仍是单仓库（共享 `internal/`、`gen/`、`vendor/` 与构建上下文），每次构建仍需要先产出 `web/dist`（`internal/bootstrap` 对 `base/web` 的 `go:embed` 依赖），尚未拆分为独立代码仓库/Go module。

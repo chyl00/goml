@@ -115,12 +115,16 @@ jobs:
     needs: [backend-lint, frontend-lint]
     steps:
       - uses: actions/checkout@v4
-      - name: Build app image
+      - name: Build service images
         run: |
-          docker build -f deployments/Dockerfile.runtime \
-            -t mini-ml-platform:${{ github.sha }} \
-            -t mini-ml-platform:latest \
-            .
+          set -euo pipefail
+          for role in server bff identity task training modelasset inference ide governance gateway worker; do
+            echo "==> building service image: ${role}"
+            docker build -f "services/${role}/Dockerfile" \
+              -t "mini-compute-platform/${role}:${{ github.sha }}" \
+              -t "mini-compute-platform/${role}:latest" \
+              .
+          done
       - name: Build mlflow image
         run: |
           docker build -f deployments/mlflow/Dockerfile \
@@ -217,20 +221,21 @@ jobs:
             chmod 644 "$TOKEN_FILE"
             echo "::warning::OBSERVABILITY_METRICS_TOKEN is empty in $ENV_FILE; /metrics stays fail-closed (403) until set"
           fi
-      - name: Build server image and apply database migrations
+      - name: Build service images and apply database migrations
         run: |
           set -euo pipefail
           cd "$DEPLOY_PATH"
           docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis
-          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build bff
-          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps --entrypoint /app/server bff -migrate=all
+          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build \
+            bff identity task training modelasset inference ide governance gateway worker
+          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps bff -migrate=all
       - name: Restart platform and monitoring services
         run: |
           set -euo pipefail
           cd "$DEPLOY_PATH"
           # 旧单进程容器 compute-server 会让出 8088 端口；compose --remove-orphans 负责清理旧服务
           docker rm -f compute-server >/dev/null 2>&1 || true
-          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans \
+          docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans --force-recreate \
             bff identity task training modelasset inference ide governance gateway worker
           docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana mlflow minio
       - name: Health check

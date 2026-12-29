@@ -71,14 +71,15 @@ go build ./services/...    # 构建全部角色（server/bff/identity/task/train
 
 ### 方式四：生产微服务部署（Docker Compose，10 角色，现行生产形态）
 
-生产编排 `deployments/docker-compose.prod.yml` 使用同一镜像 `mini-compute-platform:latest`，以不同 entrypoint 启动 10 个角色容器；统一入口为 BFF `http://<host>:8088/web/`（同时代理 `/api/v1/**`、`/v1/**`、`/v2/**`），7 个领域服务 + `gateway` 映射宿主机 8081–8089，`worker` 映射 8090 健康端口。详细端口、地址与 CI 流程见 [README「60 服务器生产部署」](../README.md#60-服务器生产部署)。
+生产编排 `deployments/docker-compose.prod.yml` 为每个角色使用独立 Dockerfile（`services/<role>/Dockerfile`）与独立镜像 `mini-compute-platform/<role>:latest`，分别启动 10 个角色容器；统一入口为 BFF `http://<host>:8088/web/`（同时代理 `/api/v1/**`、`/v1/**`、`/v2/**`），7 个领域服务 + `gateway` 映射宿主机 8081–8089，`worker` 映射 8090 健康端口。详细端口、地址与 CI 流程见 [README「60 服务器生产部署」](../README.md#60-服务器生产部署)。
 
 ```bash
 cd /home/<deploy-user>/goproject
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis
-docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build bff
-docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps --entrypoint /app/server bff -migrate=all
-docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans \
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build \
+  bff identity task training modelasset inference ide governance gateway worker
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps bff -migrate=all
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans --force-recreate \
   bff identity task training modelasset inference ide governance gateway worker
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana mlflow minio
 ```
@@ -352,7 +353,7 @@ util ← 任意层（叶子包，仅标准库）
 ```
 services/server/    all-in-one 兼容入口（默认 role=all；-migrate 执行迁移）
 services/{bff,identity,task,training,modelasset,inference,ide,governance,gateway,worker}/
-                    独立服务目录（main.go + grpcserver/；同一镜像不同 entrypoint）
+                    独立服务目录（main.go + grpcserver/ + Dockerfile 独立镜像）
 internal/
   bootstrap/        角色装配（RunRole）、BFF 静态资源/反向代理、worker 健康端口
   routing/          路由归属单一事实源（ClassifyPath / RegisterRoutesForRole）
@@ -370,7 +371,7 @@ internal/
   util/             公共工具（分页/JSON/请求 ID；准入：≥3 处调用、仅标准库）
 training/           PyTorch 训练项目（train.py / Dockerfile / config 示例）
 migrations/         SQL 迁移（46 个，go:embed 内嵌；40 张表）
-deployments/        Dockerfile.runtime（全角色镜像）/ docker-compose.prod.yml（10 角色）/ CRD / Grafana / Airflow DAG
+deployments/        docker-compose.prod.yml（10 角色独立镜像）/ CRD / Grafana / Airflow DAG
 helm/               Chart（server/PG/Redis/HPA/Alertmanager/PDB/备份/迁移 hook）
 tests/              集成测试（REST + PG 状态机 + 训练降级）
 docs/               本手册 / OpenAPI / 架构方案 / 故障排查

@@ -214,9 +214,10 @@ docker compose -f deployments/docker-compose.yml down -v
 ```bash
 # 生产部署根：/home/<deploy-user>/goproject；.env 位于 deployments/.env
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --wait postgres redis
-docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build bff  # 构建全角色统一镜像
-docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps --entrypoint /app/server bff -migrate=all
-docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans \
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml build \
+  bff identity task training modelasset inference ide governance gateway worker  # 按角色构建独立镜像
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml run --rm --no-deps bff -migrate=all
+docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans --force-recreate \
   bff identity task training modelasset inference ide governance gateway worker
 docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana mlflow minio
 

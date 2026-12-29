@@ -1,4 +1,4 @@
-# Mini ML Platform — 60 服务器完整部署编排（BFF + 9 个角色服务 = 10 平台容器）
+# Mini ML Platform — 60 服务器完整部署编排（BFF + 9 个角色服务 = 10 平台容器，独立镜像独立部署）
 # 用法：docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d
 # 停止：docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml down
 # 直接访问（内网 IP + 端口，无需 SSH 隧道）：
@@ -17,10 +17,10 @@
 
 # 生产环境变量必须显式提供（.env 或 shell），缺失时 compose 直接报错而非回退弱默认值（审计 P1-7）
 
-# ---- 微服务公共锚点：同一镜像，不同 entrypoint 运行不同角色 ----
-x-app-build: &app-build
+# ---- 微服务公共锚点：每个角色使用独立 Dockerfile 与独立镜像标签 ----
+# 可通过 BFF_IMAGE_TAG / IDENTITY_IMAGE_TAG / ... / WORKER_IMAGE_TAG 单独固定或升级某个服务版本。
+x-service-build: &service-build
   context: ..
-  dockerfile: deployments/Dockerfile.runtime
   args:
     GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
 
@@ -57,8 +57,6 @@ x-domain-env: &domain-env
   MLFLOW_TRACKING_URI: http://mlflow:5000
 
 x-domain-service: &domain-service
-  image: mini-compute-platform:latest
-  build: *app-build
   restart: unless-stopped
   depends_on: *domain-depends
   environment: *domain-env
@@ -160,10 +158,11 @@ services:
   # ---- 微服务层：统一入口 BFF + 7 个领域服务 + 推理数据面 + 后台 Worker ----
   # 每个服务直接映射一个宿主机端口，方便内网 IP+端口直连；所有域服务仍校验 JWT/RBAC。
   bff:
-    image: mini-compute-platform:latest
-    build: *app-build
+    image: mini-compute-platform/bff:${BFF_IMAGE_TAG:-latest}
+    build:
+      <<: *service-build
+      dockerfile: services/bff/Dockerfile
     container_name: compute-bff
-    entrypoint: ["/app/bff"]
     environment:
       <<: *domain-env
       ADDR: ":8088"
@@ -207,66 +206,95 @@ services:
 
   identity:
     <<: *domain-service
+    image: mini-compute-platform/identity:${IDENTITY_IMAGE_TAG:-latest}
+    build:
+      <<: *service-build
+      dockerfile: services/identity/Dockerfile
     container_name: compute-identity
-    entrypoint: ["/app/identity"]
     ports:
       - "8081:8080" # 身份与 RBAC 服务 http://10.105.2.60:8081/healthz
 
   task:
     <<: *domain-service
+    image: mini-compute-platform/task:${TASK_IMAGE_TAG:-latest}
+    build:
+      <<: *service-build
+      dockerfile: services/task/Dockerfile
     container_name: compute-task
-    entrypoint: ["/app/task"]
     ports:
       - "8082:8080" # 任务调度服务
 
   training:
     <<: *domain-service
+    image: mini-compute-platform/training:${TRAINING_IMAGE_TAG:-latest}
+    build:
+      <<: *service-build
+      dockerfile: services/training/Dockerfile
     container_name: compute-training
-    entrypoint: ["/app/training"]
     ports:
       - "8091:8080" # 训练作业与流水线服务（8083 在 60 上被其他宿主服务占用，改用 8091）
 
   modelasset:
     <<: *domain-service
+    image: mini-compute-platform/modelasset:${MODELASSET_IMAGE_TAG:-latest}
+    build:
+      <<: *service-build
+      dockerfile: services/modelasset/Dockerfile
     container_name: compute-modelasset
-    entrypoint: ["/app/modelasset"]
     ports:
       - "8084:8080" # 模型/数据集/实验资产服务
 
   inference:
     <<: *domain-service
+    image: mini-compute-platform/inference:${INFERENCE_IMAGE_TAG:-latest}
+    build:
+      <<: *service-build
+      dockerfile: services/inference/Dockerfile
     container_name: compute-inference
-    entrypoint: ["/app/inference"]
     ports:
       - "8085:8080" # 推理控制面服务
 
   ide:
     <<: *domain-service
+    image: mini-compute-platform/ide:${IDE_IMAGE_TAG:-latest}
+    build:
+      <<: *service-build
+      dockerfile: services/ide/Dockerfile
     container_name: compute-ide
-    entrypoint: ["/app/ide"]
     ports:
       - "8086:8080" # IDE/仓库/AI 辅助服务
 
   governance:
     <<: *domain-service
+    image: mini-compute-platform/governance:${GOVERNANCE_IMAGE_TAG:-latest}
+    build:
+      <<: *service-build
+      dockerfile: services/governance/Dockerfile
     container_name: compute-governance
-    entrypoint: ["/app/governance"]
     ports:
       - "8087:8080" # 项目/审计/看板/推理治理服务
 
   gateway:
     <<: *domain-service
+    image: mini-compute-platform/gateway:${GATEWAY_IMAGE_TAG:-latest}
+    build:
+      <<: *service-build
+      dockerfile: services/gateway/Dockerfile
     container_name: compute-gateway
-    entrypoint: ["/app/gateway"]
     ports:
       - "8089:8080" # OpenAI 兼容推理网关 /v1 /v2
 
   worker:
-    <<: *domain-service
+    image: mini-compute-platform/worker:${WORKER_IMAGE_TAG:-latest}
+    build:
+      <<: *service-build
+      dockerfile: services/worker/Dockerfile
     container_name: compute-worker
-    entrypoint: ["/app/worker"]
+    restart: unless-stopped
+    depends_on: *domain-depends
     environment:
       <<: *domain-env
+      GRPC_ADDR: "off"
       MODELASSET_GRPC_ADDR: modelasset:9090
     ports:
       - "8090:8080" # 后台 worker 健康检查
