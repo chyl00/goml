@@ -14,23 +14,32 @@ export function useList<T>(fetcher: (limit?: number) => Promise<T[]>) {
   const loading = ref(false)
   const data = ref<T[]>([]) as Ref<T[]>
   const error = ref('')
+  let latestSeq = 0
+  let nonSilentSeq = 0
 
   async function reload(arg: number | ReloadOptions = 50) {
     const opts: ReloadOptions = typeof arg === 'number' ? { limit: arg } : (arg && typeof arg === 'object' ? arg : {})
     const limit = typeof opts.limit === 'number' ? opts.limit : 50
     const silent = opts.silent === true
+    const seq = ++latestSeq
+    const loadingSeq = silent ? 0 : ++nonSilentSeq
     if (!silent) loading.value = true
-    error.value = ''
+    if (!silent) error.value = ''
     try {
-      data.value = await fetcher(limit)
-    } catch (e) {
-      error.value = getErrorMessage(e, '加载失败')
-      if (!silent) {
-        message.error(error.value)
-        data.value = []
+      const rows = await fetcher(limit)
+      // 仅最新请求可写入，避免慢的旧响应覆盖新结果
+      if (seq === latestSeq) {
+        data.value = rows
+        error.value = ''
       }
+    } catch (e) {
+      if (seq !== latestSeq) return
+      const msg = getErrorMessage(e, '加载失败')
+      error.value = msg
+      // 非静默刷新失败保留上一次成功数据，避免网络抖动清空整页；仅提示错误
+      if (!silent) message.error(msg)
     } finally {
-      if (!silent) loading.value = false
+      if (loadingSeq && loadingSeq === nonSilentSeq) loading.value = false
     }
   }
 
@@ -57,6 +66,8 @@ export function useConfirm() {
 
 // 表单提交通用包装：loading + 失败 toast + 返回是否成功（调用方据此避免失败后误报成功）
 export async function withSubmit(loading: { value: boolean }, fn: () => Promise<void>): Promise<boolean> {
+  // 防重入：提交进行中直接忽略重复点击，避免双击发出两次写请求
+  if (loading.value) return false
   loading.value = true
   try {
     await fn()

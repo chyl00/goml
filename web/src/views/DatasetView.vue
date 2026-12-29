@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import message from '@/shared/utils/message'
+import { useAuthStore } from '@/stores/auth'
 import { apiGet, apiPost, apiDel } from '@/shared/api/endpoints'
 import { useList } from '@/shared/composables/useCrud'
 import { notifyOk, useFormModal } from '@/shared/composables/useFormModal'
@@ -14,6 +15,9 @@ import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
 import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
+const auth = useAuthStore()
+const canWrite = computed(() => auth.hasPermission('datasets:write'))
+const canDelete = computed(() => auth.hasPermission('datasets:admin'))
 const { loading, data, error, reload } = useList<Dataset>((limit = 50) => apiGet.datasets(limit))
 
 // 项目候选：与后端 /projects 可见范围一致，避免手填 projectId 出错。
@@ -170,12 +174,12 @@ onMounted(() => {
     :data-source="data"
     :loading="loading"
     :error="error"
-    :pagination="{ pageSize: 20, showSizeChanger: true }"
+    :pagination="{ pageSize: 20 }"
     row-key="id"
     description="注册数据集并上传 JSONL / CSV 版本，自动解析 Schema、行数、标签分布与坏行样本。"
     empty-text="暂无数据集"
     empty-hint="注册训练数据集，上传 JSONL/CSV 版本后即可在训练任务中引用"
-    empty-action-text="注册数据集"
+    :empty-action-text="canWrite ? '注册数据集' : ''"
     @retry="reload({ limit: 50 })"
     @empty-action="open()"
   >
@@ -184,7 +188,7 @@ onMounted(() => {
       <a-button :loading="loading" @click="reload({ limit: 50 })">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
       </a-button>
-      <a-button type="primary" @click="open()">
+      <a-button v-if="canWrite" type="primary" @click="open()">
         <PlusOutlined aria-hidden="true" /> 注册数据集
       </a-button>
     </template>
@@ -202,9 +206,10 @@ onMounted(() => {
     <a-table-column key="actions" title="操作" :width="230" fixed="right">
       <template #default="{ record }">
         <a-space size="small">
-          <a-button type="link" size="small" @click="openUpload(record)">上传版本</a-button>
+          <a-button v-if="canWrite" type="link" size="small" @click="openUpload(record)">上传版本</a-button>
           <a-button type="link" size="small" @click="openVersions(record)">版本</a-button>
           <a-button
+            v-if="canDelete"
             type="link"
             size="small"
             danger

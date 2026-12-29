@@ -74,6 +74,9 @@ export interface InferenceService {
   engine?: string
   backend?: string
   image?: string
+  command?: string[]
+  args?: string[]
+  resources?: Record<string, string>
   port?: number
   replicas?: number
   minReplicas?: number
@@ -304,22 +307,35 @@ export interface LLMProvider {
 export interface Pipeline {
   id: string
   name?: string
-  description?: string
+  image: string
+  config?: string
+  experimentName?: string
+  modelName: string
+  minAccuracy: number
+  workers: number
+  timeoutSeconds: number
+  backoffLimit: number
+  phase: string
+  currentStep?: string
+  message: string
+  dataTaskId?: string
+  trainJobId?: string
+  mlflowRunId?: string
+  modelVersion?: string
+  evalScore: number
+  attempt: number
+  submitter?: string
+  createdAt: string
+  updatedAt: string
   steps?: PipelineStep[]
-  phase?: string
-  createdAt?: string
-  updatedAt?: string
 }
 
 export interface PipelineStep {
-  id?: string
-  name?: string
-  type?: string
-  config?: Record<string, unknown> | string
-  dependsOn?: string[]
-  phase?: string
-  attempt?: number
-  message?: string
+  id: number
+  step: string
+  phase: string
+  message: string
+  createdAt: string
 }
 
 export interface ModelVersion {
@@ -342,6 +358,7 @@ export interface ModelVersion {
   experimenter?: string
   description?: string
   projectId?: string
+  createdBy?: string
   createdAt?: string
 }
 
@@ -394,6 +411,7 @@ export interface ExperimentData {
   codeVersion?: string
   description?: string
   projectId?: string
+  createdBy?: string
   createdAt?: string
   modelVersion?: ModelVersion
 }
@@ -425,6 +443,8 @@ export interface ExportJob {
   status: 'pending' | 'running' | 'completed' | 'failed' | string
   resultPath?: string
   error?: string
+  projectId?: string
+  createdBy?: string
   createdAt?: string
   updatedAt?: string
 }
@@ -528,14 +548,11 @@ export interface ExperimentDataQuery {
 }
 
 export interface RepoFile {
-  id: string | number
-  repoId?: string
+  id: number
+  repoId: string
   path: string
-  content?: string
-  isDir?: boolean
-  sha?: string
-  size?: number
-  message?: string
+  content: string
+  isDir: boolean
   createdAt?: string
   updatedAt?: string
 }
@@ -601,7 +618,7 @@ export interface ExperimentRun {
   params?: Record<string, unknown> | string
   envConfig?: Record<string, unknown> | string
   trainingJobId?: string
-  status: 'pending' | 'running' | 'completed' | 'failed' | string
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'canceled' | string
   result?: Record<string, unknown> | string
   createdAt?: string
   updatedAt?: string
@@ -653,7 +670,6 @@ export interface RoleDef {
   description?: string
   builtin?: boolean
   permissions?: string[]
-  menus?: string[]
 }
 
 export interface PermissionDef {
@@ -694,9 +710,17 @@ export interface InferenceModelSnapshot {
 // --- 请求 DTO ---
 
 export interface CreatePipelineReq {
-  name: string
-  description?: string
-  steps: Array<{ name: string; type: string; config?: Record<string, unknown>; dependsOn?: string[] }>
+  id: string
+  name?: string
+  image?: string
+  config?: string
+  experimentName?: string
+  modelName: string
+  minAccuracy?: number
+  workers?: number
+  timeoutSeconds?: number
+  backoffLimit?: number
+  submitter?: string
 }
 
 export interface CreateModelVersionReq {
@@ -907,11 +931,17 @@ export interface InferenceEvaluationResp {
   gatePassed?: boolean
   result?: InferenceEvaluationResult | null
   error?: string
+  projectId?: string
+  createdBy?: string
   createdAt: string
   updatedAt: string
 }
 
 // --- 分页 ---
+
+export interface DeleteResp {
+  deleted: boolean
+}
 
 export interface PageResult<T> {
   items: T[]

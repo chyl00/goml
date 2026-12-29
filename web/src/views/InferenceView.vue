@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { filterLabelOption } from '@/shared/utils/display'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { AppstoreOutlined, ExperimentOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
@@ -11,6 +12,7 @@ import { useFormModal, notifyOk } from '@/shared/composables/useFormModal'
 import { genId } from '@/shared/utils/id'
 import { parseJsonField } from '@/shared/utils/json'
 import message from '@/shared/utils/message'
+import { archiveStatusLabel } from '@/shared/constants/status'
 import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
@@ -41,6 +43,9 @@ async function loadModels() {
     const [mRes, mvRes] = await Promise.allSettled([apiGet.llmModels(), apiGet.modelVersions(200)])
     if (mRes.status === 'fulfilled') models.value = Array.isArray(mRes.value) ? mRes.value : []
     if (mvRes.status === 'fulfilled') modelVersions.value = mvRes.value
+    if (mRes.status === 'rejected' || mvRes.status === 'rejected') {
+      message.warning('部分候选资源加载失败，模型下拉选项可能不完整')
+    }
   } finally {
     modelsLoading.value = false
   }
@@ -66,7 +71,7 @@ const createVersionOptions = computed(() => {
   const versions = versionsForModel(form.modelName)
   const list = versions.map((mv) => ({
     value: mv.version,
-    label: `${mv.version}（模型版本 ${mv.id}${mv.archiveStatus ? ` · ${mv.archiveStatus}` : ''}）`,
+    label: `${mv.version}（模型版本 ${mv.id}${mv.archiveStatus ? ` · ${archiveStatusLabel(mv.archiveStatus)}` : ''}）`,
   }))
   return list.length ? list : stringOptions(['v1', form.modelVersion], (v) => (v === 'v1' ? 'v1（默认）' : v))
 })
@@ -85,12 +90,6 @@ function onModelNameChange() {
 function onModelVersionChange() {
   const matched = versionsForModel(form.modelName).find((mv) => mv.version === form.modelVersion)
   form.modelVersionRef = matched?.id || ''
-}
-
-function filterLabelOption(input: string, option: { label?: unknown; value?: unknown }): boolean {
-  const q = input.trim().toLowerCase()
-  if (!q) return true
-  return String(option.label ?? '').toLowerCase().includes(q) || String(option.value ?? '').toLowerCase().includes(q)
 }
 
 const defaultAutoFields = () => ({
@@ -155,13 +154,23 @@ function openCreate(prefillModel?: string) {
   loadModels()
 }
 
-function consumeQueryModel() {
-  const q = typeof route.query.model === 'string' ? route.query.model.trim() : ''
-  if (!q) return
-  openCreate(q)
+function stripQueryModel() {
   const nextQuery = { ...route.query }
   delete nextQuery.model
   router.replace({ path: route.path, query: nextQuery })
+}
+
+function consumeQueryModel() {
+  const q = typeof route.query.model === 'string' ? route.query.model.trim() : ''
+  if (!q) return
+  // 深链进入也必须校验 inference:write，只读用户不得绕过权限自动弹出创建弹窗
+  if (!canWrite.value) {
+    message.warning('需要 inference:write 权限才能创建推理服务')
+    stripQueryModel()
+    return
+  }
+  openCreate(q)
+  stripQueryModel()
 }
 
 onMounted(() => {
@@ -179,7 +188,7 @@ watch(
 
 const cards = computed<StatCardItem[]>(() => {
   const list = data.value
-  const ready = list.filter((s) => ['Running', 'Ready', 'running', 'ready'].includes(s.phase)).length
+  const ready = list.filter((s) => s.phase === 'Running').length
   const replicas = list.reduce((sum, s) => sum + (s.replicas ?? 0), 0)
   const uniqueModels = new Set(list.map((s) => s.modelName).filter(Boolean)).size
   return [
@@ -199,7 +208,7 @@ const releaseVersionOptions = computed(() => {
   const versions = versionsForModel(releaseTarget.value?.modelName || '')
   const list = versions.map((mv) => ({
     value: mv.version,
-    label: `${mv.version}（模型版本 ${mv.id}${mv.archiveStatus ? ` · ${mv.archiveStatus}` : ''}）`,
+    label: `${mv.version}（模型版本 ${mv.id}${mv.archiveStatus ? ` · ${archiveStatusLabel(mv.archiveStatus)}` : ''}）`,
   }))
   return list.length ? list : stringOptions([releaseForm.value.modelVersion, 'v1'], (v) => (v === 'v1' ? 'v1（默认）' : v))
 })
@@ -229,22 +238,20 @@ async function submitRelease() {
     message.warning('模型版本不能为空')
     return
   }
-  releaseSubmitting.value = true
-  try {
-    await apiPost.releaseInference(releaseTarget.value.id, {
+  const target = releaseTarget.value
+  await withSubmit(releaseSubmitting, async () => {
+    await apiPost.releaseInference(target.id, {
       modelVersion: releaseForm.value.modelVersion.trim(),
       modelVersionRef: releaseForm.value.modelVersionRef || undefined,
       image: releaseForm.value.image.trim() || undefined,
       replicas: Math.max(1, Math.round(Number(releaseForm.value.replicas) || 1)),
       maxConcurrency: Math.max(0, Math.round(Number(releaseForm.value.maxConcurrency) || 0)),
     })
-    notifyOk(`推理服务 ${releaseTarget.value.id} 已发布新版本，上一版本已保存用于回滚`)
+    notifyOk(`推理服务 ${target.id} 已发布新版本，上一版本已保存用于回滚`)
     invalidateFormOptions()
     releaseOpen.value = false
     reload()
-  } finally {
-    releaseSubmitting.value = false
-  }
+  })
 }
 
 async function rollback(id: string) {

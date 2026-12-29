@@ -131,9 +131,6 @@ async function onSubmit() {
   } catch {
     return
   }
-  if (!isAdminRole.value && form.permissions.length === 0 && mode.value === 'create') {
-    // 允许创建无权限角色（仅登录），不阻断
-  }
   submitting.value = true
   try {
     const desc = form.description.trim()

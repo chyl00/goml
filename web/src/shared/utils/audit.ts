@@ -45,9 +45,17 @@ const RESOURCE_LABELS: Record<string, string> = {
 const ROUTE_RESOURCE_LABELS: Array<[RegExp, string]> = [
   [/^\/api\/v1\/audit/, '审计日志'],
   [/^\/api\/v1\/tasks/, '批量任务'],
-  [/^\/api\/v1\/trainings/, '训练作业'],
+  [/^\/api\/v1\/training-jobs/, '训练作业'],
+  [/^\/api\/v1\/training(?:\/|$)/, '训练作业'],
+  // 推理子资源必须排在通用 /inference 之前，避免被误归类为“推理服务”
+  [/^\/api\/v1\/inference\/api-keys/, 'API Key'],
+  [/^\/api\/v1\/inference\/evaluations/, '模型评测'],
+  [/^\/api\/v1\/inference\/usage/, '网关用量'],
   [/^\/api\/v1\/inference/, '推理服务'],
+  [/^\/api\/v1\/webhook-templates/, 'Webhook'],
   [/^\/api\/v1\/model/, '模型资产'],
+  [/^\/api\/v1\/experiment-data/, '实验数据'],
+  [/^\/api\/v1\/experiments/, '实验数据'],
   [/^\/api\/v1\/datasets/, '数据集'],
   [/^\/api\/v1\/exports/, '导出中心'],
   [/^\/api\/v1\/projects/, '项目管理'],
@@ -55,21 +63,22 @@ const ROUTE_RESOURCE_LABELS: Array<[RegExp, string]> = [
   [/^\/api\/v1\/repos/, '代码仓库'],
   [/^\/api\/v1\/users/, '用户管理'],
   [/^\/api\/v1\/roles/, '角色权限'],
-  [/^\/api\/v1\/api-keys/, 'API Key'],
-  [/^\/api\/v1\/experiments/, '实验数据'],
-  [/^\/api\/v1\/evaluations/, '模型评测'],
+  [/^\/api\/v1\/permissions/, '角色权限'],
   [/^\/api\/v1\/quickstart/, '快速上手'],
+  [/^\/api\/v1\/form-options/, '表单候选'],
+  [/^\/api\/v1\/dashboards/, '仪表盘'],
+  [/^\/api\/v1\/favorites/, '收藏'],
   [/^\/api\/v1\/stats/, '平台概览'],
   [/^\/api\/v1\/health/, '健康检查'],
   [/^\/api\/v1\/templates/, '任务模板'],
   [/^\/api\/v1\/cron/, '定时任务'],
   [/^\/api\/v1\/clusters/, '集群管理'],
-  [/^\/api\/v1\/settings/, '系统设置'],
-  [/^\/api\/v1\/webhooks/, 'Webhook'],
+  [/^\/api\/v1\/ai/, 'AI 辅助'],
+  [/^\/api\/v1\/auth/, '认证'],
 ]
 
 function prettyRaw(raw: string): string {
-  return raw.replace(/[_:.]+/g, ' ').trim()
+  return raw.replace(/[-_:.]+/g, ' ').trim()
 }
 
 export function auditActionLabel(action?: string | null): string {

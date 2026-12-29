@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { filterLabelOption } from '@/shared/utils/display'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { DownloadOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import message from '@/shared/utils/message'
+import { useAuthStore } from '@/stores/auth'
 import { apiGet, apiPost } from '@/shared/api/endpoints'
 import { useList } from '@/shared/composables/useCrud'
 import { notifyOk, useFormModal } from '@/shared/composables/useFormModal'
@@ -18,6 +20,9 @@ import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
+const auth = useAuthStore()
+const canWrite = computed(() => auth.hasPermission('experiments:write'))
+const canExport = computed(() => auth.hasPermission('exports:write') || auth.hasPermission('experiments:write'))
 const { options: formOptions } = useFormOptions()
 
 const emptyFilters = () => ({
@@ -72,6 +77,9 @@ async function loadCandidates() {
     if (dRes.status === 'fulfilled') datasets.value = dRes.value
     if (mvRes.status === 'fulfilled') modelVersions.value = mvRes.value
     if (tRes.status === 'fulfilled') trainings.value = tRes.value
+    if ([pRes, dRes, mvRes, tRes].some((r) => r.status === 'rejected')) {
+      message.warning('部分候选资源加载失败，筛选下拉选项可能不完整')
+    }
   } finally {
     candidatesLoading.value = false
   }
@@ -150,12 +158,6 @@ const weightPathOptions = computed(() => stringOptions([
   ...data.value.map((x) => x.weightPath),
   ...trainings.value.map((t) => t.checkpointS3Uri),
 ]))
-
-function filterLabelOption(input: string, option: { label?: unknown; value?: unknown }): boolean {
-  const q = input.trim().toLowerCase()
-  if (!q) return true
-  return String(option.label ?? '').toLowerCase().includes(q) || String(option.value ?? '').toLowerCase().includes(q)
-}
 
 async function onSourceDatasetChange(value: unknown) {
   form.sourceDataset = typeof value === 'string' ? value : ''
@@ -276,25 +278,25 @@ onMounted(() => {
     :data-source="data"
     :loading="loading"
     :error="error"
-    :pagination="{ pageSize: 20, showSizeChanger: true }"
+    :pagination="{ pageSize: 20 }"
     row-key="id"
     :row-selection="rowSelection"
     description="按数据集、模型版本与超参数检索实验记录，查看指标并追踪全链路数据血缘。"
     empty-text="暂无实验数据"
     empty-hint="登记第一条实验数据，建立可追溯的实验血缘"
-    empty-action-text="创建实验数据"
+    :empty-action-text="canWrite ? '创建实验数据' : ''"
     @retry="search"
     @empty-action="openExperimentData"
   >
     <template #toolbar>
-      <a-button :loading="exporting" :disabled="!selectedRowKeys.length" @click="exportData(selectedRowKeys)">
+      <a-button :loading="exporting" :disabled="!canExport || !selectedRowKeys.length" @click="exportData(selectedRowKeys)">
         <DownloadOutlined v-if="!exporting" aria-hidden="true" /> 批量导出
       </a-button>
       <a-button :loading="loading" @click="search">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
       </a-button>
       <span class="toolbar-spacer" />
-      <a-button type="primary" @click="openExperimentData">
+      <a-button v-if="canWrite" type="primary" @click="openExperimentData">
         <PlusOutlined aria-hidden="true" /> 创建实验数据
       </a-button>
     </template>
@@ -381,7 +383,7 @@ onMounted(() => {
       <template #default="{ record }">
         <a-space size="small">
           <a-button type="link" size="small" @click="openLineage(record)">血缘</a-button>
-          <a-button type="link" size="small" @click="exportData([record.id])">导出</a-button>
+          <a-button v-if="canExport" type="link" size="small" @click="exportData([record.id])">导出</a-button>
         </a-space>
       </template>
     </a-table-column>

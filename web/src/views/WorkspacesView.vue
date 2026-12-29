@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { parseObject } from '@/shared/utils/json'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import message from '@/shared/utils/message'
+import { useAuthStore } from '@/stores/auth'
 import { AppstoreOutlined, CodeOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { apiDel, apiGet, apiPost, apiPut } from '@/shared/api/endpoints'
 import type { Workspace } from '@/shared/types'
@@ -10,22 +12,12 @@ import { genId } from '@/shared/utils/id'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatDateTime } from '@/shared/utils/format'
 
+const auth = useAuthStore()
+const canWrite = computed(() => auth.hasPermission('ide:write'))
+const canViewRepos = computed(() => auth.hasPermission('repos:view'))
 const router = useRouter()
 const { loading, data, reload } = useList<Workspace>(apiGet.workspaces)
 const confirm = useConfirm()
-
-function parseObject(value: unknown): Record<string, unknown> {
-  if (!value) return {}
-  if (typeof value === 'string') {
-    try {
-      const parsed = JSON.parse(value)
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
-    } catch {
-      return {}
-    }
-  }
-  return typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
-}
 
 const pythonOptions = ['3.9', '3.10', '3.11', '3.12'].map((v) => ({ value: v, label: `Python ${v}` }))
 const cudaOptions = ['', '11.8', '12.1', '12.4', '12.8'].map((v) => ({ value: v, label: v ? `CUDA ${v}` : '不指定' }))
@@ -204,7 +196,7 @@ onMounted(reload)
       </div>
       <div class="page-actions">
         <a-button @click="reload()"><ReloadOutlined aria-hidden="true" /> 刷新</a-button>
-        <a-button type="primary" @click="openCreate"><PlusOutlined aria-hidden="true" /> 创建工作空间</a-button>
+        <a-button v-if="canWrite" type="primary" @click="openCreate"><PlusOutlined aria-hidden="true" /> 创建工作空间</a-button>
       </div>
     </div>
 
@@ -244,9 +236,9 @@ onMounted(reload)
       <a-table-column key="op" title="操作" :width="250" fixed="right">
         <template #default="{ record }">
           <a-space size="small">
-            <a-button size="small" type="primary" ghost @click="openRepos(record)"><CodeOutlined aria-hidden="true" /> 仓库</a-button>
-            <a-button size="small" @click="openEdit(record)"><EditOutlined aria-hidden="true" /> 编辑</a-button>
-            <a-button size="small" danger :aria-label="`删除工作空间 ${record.name || record.id}`" @click="remove(record)"><DeleteOutlined aria-hidden="true" /></a-button>
+            <a-button size="small" type="primary" ghost :disabled="!canViewRepos" @click="openRepos(record)"><CodeOutlined aria-hidden="true" /> 仓库</a-button>
+            <a-button v-if="canWrite" size="small" @click="openEdit(record)"><EditOutlined aria-hidden="true" /> 编辑</a-button>
+            <a-button v-if="canWrite" size="small" danger :aria-label="`删除工作空间 ${record.name || record.id}`" @click="remove(record)"><DeleteOutlined aria-hidden="true" /></a-button>
           </a-space>
         </template>
       </a-table-column>

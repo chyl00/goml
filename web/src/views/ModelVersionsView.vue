@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { filterLabelOption } from '@/shared/utils/display'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { DownloadOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import message from '@/shared/utils/message'
+import { useAuthStore } from '@/stores/auth'
 import { apiGet, apiPost } from '@/shared/api/endpoints'
 import { useList } from '@/shared/composables/useCrud'
 import { notifyOk, useFormModal } from '@/shared/composables/useFormModal'
@@ -17,6 +19,9 @@ import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
+const auth = useAuthStore()
+const canWrite = computed(() => auth.hasPermission('models:write'))
+const canExport = computed(() => auth.hasPermission('exports:write') || auth.hasPermission('models:write'))
 const { options: formOptions } = useFormOptions()
 
 // 筛选条件：所有字段均可选，空值不会发送到后端。
@@ -63,6 +68,9 @@ async function loadCandidates() {
     const [pRes, tRes] = await Promise.allSettled([apiGet.projects(200), apiGet.trainings(200)])
     if (pRes.status === 'fulfilled') projects.value = pRes.value
     if (tRes.status === 'fulfilled') trainings.value = tRes.value
+    if (pRes.status === 'rejected' || tRes.status === 'rejected') {
+      message.warning('部分候选资源加载失败，项目或训练作业下拉可能不完整')
+    }
   } finally {
     candidatesLoading.value = false
   }
@@ -102,12 +110,6 @@ const baselineOptions = computed(() => {
     .filter((x) => x.ablationGroup === group)
     .map((x) => ({ value: x.id, label: `${x.modelName} ${x.version}（${x.id}）` }))
 })
-
-function filterLabelOption(input: string, option: { label?: unknown; value?: unknown }): boolean {
-  const q = input.trim().toLowerCase()
-  if (!q) return true
-  return String(option.label ?? '').toLowerCase().includes(q) || String(option.value ?? '').toLowerCase().includes(q)
-}
 
 const selectedRowKeys = ref<string[]>([])
 const rowSelection = computed(() => ({
@@ -262,13 +264,13 @@ onMounted(() => {
     :data-source="data"
     :loading="loading"
     :error="error"
-    :pagination="{ pageSize: 20, showSizeChanger: true }"
+    :pagination="{ pageSize: 20 }"
     row-key="id"
     :row-selection="rowSelection"
     description="管理模型版本、指标与消融实验组，支持多版本对比、权重归档与批量导出。"
     empty-text="暂无模型版本"
     empty-hint="注册第一个模型版本并关联实验数据"
-    empty-action-text="注册版本"
+    :empty-action-text="canWrite ? '注册版本' : ''"
     @retry="search"
     @empty-action="openModelVersion"
   >
@@ -278,13 +280,13 @@ onMounted(() => {
       </a-button>
       <a-space :size="8">
         <ResourceSelect v-model:value="exportFormat" :options="exportFormatOptions" :allow-clear="false" aria-label="导出格式" style="width: 112px" />
-        <a-button :loading="exporting" :disabled="!selectedRowKeys.length" @click="exportVersions(selectedRowKeys)">
+        <a-button :loading="exporting" :disabled="!canExport || !selectedRowKeys.length" @click="exportVersions(selectedRowKeys)">
           <DownloadOutlined v-if="!exporting" aria-hidden="true" /> 批量导出
         </a-button>
       </a-space>
       <a-button :disabled="!selectedRowKeys.length" @click="openCompare()">消融对比</a-button>
       <span class="toolbar-spacer" />
-      <a-button type="primary" @click="openModelVersion">
+      <a-button v-if="canWrite" type="primary" @click="openModelVersion">
         <PlusOutlined aria-hidden="true" /> 注册版本
       </a-button>
     </template>
@@ -354,9 +356,9 @@ onMounted(() => {
     <a-table-column key="actions" title="操作" :width="210" fixed="right">
       <template #default="{ record }">
         <a-space size="small">
-          <a-button type="link" size="small" :loading="archivingId === record.id" @click="archive(record)">归档</a-button>
+          <a-button v-if="canWrite" type="link" size="small" :loading="archivingId === record.id" @click="archive(record)">归档</a-button>
           <a-button v-if="record.ablationGroup" type="link" size="small" @click="openCompare(record.ablationGroup)">对比</a-button>
-          <a-button type="link" size="small" @click="exportVersions([record.id])">导出</a-button>
+          <a-button v-if="canExport" type="link" size="small" @click="exportVersions([record.id])">导出</a-button>
         </a-space>
       </template>
     </a-table-column>

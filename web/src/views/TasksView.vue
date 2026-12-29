@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
-import { apiGet, apiPost } from '@/shared/api/endpoints'
+import { apiGet, apiPost, apiStreamUrl } from '@/shared/api/endpoints'
 import { useList, useConfirm, withSubmit } from '@/shared/composables/useCrud'
 import { useAutoRefresh } from '@/shared/composables/useAutoRefresh'
 import { useLogStream } from '@/shared/composables/useLogStream'
@@ -10,6 +10,7 @@ import { useAuthStore } from '@/stores/auth'
 import { mergeOptions, stringOptions, useFormOptions, invalidateFormOptions } from '@/shared/composables/formOptions'
 import { isTerminalPhase } from '@/shared/constants/status'
 import { genId } from '@/shared/utils/id'
+import { splitCommandLine } from '@/shared/utils/command'
 import type { Task } from '@/shared/types'
 import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
@@ -19,6 +20,7 @@ import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 const { loading, data, error, reload } = useList(apiGet.tasks)
 const confirm = useConfirm()
 const auth = useAuthStore()
+const canWrite = computed(() => auth.hasPermission('tasks:write'))
 const { options: formOptions } = useFormOptions()
 const acting = ref(false)
 
@@ -45,11 +47,17 @@ const { modalOpen, submitting, form, open, close, submit: submitForm } = useForm
     concurrencyGroup: 'default',
   }),
   async (f) => {
+    if (!canWrite.value) throw new Error('需要 tasks:write 权限才能提交任务')
+    const image = f.image.trim()
+    if (!image) throw new Error('请选择或输入任务镜像')
+    const command = splitCommandLine(f.command)
+    if (!command.length) throw new Error('请输入启动命令')
     const created = await apiPost.createTask({
       ...f,
-      id: f.id || genId('task'),
+      id: f.id.trim() || genId('task'),
+      image,
       submitter: currentUser.value || f.submitter,
-      command: f.command.split(/\s+/).filter(Boolean),
+      command,
     })
     invalidateFormOptions()
     await reload()
@@ -59,6 +67,7 @@ const { modalOpen, submitting, form, open, close, submit: submitForm } = useForm
 )
 
 function openTask() {
+  if (!canWrite.value) return
   open()
   if (!form.image) form.image = formOptions.defaultTrainingImage
   form.submitter = currentUser.value || form.submitter
@@ -84,6 +93,7 @@ useAutoRefresh(
 )
 
 async function cancel(id: string) {
+  if (!canWrite.value) return
   await confirm('取消任务', `确定取消任务 ${id} 吗？该操作不可恢复。`, async () => {
     return withSubmit(acting, async () => {
       await apiPost.cancelTask(id)
@@ -93,7 +103,7 @@ async function cancel(id: string) {
 }
 
 function viewLogs(id: string) {
-  startLogs(`/api/v1/tasks/${encodeURIComponent(id)}/logs`)
+  startLogs(apiStreamUrl.taskLogs(id))
 }
 </script>
 
@@ -107,7 +117,7 @@ function viewLogs(id: string) {
     description="提交并跟踪通用计算任务的执行状态、优先级与实时日志。"
     empty-text="暂无任务"
     empty-hint="去提交第一个任务，体验通用计算任务调度"
-    empty-action-text="提交任务"
+    :empty-action-text="canWrite ? '提交任务' : ''"
     @retry="reload()"
     @empty-action="openTask"
   >
@@ -116,7 +126,7 @@ function viewLogs(id: string) {
       <a-button :loading="loading" @click="reload()">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
       </a-button>
-      <a-button type="primary" @click="openTask">
+      <a-button type="primary" :disabled="!canWrite" title="需要 tasks:write 权限" @click="openTask">
         <PlusOutlined aria-hidden="true" /> 提交任务
       </a-button>
     </template>
@@ -133,7 +143,7 @@ function viewLogs(id: string) {
       <template #default="{ record }">
         <a-space size="small">
           <a-button size="small" @click="viewLogs(record.id)">日志</a-button>
-          <a-button v-if="['Pending','Queued','Running','Blocked'].includes(record.phase)" size="small" danger @click="cancel(record.id)">取消</a-button>
+          <a-button v-if="canWrite && ['Pending','Queued','Running','Blocked'].includes(record.phase)" size="small" danger @click="cancel(record.id)">取消</a-button>
         </a-space>
       </template>
     </a-table-column>

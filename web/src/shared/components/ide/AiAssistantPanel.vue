@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
-import { Modal } from 'ant-design-vue'
 import message from '@/shared/utils/message'
 import {
   ApiOutlined, BulbOutlined, ClearOutlined, CodeOutlined, CopyOutlined,
@@ -12,6 +11,8 @@ import type { AiAssistConfig, AiAssistReq, AiAssistResp, AiCustomProvider, ChatM
 import { detectLanguage } from '@/shared/utils/codeFormat'
 import { splitCodeSegments, type AnswerSegment } from '@/shared/utils/markdownCode'
 import { getErrorMessage } from '@/shared/utils/error'
+import { copyToClipboard } from '@/shared/utils/clipboard'
+import { useConfirm } from '@/shared/composables/useCrud'
 
 const props = withDefaults(defineProps<{
   repoId?: string
@@ -27,6 +28,7 @@ const props = withDefaults(defineProps<{
   disabled: false,
 })
 
+const confirm = useConfirm()
 const emit = defineEmits<{
   (e: 'apply', payload: { text: string; mode: 'replace' | 'insert' }): void
 }>()
@@ -147,10 +149,12 @@ async function saveProvider() {
   const baseUrl = providerForm.baseUrl.trim().replace(/\/+$/, '')
   const modelName = providerForm.model.trim()
   const apiKey = providerForm.apiKey.trim()
-  if (!name) { providerError.value = '请填写显示名称'; return }
-  if (!/^https?:\/\/[^/\s]+/i.test(baseUrl)) { providerError.value = 'Base URL 需以 http:// 或 https:// 开头'; return }
-  if (!modelName) { providerError.value = '请填写模型名'; return }
+  const encoder = new TextEncoder()
+  if (!name || Array.from(name).length > 64) { providerError.value = '请填写显示名称（不超过 64 个字符）'; return }
+  if (!baseUrl || baseUrl.length > 512 || !/^https?:\/\/[^/\s]+/i.test(baseUrl)) { providerError.value = 'Base URL 需以 http:// 或 https:// 开头且不超过 512 个字符'; return }
+  if (!modelName || Array.from(modelName).length > 128 || /[\r\n\t]/.test(modelName)) { providerError.value = '请填写模型名（不超过 128 个字符，且不含换行/制表符）'; return }
   if (!editingProvider.value && !apiKey) { providerError.value = '请填写 API Key'; return }
+  if (encoder.encode(apiKey).length > 4096) { providerError.value = 'API Key 过长（不能超过 4096 字节）'; return }
   providerSaving.value = true
   try {
     const payload = { name, baseUrl, model: modelName, ...(apiKey ? { apiKey } : {}), enabled: providerForm.enabled }
@@ -158,7 +162,11 @@ async function saveProvider() {
       ? await apiPut.updateAiProvider(editingProvider.value.id, payload)
       : await apiPost.createAiProvider(payload)
     await loadConfig()
-    model.value = `custom:${saved.id}`
+    const savedModelId = `custom:${saved.id}`
+    // 停用的自定义模型不会出现在可选目录中，不能强制把选中态切到已停用模型
+    if (saved.enabled && (config.value?.models ?? []).some((m) => m.id === savedModelId)) {
+      model.value = savedModelId
+    }
     providerModalOpen.value = false
     message.success(editingProvider.value ? '自定义模型已更新' : '自定义模型已接入')
   } catch (e) {
@@ -169,23 +177,16 @@ async function saveProvider() {
 }
 
 function deleteProvider(provider: AiCustomProvider) {
-  Modal.confirm({
-    title: '删除自定义模型',
-    content: `确认删除「${provider.name}」？删除后使用该模型的对话将不可用。`,
-    okText: '删除',
-    okType: 'danger',
-    cancelText: '取消',
-    onOk: async () => {
-      try {
-        await apiDel.deleteAiProvider(provider.id)
-        if (model.value === `custom:${provider.id}`) model.value = ''
-        await loadConfig()
-        providerModalOpen.value = false
-        message.success('自定义模型已删除')
-      } catch (e) {
-        message.error(getErrorMessage(e, '删除自定义模型失败'))
-      }
-    },
+  void confirm('删除自定义模型', `确认删除「${provider.name}」？删除后使用该模型的对话将不可用。`, async () => {
+    try {
+      await apiDel.deleteAiProvider(provider.id)
+      if (model.value === `custom:${provider.id}`) model.value = ''
+      await loadConfig()
+      providerModalOpen.value = false
+    } catch (e) {
+      message.error(getErrorMessage(e, '删除自定义模型失败'))
+      return false
+    }
   })
 }
 
@@ -259,9 +260,28 @@ function describeUserMessage(action: AiAction, promptText: string): string {
   }
 }
 
+const utf8 = new TextEncoder()
+function byteLen(text: string): number {
+  return utf8.encode(text).length
+}
+function truncateBytes(text: string, maxBytes: number): string {
+  const bytes = utf8.encode(text)
+  if (bytes.length <= maxBytes) return text
+  return new TextDecoder().decode(bytes.slice(0, maxBytes))
+}
+
 async function runAction(action: AiAction) {
   if (sending.value || props.disabled) return
+  if (!model.value.trim()) {
+    message.warning('请先选择模型')
+    return
+  }
   const promptText = prompt.value.trim()
+  const maxContextBytes = config.value?.maxContextBytes || 8192
+  if (byteLen(promptText) > maxContextBytes) {
+    message.warning(`输入内容超过 ${Math.floor(maxContextBytes / 1024)}KB 上限，请精简后重试`)
+    return
+  }
   const meta = QUICK_ACTIONS.find((a) => a.key === action)
   if (action === 'chat' && !promptText) {
     message.warning('请输入你的问题或修改要求')
@@ -276,7 +296,10 @@ async function runAction(action: AiAction) {
     return
   }
   const history = action === 'chat' ? buildHistory() : undefined
-  const { code, context } = currentCodeFor(action)
+  const raw = currentCodeFor(action)
+  const maxCodeBytes = config.value?.maxCodeBytes || 65536
+  const code = truncateBytes(raw.code, maxCodeBytes)
+  const context = truncateBytes(raw.context, maxContextBytes)
   const userVisible = describeUserMessage(action, promptText)
 
   messages.value.push({ id: nextId(), role: 'user', content: userVisible })
@@ -295,9 +318,9 @@ async function runAction(action: AiAction) {
     language: activeLanguage.value,
     code,
     prompt: promptText,
-    context: contextParts.filter(Boolean).join('\n').slice(0, 8000),
-    fileName: props.activePath || undefined,
-    model: model.value.trim() || undefined,
+    context: truncateBytes(contextParts.filter(Boolean).join('\n'), maxContextBytes),
+    fileName: props.activePath ? truncateBytes(props.activePath, 256) : undefined,
+    model: model.value.trim().slice(0, 64) || undefined,
     temperature: temperature.value,
     maxTokens: maxTokens.value || undefined,
     webSearch: action === 'search' ? true : webSearch.value,
@@ -338,12 +361,9 @@ function onInputKeydown(e: KeyboardEvent) {
 }
 
 async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text)
-    message.success('已复制到剪贴板')
-  } catch {
-    message.warning('复制失败，请手动选择文本复制')
-  }
+  const ok = await copyToClipboard(text)
+  if (ok) message.success('已复制到剪贴板')
+  else message.warning('复制失败，请手动选择文本复制')
 }
 
 function applyCode(text: string, mode: 'replace' | 'insert') {
@@ -600,7 +620,7 @@ function explainLine(msg: ChatUiMessage): string {
         </div>
         <div class="provider-field">
           <label for="ai-provider-key">API Key{{ editingProvider ? '（留空保持不变）' : '' }}</label>
-          <a-input-password id="ai-provider-key" v-model:value="providerForm.apiKey" autocomplete="new-password" placeholder="sk-..." />
+          <a-input-password id="ai-provider-key" v-model:value="providerForm.apiKey" autocomplete="new-password" placeholder="sk-..." :maxlength="4096" />
         </div>
         <a-alert
           type="info"

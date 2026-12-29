@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { capLabel, formatContext } from '@/shared/utils/display'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { message } from 'ant-design-vue'
+import message from '@/shared/utils/message'
 import {
   ApiOutlined, AppstoreOutlined, CloudServerOutlined, ExperimentOutlined, ReloadOutlined,
   SearchOutlined, ThunderboltOutlined,
@@ -41,19 +42,6 @@ const MODEL_TYPE_LABELS: Record<string, string> = {
   image: '图像',
 }
 
-const CAP_LABELS: Record<string, string> = {
-  chat: '对话',
-  completion: '文本生成',
-  reasoning: '深度推理',
-  embedding: '向量',
-  vision: '视觉理解',
-  code: '代码',
-  tools: '工具调用',
-}
-
-function capLabel(cap: string): string {
-  return CAP_LABELS[cap] ?? cap
-}
 
 const capabilityOptions = computed(() => {
   const set = new Set<string>()
@@ -122,12 +110,6 @@ const metrics = computed(() => {
   return { total: models.length, usable, configuredProviders, localModels }
 })
 
-function formatContext(tokens?: number): string {
-  if (!tokens) return '未声明'
-  if (tokens >= 1024 && tokens % 1024 === 0) return `${tokens / 1024}K`
-  if (tokens >= 1000) return `${Math.round(tokens / 100) / 10}K`
-  return String(tokens)
-}
 
 function providerTypeLabel(type?: string): string {
   const labels: Record<string, string> = {

@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { capLabel, formatContext, formatCost } from '@/shared/utils/display'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ClearOutlined, CopyOutlined, DeleteOutlined, ExperimentOutlined, LoadingOutlined,
   ReloadOutlined, SearchOutlined, SendOutlined, SettingOutlined, StopOutlined, ThunderboltOutlined,
 } from '@ant-design/icons-vue'
-import { apiGet } from '@/shared/api/endpoints'
+import { apiGet, apiStreamUrl } from '@/shared/api/endpoints'
 import type { InferenceService, LLMModel, LLMProvider, PlaygroundResp } from '@/shared/types'
 import { useAuthStore } from '@/stores/auth'
 import { MAX_PERSISTED_ROUNDS, usePlaygroundStore, type PlaygroundChatMessage } from '@/stores/playground'
@@ -74,32 +75,6 @@ const filteredModels = computed(() => {
   )
 })
 
-const CAP_LABELS: Record<string, string> = {
-  chat: '对话',
-  completion: '文本生成',
-  reasoning: '深度推理',
-  embedding: '向量',
-  vision: '视觉理解',
-  code: '代码',
-  tools: '工具调用',
-}
-
-function capLabel(cap: string): string {
-  return CAP_LABELS[cap] ?? cap
-}
-
-function formatContext(tokens?: number): string {
-  if (!tokens) return '未声明'
-  if (tokens >= 1024 && tokens % 1024 === 0) return `${tokens / 1024}K`
-  if (tokens >= 1000) return `${Math.round(tokens / 100) / 10}K`
-  return String(tokens)
-}
-
-function formatCost(cost?: number): string {
-  if (cost === undefined || cost === null || Number.isNaN(cost)) return '—'
-  if (cost === 0) return '免费'
-  return `¥${cost.toFixed(6)}`
-}
 
 function routeNames(): string[] {
   const names = (selectedModel.value?.routes ?? []).map((r) => (r.local ? '本地部署' : r.provider))
@@ -339,7 +314,7 @@ async function send() {
   const temperature = Number(params.temperature)
   if (Number.isFinite(temperature)) body.temperature = temperature
   if (Number.isFinite(maxTokens) && maxTokens > 0) body.maxTokens = maxTokens
-  sse.open('/api/v1/inference/playground/stream', body)
+  sse.open(apiStreamUrl.playground, body)
 }
 
 function retrySend() {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatCost } from '@/shared/utils/display'
 import { computed, onMounted } from 'vue'
 import { ApiOutlined, ClockCircleOutlined, CheckCircleOutlined, DatabaseOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { apiGet } from '@/shared/api/endpoints'
@@ -52,15 +53,15 @@ const cards = computed<StatCardItem[]>(() => {
   return [
     {
       title: '请求总数',
-      value: totalReq || usage.value.length,
-      hint: `失败 ${totalErr} 次 · 流水 ${usage.value.length} 条`,
+      value: totalReq,
+      hint: `失败 ${totalErr} 次 · 内存快照（服务重启归零；落库流水 ${usage.value.length} 条）`,
       tone: 'blue',
       icon: ApiOutlined,
     },
     {
       title: '平均延迟',
       value: avgLatency != null ? `${avgLatency.toFixed(1)} ms` : '—',
-      hint: avgLatency != null ? '基于最近用量流水' : '暂无延迟样本',
+      hint: avgLatency != null ? `基于最近 ${usage.value.length} 条落库流水（最多 20 条）` : '暂无延迟样本',
       tone: 'violet',
       icon: ClockCircleOutlined,
     },
@@ -80,12 +81,6 @@ const cards = computed<StatCardItem[]>(() => {
     },
   ]
 })
-
-function formatCost(value?: number): string {
-  if (value === undefined || value === null || Number.isNaN(value)) return '—'
-  if (value === 0) return '0'
-  return value.toFixed(6)
-}
 
 onMounted(() => reload())
 </script>

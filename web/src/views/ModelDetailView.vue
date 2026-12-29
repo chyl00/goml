@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { capLabel, formatContext } from '@/shared/utils/display'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -20,28 +21,14 @@ const providers = ref<LLMProvider[]>([])
 
 const modelId = computed(() => (typeof route.params.id === 'string' ? route.params.id : ''))
 
-const CAP_LABELS: Record<string, string> = {
-  chat: '对话', completion: '文本生成', reasoning: '深度推理', embedding: '向量', vision: '视觉理解', code: '代码', tools: '工具调用',
-}
-
 const PROVIDER_TYPES: Record<string, string> = {
   bailian: '阿里云百炼', volcengine_ark: '火山方舟', openai_compatible: 'OpenAI 兼容', local_vllm: '本地 vLLM', mock: 'Mock',
-}
-
-function capLabel(cap: string): string {
-  return CAP_LABELS[cap] ?? cap
 }
 
 function providerTypeLabel(type?: string): string {
   return PROVIDER_TYPES[type ?? ''] ?? type ?? '未知类型'
 }
 
-function formatContext(tokens?: number): string {
-  if (!tokens) return '未声明'
-  if (tokens >= 1024 && tokens % 1024 === 0) return `${tokens / 1024}K`
-  if (tokens >= 1000) return `${Math.round(tokens / 100) / 10}K`
-  return String(tokens)
-}
 
 function formatPrice(value?: number): string {
   if (!value || value <= 0) return '—'

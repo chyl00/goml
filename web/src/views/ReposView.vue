@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import { parseObject } from '@/shared/utils/json'
+import { filterLabelOption } from '@/shared/utils/display'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import message from '@/shared/utils/message'
+import { useAuthStore } from '@/stores/auth'
 import {
   AppstoreOutlined, CodeOutlined, DeleteOutlined, EditOutlined, EnvironmentOutlined,
   PlusOutlined, ReloadOutlined, RocketOutlined, SettingOutlined, UploadOutlined,
@@ -17,6 +20,11 @@ import { mergeOptions, stringOptions, useFormOptions } from '@/shared/composable
 const route = useRoute()
 const router = useRouter()
 const confirm = useConfirm()
+
+const auth = useAuthStore()
+const canWrite = computed(() => auth.hasPermission('ide:write'))
+const canViewIde = computed(() => auth.hasPermission('ide:view'))
+const canViewWorkspaces = computed(() => auth.hasPermission('workspaces:view'))
 
 const workspaces = ref<Workspace[]>([])
 const repos = ref<Repo[]>([])
@@ -49,12 +57,6 @@ const repoImageOptions = computed(() => mergeOptions(
   stringOptions([...formOptions.trainingImages, ...formOptions.inferenceImages]),
   stringOptions(repos.value.map((r) => String(parseObject(r.config).image || ''))),
 ))
-function filterLabelOption(input: string, option: { label?: unknown; value?: unknown }): boolean {
-  const q = input.trim().toLowerCase()
-  if (!q) return true
-  return String(option.label ?? '').toLowerCase().includes(q) || String(option.value ?? '').toLowerCase().includes(q)
-}
-
 async function loadWorkspaces() {
   loading.value = true
   error.value = ''
@@ -106,19 +108,6 @@ function openIde(repo: Repo) {
 }
 
 // ---------- 仓库配置解析与摘要 ----------
-function parseObject(value: unknown): Record<string, unknown> {
-  if (!value) return {}
-  if (typeof value === 'string') {
-    try {
-      const parsed = JSON.parse(value)
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
-    } catch {
-      return {}
-    }
-  }
-  return typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
-}
-
 function repoLanguageLabel(repo: Repo): string {
   const known: CodeLanguageId[] = ['python', 'javascript', 'typescript', 'json', 'yaml', 'markdown', 'html', 'css', 'sql', 'shell', 'text']
   const normalized = (repo.language || 'python').toLowerCase() as CodeLanguageId
@@ -279,7 +268,6 @@ import argparse
 import torch
 import torch.nn as nn
 
-
 def build_model() -> nn.Module:
     # 在此定义与训练时一致的模型结构
     return nn.Sequential(nn.Linear(32, 64), nn.ReLU(), nn.Linear(64, 1))
@@ -432,28 +420,77 @@ function parseDependencyLines(text: string): string[] {
   return out
 }
 
+function parseTomlDependencyArray(text: string): string[] {
+  const key = /dependencies\s*=\s*\[/i.exec(text)
+  if (!key) return []
+  let i = key.index + key[0].length
+  let depth = 1
+  let quote = ''
+  let body = ''
+  for (; i < text.length; i++) {
+    const ch = text[i]
+    if (quote) {
+      body += ch
+      if (ch === '\\' && quote === '"') {
+        i++
+        body += text[i] ?? ''
+        continue
+      }
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      body += ch
+      continue
+    }
+    if (ch === '#') {
+      while (i < text.length && text[i] !== '\n') i++
+      body += '\n'
+      continue
+    }
+    if (ch === '[') depth++
+    if (ch === ']') {
+      depth--
+      if (depth === 0) break
+    }
+    body += ch
+  }
+  return Array.from(body.matchAll(/["']([^"']+)["']/g))
+    .map((m) => m[1].trim())
+    .filter(Boolean)
+}
+
 function parseDependencyFile(fileName: string, text: string): string[] {
   const lower = fileName.toLowerCase()
   if (lower.endsWith('.toml')) {
-    const block = text.match(/dependencies\s*=\s*\[([\s\S]*?)\]/i)
-    if (block) {
-      const items = Array.from(block[1].matchAll(/["']([^"']+)["']/g))
-        .map((m) => m[1].trim())
+    const items = parseTomlDependencyArray(text)
+    if (items.length) return Array.from(new Set(items))
+  }
+  if (lower.endsWith('.yml') || lower.endsWith('.yaml')) {
+    const normalized = text.replace(/\r\n/g, '\n')
+    const inline = normalized.match(/^dependencies\s*:\s*\[([^\n]*)\]\s*$/im)
+    if (inline) {
+      const items = inline[1]
+        .split(',')
+        .map((part) => part.trim().replace(/^["']|["']$/g, ''))
         .filter(Boolean)
       if (items.length) return Array.from(new Set(items))
     }
-  }
-  if (lower.endsWith('.yml') || lower.endsWith('.yaml')) {
     const out: string[] = []
     let inDeps = false
-    for (const rawLine of text.replace(/\r\n/g, '\n').split('\n')) {
-      if (/^[A-Za-z0-9_-]+\s*:/.test(rawLine)) {
+    for (const rawLine of normalized.split('\n')) {
+      const trimmed = rawLine.trim()
+      if (!trimmed || trimmed.startsWith('#')) continue
+      if (!/^\s/.test(rawLine) && /^[A-Za-z0-9_-]+\s*:/.test(rawLine)) {
         inDeps = /^dependencies\s*:/i.test(rawLine)
         continue
       }
-      if (!inDeps) continue
-      const m = rawLine.match(/^\s*-\s*(?:name\s*:\s*)?["']?([^"'#\s]+)["']?/)
-      if (m?.[1]) out.push(m[1].trim())
+      if (!inDeps || !trimmed.startsWith('-')) continue
+      const item = trimmed.replace(/^-\s*/, '').replace(/\s+#.*$/, '').trim()
+      const named = /^name\s*:\s*(.+)$/i.exec(item)
+      const value = (named ? named[1] : item).replace(/^["']|["']$/g, '').trim()
+      if (value) out.push(value)
     }
     if (out.length) return Array.from(new Set(out))
   }
@@ -683,10 +720,10 @@ async function submitWorkspace() {
           class="ws-select"
           @change="(v: unknown) => switchWorkspace(String(v ?? ''))"
         />
-        <a-button @click="openCreateWorkspace"><PlusOutlined aria-hidden="true" /> 新建工作空间</a-button>
-        <a-button @click="router.push('/workspaces')">管理工作空间</a-button>
+        <a-button v-if="canWrite" @click="openCreateWorkspace"><PlusOutlined aria-hidden="true" /> 新建工作空间</a-button>
+        <a-button :disabled="!canViewWorkspaces" @click="router.push('/workspaces')">管理工作空间</a-button>
         <a-button @click="loadWorkspaces"><ReloadOutlined aria-hidden="true" /> 刷新</a-button>
-        <a-button type="primary" :disabled="!selectedWsId" @click="openCreateRepo"><PlusOutlined aria-hidden="true" /> 新建仓库</a-button>
+        <a-button v-if="canWrite" type="primary" :disabled="!selectedWsId" @click="openCreateRepo"><PlusOutlined aria-hidden="true" /> 新建仓库</a-button>
       </div>
     </div>
 
@@ -710,14 +747,14 @@ async function submitWorkspace() {
 
     <div v-if="!loading && workspaces.length === 0" class="empty-card">
       <a-empty description="还没有工作空间">
-        <a-button type="primary" @click="openCreateWorkspace"><PlusOutlined /> 创建第一个工作空间</a-button>
+        <a-button v-if="canWrite" type="primary" @click="openCreateWorkspace"><PlusOutlined /> 创建第一个工作空间</a-button>
       </a-empty>
     </div>
 
     <a-spin v-else :spinning="loading || reposLoading">
       <div v-if="repos.length === 0" class="empty-card">
         <a-empty description="这个工作空间还没有代码仓库">
-          <a-button type="primary" @click="openCreateRepo"><PlusOutlined /> 新建仓库</a-button>
+          <a-button v-if="canWrite" type="primary" @click="openCreateRepo"><PlusOutlined /> 新建仓库</a-button>
         </a-empty>
       </div>
 
@@ -746,9 +783,9 @@ async function submitWorkspace() {
           <div class="card-foot">
             <span class="updated">更新于 {{ fmtTime(repo.updatedAt || repo.createdAt) }}</span>
             <div class="card-actions">
-              <a-button size="small" type="primary" @click="openIde(repo)"><RocketOutlined aria-hidden="true" /> 打开 IDE</a-button>
-              <a-tooltip title="编辑仓库配置与环境"><a-button size="small" :aria-label="`编辑仓库 ${repo.name}`" @click="openEditRepo(repo)"><EditOutlined aria-hidden="true" /></a-button></a-tooltip>
-              <a-tooltip title="删除仓库"><a-button size="small" danger :aria-label="`删除仓库 ${repo.name}`" @click="removeRepo(repo)"><DeleteOutlined aria-hidden="true" /></a-button></a-tooltip>
+              <a-button size="small" type="primary" :disabled="!canViewIde" @click="openIde(repo)"><RocketOutlined aria-hidden="true" /> 打开 IDE</a-button>
+              <a-tooltip v-if="canWrite" title="编辑仓库配置与环境"><a-button size="small" :aria-label="`编辑仓库 ${repo.name}`" @click="openEditRepo(repo)"><EditOutlined aria-hidden="true" /></a-button></a-tooltip>
+              <a-tooltip v-if="canWrite" title="删除仓库"><a-button size="small" danger :aria-label="`删除仓库 ${repo.name}`" @click="removeRepo(repo)"><DeleteOutlined aria-hidden="true" /></a-button></a-tooltip>
             </div>
           </div>
         </div>

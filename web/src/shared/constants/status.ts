@@ -11,17 +11,15 @@ export const STATUS_COLORS: Record<string, string> = {
   Failed: 'error',
   Cancelled: 'default',
   TimedOut: 'warning',
-  // 推理服务
-  Ready: 'success',
-  Creating: 'processing',
+  // 推理服务（后端枚举：Pending / Running / Degraded / Failed）
   Degraded: 'warning',
-  Draft: 'default',
-  // 导出 / 小写状态
+  // 导出 / IDE 实验运行（小写状态）
   pending: 'default',
   running: 'processing',
   completed: 'success',
   failed: 'error',
   cancelled: 'default',
+  canceled: 'default',
 }
 
 export const STATUS_LABELS: Record<string, string> = {
@@ -33,18 +31,20 @@ export const STATUS_LABELS: Record<string, string> = {
   Failed: '失败',
   Cancelled: '已取消',
   TimedOut: '已超时',
-  Ready: '就绪',
-  Creating: '创建中',
   Degraded: '降级',
-  Draft: '草稿',
   pending: '等待中',
   running: '运行中',
   completed: '已完成',
   failed: '失败',
   cancelled: '已取消',
+  canceled: '已取消',
 }
 
-export const TERMINAL_PHASES = new Set(['Succeeded', 'Failed', 'Cancelled', 'TimedOut'])
+// 同时覆盖 PascalCase 与后端导出/实验运行使用的小写终态，避免各视图重复手写判断。
+export const TERMINAL_PHASES = new Set([
+  'Succeeded', 'Failed', 'Cancelled', 'TimedOut',
+  'completed', 'failed', 'cancelled', 'canceled',
+])
 
 export function statusColor(status?: string | null): string {
   if (!status) return 'default'

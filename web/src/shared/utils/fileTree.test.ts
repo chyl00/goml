@@ -4,8 +4,10 @@ import {
 } from './fileTree'
 import type { RepoFile } from '@/shared/types'
 
+let fileSeq = 0
 function f(path: string, isDir = false): RepoFile {
-  return { id: path, path, isDir }
+  fileSeq += 1
+  return { id: fileSeq, repoId: 'repo', path, content: '', isDir }
 }
 
 describe('fileTree path helpers', () => {

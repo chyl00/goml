@@ -81,7 +81,7 @@ func DatasetDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			WriteLogicError(w, err, "delete dataset failed", "dataset logic")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, map[string]bool{"ok": true})
+		errcode.WriteOK(w, http.StatusOK, map[string]bool{"deleted": true})
 	}
 }
 

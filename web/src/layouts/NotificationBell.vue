@@ -2,7 +2,7 @@
 // 消息通知铃铛：未读角标 + 轻量原生下拉面板（管理员从审计日志获取近 10 条操作动态）。
 // 权限感知：无 audit:view 权限时不发起 /audit 请求，避免非管理员控制台出现 403 错误。
 // 交互原则：打开面板不自动清空未读；点击“全部已读”仅更新已读状态，不删除记录。
-import { computed, onMounted, onUnmounted, ref, nextTick } from 'vue'
+import { computed, onMounted, onUnmounted, ref, nextTick, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { ArrowRightOutlined, BellOutlined } from '@ant-design/icons-vue'
 import { apiGet } from '@/shared/api/endpoints'
@@ -21,8 +21,12 @@ interface Notice {
   tone: AuditTone
 }
 
-const SEEN_KEY = 'mcp_notif_seen_at'
 const auth = useAuthStore()
+
+// 按用户名隔离已读时间戳，同一浏览器切换账号不会串用通知已读状态。
+function seenKey(): string {
+  return `mcp_notif_seen_at:${auth.user?.username || 'anonymous'}`
+}
 
 const wrapRef = ref<HTMLElement | null>(null)
 const panelRef = ref<HTMLElement | null>(null)
@@ -37,7 +41,7 @@ const unread = computed(() => notices.value.filter((n) => !n.read).length)
 
 function readSeenAt(): number {
   try {
-    return Number(localStorage.getItem(SEEN_KEY) || 0) || 0
+    return Number(localStorage.getItem(seenKey()) || 0) || 0
   } catch {
     return 0
   }
@@ -45,7 +49,7 @@ function readSeenAt(): number {
 
 function writeSeenAt(ts: number) {
   try {
-    localStorage.setItem(SEEN_KEY, String(ts))
+    localStorage.setItem(seenKey(), String(ts))
   } catch {
     // 本地存储不可用时仅影响未读状态持久化，不阻断通知展示
   }
@@ -130,8 +134,19 @@ function markAllRead() {
   notices.value.forEach((n) => {
     n.read = true
   })
-  writeSeenAt(Date.now())
+  // 以服务端通知时间作为水位线，避免客户端时钟偏差导致“全部已读”失效
+  const timestamps = notices.value
+    .map((n) => Date.parse(n.time))
+    .filter((ts) => Number.isFinite(ts))
+  writeSeenAt(timestamps.length ? Math.max(...timestamps) : Date.now())
 }
+
+// 账号切换后重新拉取该用户的通知与已读状态
+watch(() => auth.user?.username, () => {
+  open.value = false
+  notices.value = []
+  if (auth.isAuthed()) loadNotices()
+})
 </script>
 
 <template>

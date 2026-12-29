@@ -11,8 +11,7 @@ import type {
   AiCustomProvider, AiCustomProviderReq,
   InferenceEvaluationResp, CreateInferenceEvaluationReq, CanaryStats, InferenceAutoscaling, RunDetailResp,
   Dataset, DatasetVersion, DatasetPreview,
-  FormOptionsResp,
-} from '@/shared/types'
+  FormOptionsResp, DeleteResp } from '@/shared/types'
 
 // buildQuery 把筛选对象编码为 query string（跳过空值与 undefined/null，统一 URL 编码）。
 function buildQuery(params: Record<string, string | number | undefined | null>): string {
@@ -169,15 +168,15 @@ export const apiPost = {
 }
 
 export const apiDel = {
-  deleteWorkspace: (id: string) => api.del<{ ok: boolean }>(`/workspaces/${encodeURIComponent(id)}`),
-  deleteRepo: (repoId: string) => api.del<{ ok: boolean }>(`/repos/${encodeURIComponent(repoId)}`),
-  deleteProject: (id: string) => api.del<{ ok: boolean }>(`/projects/${encodeURIComponent(id)}`),
-  deleteDataset: (id: string) => api.del<{ ok: boolean }>(`/datasets/${encodeURIComponent(id)}`),
-  deleteInference: (id: string) => api.del<{ ok: boolean }>(`/inference-services/${encodeURIComponent(id)}`),
-  revokeApiKey: (id: string) => api.del<{ ok: boolean }>(`/inference/api-keys/${encodeURIComponent(id)}`),
+  deleteWorkspace: (id: string) => api.del<DeleteResp>(`/workspaces/${encodeURIComponent(id)}`),
+  deleteRepo: (repoId: string) => api.del<DeleteResp>(`/repos/${encodeURIComponent(repoId)}`),
+  deleteProject: (id: string) => api.del<DeleteResp>(`/projects/${encodeURIComponent(id)}`),
+  deleteDataset: (id: string) => api.del<DeleteResp>(`/datasets/${encodeURIComponent(id)}`),
+  deleteInference: (id: string) => api.del<DeleteResp>(`/inference-services/${encodeURIComponent(id)}`),
+  revokeApiKey: (id: string) => api.del<DeleteResp>(`/inference/api-keys/${encodeURIComponent(id)}`),
   repoFile: (repoId: string, path: string) =>
     api.del<{ deleted: boolean }>(`/repos/${encodeURIComponent(repoId)}/file?path=${encodeURIComponent(path)}`),
-  deleteRole: (name: string) => api.del<{ ok: boolean }>(`/roles/${encodeURIComponent(name)}`),
+  deleteRole: (name: string) => api.del<DeleteResp>(`/roles/${encodeURIComponent(name)}`),
   deleteAiProvider: (id: number) => api.del<{ deleted: boolean }>(`/ai/providers/${id}`),
 }
 
@@ -195,4 +194,13 @@ export const apiPut = {
   updateRole: (name: string, b: { description?: string; permissions?: string[] }) =>
     api.put<{ ok: boolean; name: string }>(`/roles/${encodeURIComponent(name)}`, b),
   updateAiProvider: (id: number, b: AiCustomProviderReq) => api.put<AiCustomProvider>(`/ai/providers/${id}`, b),
+}
+
+
+// 流式接口（SSE / 日志流）需要完整 URL，集中在此避免视图硬编码 /api/v1 路径。
+export const apiStreamUrl = {
+  taskLogs: (id: string) => `/api/v1/tasks/${encodeURIComponent(id)}/logs`,
+  trainingLogs: (id: string, rank = 0) =>
+    `/api/v1/training-jobs/${encodeURIComponent(id)}/logs?rank=${encodeURIComponent(String(rank))}`,
+  playground: '/api/v1/inference/playground/stream',
 }

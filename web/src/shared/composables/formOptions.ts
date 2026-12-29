@@ -1,5 +1,6 @@
 import { reactive, ref } from 'vue'
 import { apiGet } from '@/shared/api/endpoints'
+import { getToken } from '@/shared/api/client'
 import type { FormOptionsResp, SelectOption } from '@/shared/types'
 
 const FALLBACK_OPTIONS: FormOptionsResp = {
@@ -29,33 +30,47 @@ const FALLBACK_OPTIONS: FormOptionsResp = {
 }
 
 const CACHE_TTL_MS = 60_000
+// 缓存按当前 token 隔离：切换账号或 401 清 token 后自动失效，避免串用上一用户的可见候选。
 let cache: FormOptionsResp | null = null
+let cacheKey = ''
 let cachedAt = 0
 let pending: Promise<FormOptionsResp> | null = null
+let pendingKey = ''
 
 export function invalidateFormOptions() {
   cache = null
+  cacheKey = ''
   cachedAt = 0
 }
 
 /**
- * 拉取后端全局表单选项目录（15s 缓存、并发去重）；接口异常时回退到与后端校验对齐的静态兜底，
+ * 拉取后端全局表单选项目录（60s 缓存、并发去重）；接口异常时回退到与后端校验对齐的静态兜底，
  * 避免滚动发布或网络抖动导致表单无法打开。动态候选由各页面已加载资源列表补齐。
  */
 export async function loadFormOptions(force = false): Promise<FormOptionsResp> {
-  if (!force && cache && Date.now() - cachedAt < CACHE_TTL_MS) return cache
-  if (pending) return pending
-  pending = apiGet.formOptions()
+  const token = getToken() || ''
+  if (!force && cache && cacheKey === token && Date.now() - cachedAt < CACHE_TTL_MS) return cache
+  if (pending && pendingKey === token) return pending
+  pendingKey = token
+  const request = apiGet.formOptions()
     .then((resp) => {
-      cache = { ...FALLBACK_OPTIONS, ...resp }
-      cachedAt = Date.now()
-      return cache
+      const next = { ...FALLBACK_OPTIONS, ...resp }
+      if ((getToken() || '') === token) {
+        cache = next
+        cacheKey = token
+        cachedAt = Date.now()
+      }
+      return next
     })
     .catch(() => ({ ...FALLBACK_OPTIONS }))
     .finally(() => {
-      pending = null
+      if (pending === request) {
+        pending = null
+        pendingKey = ''
+      }
     })
-  return pending
+  pending = request
+  return request
 }
 
 export function useFormOptions() {

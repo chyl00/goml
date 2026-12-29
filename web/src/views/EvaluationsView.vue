@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { formatCost } from '@/shared/utils/display'
+import { filterLabelOption } from '@/shared/utils/display'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   AuditOutlined, CheckCircleOutlined, DollarOutlined, PlusOutlined, ReloadOutlined,
@@ -16,6 +18,8 @@ import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 import { mergeOptions, stringOptions } from '@/shared/composables/formOptions'
 import { useFormModal, notifyOk } from '@/shared/composables/useFormModal'
 import { useList } from '@/shared/composables/useCrud'
+import { useAutoRefresh } from '@/shared/composables/useAutoRefresh'
+import { statusColor, statusLabel } from '@/shared/constants/status'
 import { useAuthStore } from '@/stores/auth'
 import { getErrorMessage } from '@/shared/utils/error'
 import { parseEvalSamples } from '@/shared/utils/evalSamples'
@@ -36,37 +40,6 @@ function isRunning(status: string): boolean {
   return status === 'Running' || status === 'Pending' || status === 'Queued'
 }
 
-let pollTimer: ReturnType<typeof setInterval> | null = null
-let pollBusy = false
-
-function stopPolling() {
-  if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
-}
-
-function syncPolling() {
-  const running = data.value.some((e) => isRunning(e.status))
-  if (running && !pollTimer) {
-    pollTimer = setInterval(() => {
-      if (pollBusy) return
-      pollBusy = true
-      void reload({ limit: 50, silent: true }).finally(() => {
-        pollBusy = false
-      })
-      if (detailOpen.value && detailId && detail.value && isRunning(detail.value.status)) {
-        void loadDetail(detailId, true)
-      }
-    }, 3000)
-  } else if (!running) {
-    stopPolling()
-  }
-}
-
-watch(data, syncPolling)
-onUnmounted(stopPolling)
-
 function search() {
   void reload(50)
 }
@@ -77,6 +50,7 @@ async function loadModels() {
     models.value = Array.isArray(res) ? res : []
   } catch {
     models.value = []
+    message.warning('模型目录加载失败，仍可按历史评测模型筛选')
   }
 }
 
@@ -87,18 +61,7 @@ const modelOptions = computed(() => mergeOptions(
   stringOptions(data.value.map((e) => e.model), (v) => `${v}（历史评测模型）`),
 ).filter((opt, idx, arr) => arr.findIndex((x) => x.value === opt.value) === idx))
 
-function filterLabelOption(input: string, option: { label?: unknown; value?: unknown }): boolean {
-  const q = input.trim().toLowerCase()
-  if (!q) return true
-  return String(option.label ?? '').toLowerCase().includes(q) || String(option.value ?? '').toLowerCase().includes(q)
-}
-
 // ---- 统计卡片 ----
-function formatCost(cost?: number): string {
-  if (cost === undefined || cost === null || Number.isNaN(cost)) return '—'
-  if (cost === 0) return '免费'
-  return `¥${cost.toFixed(6)}`
-}
 
 const succeeded = computed(() => data.value.filter((e) => e.status === 'Succeeded'))
 const failedCount = computed(() => data.value.filter((e) => e.status === 'Failed').length)
@@ -118,18 +81,6 @@ const cards = computed<StatCardItem[]>(() => [
 ])
 
 // ---- 展示格式化 ----
-function statusLabel(status: string): string {
-  const map: Record<string, string> = { Running: '执行中', Succeeded: '已完成', Failed: '失败', Pending: '排队中', Queued: '排队中' }
-  return map[status] ?? status
-}
-
-function statusColor(status: string): string {
-  if (status === 'Succeeded') return 'success'
-  if (status === 'Failed') return 'error'
-  if (isRunning(status)) return 'processing'
-  return 'default'
-}
-
 function formatPercent(value?: number): string {
   if (value === undefined || value === null || Number.isNaN(value)) return '—'
   return `${(value * 100).toFixed(1)}%`
@@ -211,6 +162,23 @@ async function loadDetail(id: string, silent = false) {
     if (!silent) detailLoading.value = false
   }
 }
+
+// 列表或详情存在非终态任务时，通过统一 useAutoRefresh 轮询（后台标签页自动降频/暂停，卸载自动清理）
+const shouldPoll = computed(() =>
+  data.value.some((e) => isRunning(e.status))
+  || (detailOpen.value && detail.value !== null && isRunning(detail.value.status)),
+)
+useAutoRefresh(
+  shouldPoll,
+  () => shouldPoll.value,
+  async () => {
+    await reload({ limit: 50, silent: true })
+    if (detailOpen.value && detailId && detail.value && isRunning(detail.value.status)) {
+      await loadDetail(detailId, true)
+    }
+  },
+  3000,
+)
 
 function openDetail(id: string) {
   detailId = id

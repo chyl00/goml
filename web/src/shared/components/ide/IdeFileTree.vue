@@ -13,10 +13,12 @@ const props = withDefaults(defineProps<{
   activePath?: string
   dirtyPaths?: string[]
   loading?: boolean
+  readonly?: boolean
 }>(), {
   activePath: '',
   dirtyPaths: () => [],
   loading: false,
+  readonly: false,
 })
 
 const emit = defineEmits<{
@@ -119,9 +121,9 @@ defineExpose({ collapseAll, expandAll })
     <div class="fe-header">
       <h2 class="fe-title">资源管理器</h2>
       <div class="fe-tools">
-        <a-tooltip title="新建文件"><a-button type="text" size="small" aria-label="新建文件" @click="emit('new-file', targetDir())"><FileAddOutlined aria-hidden="true" /></a-button></a-tooltip>
-        <a-tooltip title="新建目录"><a-button type="text" size="small" aria-label="新建目录" @click="emit('new-dir', targetDir())"><FolderAddOutlined aria-hidden="true" /></a-button></a-tooltip>
-        <a-tooltip title="上传文件"><a-button type="text" size="small" aria-label="上传文件" @click="triggerUpload"><UploadOutlined aria-hidden="true" /></a-button></a-tooltip>
+        <a-tooltip v-if="!readonly" title="新建文件"><a-button type="text" size="small" aria-label="新建文件" @click="emit('new-file', targetDir())"><FileAddOutlined aria-hidden="true" /></a-button></a-tooltip>
+        <a-tooltip v-if="!readonly" title="新建目录"><a-button type="text" size="small" aria-label="新建目录" @click="emit('new-dir', targetDir())"><FolderAddOutlined aria-hidden="true" /></a-button></a-tooltip>
+        <a-tooltip v-if="!readonly" title="上传文件"><a-button type="text" size="small" aria-label="上传文件" @click="triggerUpload"><UploadOutlined aria-hidden="true" /></a-button></a-tooltip>
         <a-tooltip :title="expanded.size ? '折叠全部' : '展开全部'">
           <a-button type="text" size="small" :aria-label="expanded.size ? '折叠全部目录' : '展开全部目录'" @click="expanded.size ? collapseAll() : expandAll()">
             {{ expanded.size ? '折叠' : '展开' }}
@@ -157,7 +159,7 @@ defineExpose({ collapseAll, expandAll })
           <component :is="fileIcon(node)" class="fe-icon" :class="{ folder: node.isDir }" aria-hidden="true" />
           <span class="fe-name" :title="node.path">{{ node.name }}</span>
           <span v-if="!node.isDir && isDirty(node.path)" class="dirty-dot" title="未保存" aria-label="未保存" />
-          <span class="fe-actions" @click.stop>
+          <span v-if="!readonly" class="fe-actions" @click.stop>
             <a-tooltip title="重命名 / 移动">
               <button type="button" class="mini-btn" :aria-label="`重命名或移动 ${node.path}`" @click="emit('rename', node)"><EditOutlined aria-hidden="true" /></button>
             </a-tooltip>
@@ -168,7 +170,7 @@ defineExpose({ collapseAll, expandAll })
         </div>
         <div v-if="!loading && flatNodes.length === 0" class="fe-empty">
           <a-empty description="仓库暂无文件" :image="undefined">
-            <a-button size="small" type="primary" @click="emit('new-file', '')">新建文件</a-button>
+            <a-button v-if="!readonly" size="small" type="primary" @click="emit('new-file', '')">新建文件</a-button>
           </a-empty>
         </div>
       </div>

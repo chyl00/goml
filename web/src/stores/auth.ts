@@ -80,6 +80,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function logout() {
+    // formOptions 缓存按 token 隔离，clearToken 后自动失效
     clearToken()
     token.value = ''
     isDevMode.value = false

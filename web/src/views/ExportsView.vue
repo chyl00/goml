@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import message from '@/shared/utils/message'
+import { useAuthStore } from '@/stores/auth'
 import { apiGet, apiPost } from '@/shared/api/endpoints'
 import { useAutoRefresh } from '@/shared/composables/useAutoRefresh'
 import { useList } from '@/shared/composables/useCrud'
@@ -15,6 +16,8 @@ import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
 import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
+const auth = useAuthStore()
+const canCreate = computed(() => auth.hasPermission('exports:write') || auth.hasPermission('models:write') || auth.hasPermission('experiments:write'))
 const { loading, data, error, reload } = useList<ExportJob>((limit = 50) => apiGet.exports(limit))
 const { options: formOptions } = useFormOptions()
 
@@ -49,6 +52,9 @@ async function loadCandidates() {
     if (mvRes.status === 'fulfilled') modelVersions.value = mvRes.value
     if (edRes.status === 'fulfilled') experimentDataList.value = edRes.value
     if (pRes.status === 'fulfilled') projects.value = pRes.value
+    if ([mvRes, edRes, pRes].some((r) => r.status === 'rejected')) {
+      message.warning('部分候选资源加载失败，下拉选项可能不完整')
+    }
   } finally {
     candidatesLoading.value = false
   }
@@ -85,8 +91,13 @@ function onTypeChange() {
 const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
   () => ({ id: '', type: 'model_version', targetIds: [] as string[], format: 'zip', destPath: '', projectId: '' }),
   async (f) => {
+    const id = f.id.trim()
+    if (id && !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+      throw new Error('导出 ID 仅支持字母、数字、下划线和短横线，长度 1–64')
+    }
+    if (!f.targetIds.length) throw new Error('请至少选择一个导出目标')
     const job = await apiPost.createExport({
-      id: f.id.trim() || undefined,
+      id: id || undefined,
       type: f.type,
       targetIds: f.targetIds,
       format: f.format,
@@ -131,12 +142,12 @@ onMounted(() => {
     :data-source="data"
     :loading="loading"
     :error="error"
-    :pagination="{ pageSize: 20, showSizeChanger: true }"
+    :pagination="{ pageSize: 20 }"
     row-key="id"
     description="创建模型版本与实验数据的离线导出包，任务完成后可下载归档。"
     empty-text="暂无导出任务"
     empty-hint="创建第一个导出任务，打包模型元数据与产物"
-    empty-action-text="创建导出"
+    :empty-action-text="canCreate ? '创建导出' : ''"
     @retry="reload({ limit: 50 })"
     @empty-action="openExport"
   >
@@ -145,7 +156,7 @@ onMounted(() => {
       <a-button :loading="loading" @click="reload({ limit: 50 })">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
       </a-button>
-      <a-button type="primary" @click="openExport">
+      <a-button v-if="canCreate" type="primary" @click="openExport">
         <PlusOutlined aria-hidden="true" /> 创建导出
       </a-button>
     </template>

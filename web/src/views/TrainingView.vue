@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import message from '@/shared/utils/message'
+import { filterLabelOption } from '@/shared/utils/display'
 import { computed, onMounted, ref } from 'vue'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
-import { apiGet, apiPost } from '@/shared/api/endpoints'
+import { apiGet, apiPost, apiStreamUrl } from '@/shared/api/endpoints'
+import { useAuthStore } from '@/stores/auth'
 import { useList, useConfirm, withSubmit } from '@/shared/composables/useCrud'
 import { useAutoRefresh } from '@/shared/composables/useAutoRefresh'
 import { useLogStream } from '@/shared/composables/useLogStream'
@@ -15,6 +18,8 @@ import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
 import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
+const auth = useAuthStore()
+const canWrite = computed(() => auth.hasPermission('training:write'))
 const { loading, data, error, reload } = useList(apiGet.trainings)
 const confirm = useConfirm()
 const acting = ref(false)
@@ -43,6 +48,9 @@ async function loadCandidates() {
     const [mRes, dRes] = await Promise.allSettled([apiGet.llmModels(), apiGet.datasets(200)])
     if (mRes.status === 'fulfilled') llmModels.value = mRes.value
     if (dRes.status === 'fulfilled') datasets.value = dRes.value
+    if (mRes.status === 'rejected' || dRes.status === 'rejected') {
+      message.warning('部分候选资源加载失败，模型或数据集下拉可能不完整')
+    }
   } finally {
     candidatesLoading.value = false
   }
@@ -77,12 +85,6 @@ const datasetOptions = computed(() => datasets.value.map((ds) => ({
 const checkpointOptions = computed(() => stringOptions([
   ...data.value.map((t: TrainingJob) => t.checkpointS3Uri),
 ]))
-
-function filterLabelOption(input: string, option: { label?: unknown; value?: unknown }): boolean {
-  const q = input.trim().toLowerCase()
-  if (!q) return true
-  return String(option.label ?? '').toLowerCase().includes(q) || String(option.value ?? '').toLowerCase().includes(q)
-}
 
 // 对齐后端 types.SubmitTrainingReq：id(必填幂等键) / name / modelName / image / workers / gpuPerWorker / config / resume / spot / checkpointS3Uri
 const defaultTrainingForm = () => ({
@@ -221,7 +223,7 @@ function viewLogs(id: string, rank = 0, workers = 1) {
   currentLogId.value = id
   logRank.value = rank
   logWorkerCount.value = Math.max(1, workers || 1)
-  startLogs(`/api/v1/training-jobs/${encodeURIComponent(id)}/logs?rank=${encodeURIComponent(String(rank))}`)
+  startLogs(apiStreamUrl.trainingLogs(id, rank))
 }
 
 // ---- 训练监控：读取 MLflow Run 指标历史（loss / lr / gpu_util / throughput 等由训练脚本上报）----
@@ -318,7 +320,7 @@ async function openMonitor(record: TrainingJob) {
     description="托管训练作业，支持 LoRA / QLoRA / SFT 微调、实时日志、MLflow 指标监控与断点续训。"
     empty-text="暂无训练作业"
     empty-hint="去创建第一个训练作业，支持 DDP Gang 与断点续训"
-    empty-action-text="创建训练作业"
+    :empty-action-text="canWrite ? '创建训练作业' : ''"
     @retry="reload()"
     @empty-action="openModal"
   >
@@ -327,7 +329,7 @@ async function openMonitor(record: TrainingJob) {
       <a-button :loading="loading" @click="reload()">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
       </a-button>
-      <a-button type="primary" @click="openModal">
+      <a-button v-if="canWrite" type="primary" @click="openModal">
         <PlusOutlined aria-hidden="true" /> 创建训练作业
       </a-button>
     </template>
@@ -353,9 +355,9 @@ async function openMonitor(record: TrainingJob) {
         <a-space size="small">
           <a-button size="small" @click="viewLogs(record.id, 0, record.workers || 1)">日志</a-button>
           <a-button size="small" :disabled="!record.mlflowRunId" title="查看 MLflow 指标历史曲线" @click="openMonitor(record)">监控</a-button>
-          <a-button size="small" @click="openCloneModal(record)">克隆</a-button>
-          <a-button v-if="['Pending', 'Queued', 'Running', 'Blocked'].includes(record.phase)" size="small" danger @click="cancel(record.id)">取消</a-button>
-          <a-button v-if="['Failed', 'Cancelled', 'TimedOut'].includes(record.phase)" size="small" @click="retry(record.id)">重试</a-button>
+          <a-button v-if="canWrite" size="small" @click="openCloneModal(record)">克隆</a-button>
+          <a-button v-if="canWrite && ['Pending', 'Queued', 'Running', 'Blocked'].includes(record.phase)" size="small" danger @click="cancel(record.id)">取消</a-button>
+          <a-button v-if="canWrite && ['Failed', 'Cancelled', 'TimedOut'].includes(record.phase)" size="small" @click="retry(record.id)">重试</a-button>
         </a-space>
       </template>
     </a-table-column>

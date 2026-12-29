@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { filterLabelOption } from '@/shared/utils/display'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import message from '@/shared/utils/message'
 import {
   ArrowLeftOutlined, CloseOutlined, CodeOutlined, DiffOutlined, DownloadOutlined,
@@ -8,7 +9,8 @@ import {
   HistoryOutlined, InfoCircleOutlined, LayoutOutlined, MenuOutlined, PlayCircleOutlined, ReloadOutlined, RobotOutlined,
   SaveOutlined, SearchOutlined, SettingOutlined, UndoOutlined,
 } from '@ant-design/icons-vue'
-import { apiDel, apiGet, apiPost, apiPut } from '@/shared/api/endpoints'
+import { apiDel, apiGet, apiPost, apiPut, apiStreamUrl } from '@/shared/api/endpoints'
+import { useAuthStore } from '@/stores/auth'
 import type {
   AiAssistResp, ClusterGPUCapacity, Commit, CreateExperimentRunReq, DiffResp, ExperimentRun, ModelVersion,
   Repo, RepoFile, TrainingJob, Workspace,
@@ -18,7 +20,8 @@ import { useAutoRefresh } from '@/shared/composables/useAutoRefresh'
 import { useLogStream } from '@/shared/composables/useLogStream'
 import { genId } from '@/shared/utils/id'
 import { getErrorMessage } from '@/shared/utils/error'
-import { parseJsonField } from '@/shared/utils/json'
+import { parseJsonField, parseObject } from '@/shared/utils/json'
+import { statusColor, statusLabel, isTerminalPhase } from '@/shared/constants/status'
 import { baseName, replacePathPrefix } from '@/shared/utils/fileTree'
 import { detectLanguage, languageLabel, type CodeLanguageId } from '@/shared/utils/codeFormat'
 import { mergeOptions, stringOptions, useFormOptions } from '@/shared/composables/formOptions'
@@ -54,6 +57,8 @@ interface EditorExpose {
 const route = useRoute()
 const router = useRouter()
 const confirm = useConfirm()
+const auth = useAuthStore()
+const canWrite = computed(() => auth.hasPermission('ide:write'))
 
 const repoId = computed(() => String(route.query.repo || ''))
 const queryName = computed(() => String(route.query.name || ''))
@@ -198,19 +203,6 @@ function fmtTime(iso?: string): string {
   return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
-function parseObject(value: unknown): Record<string, unknown> {
-  if (!value) return {}
-  if (typeof value === 'string') {
-    try {
-      const parsed = JSON.parse(value)
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
-    } catch {
-      return {}
-    }
-  }
-  return typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
-}
-
 function prettyJSON(value: unknown): string {
   if (value === undefined || value === null || value === '') return '{}'
   if (typeof value === 'string') {
@@ -299,6 +291,9 @@ async function loadAll() {
     commits.value = commitRes.status === 'fulfilled' ? commitRes.value : []
     runs.value = runRes.status === 'fulfilled' ? runRes.value : []
     if (fileRes.status === 'rejected') message.error(getErrorMessage(fileRes.reason, '加载文件失败'))
+    if (commitRes.status === 'rejected' || runRes.status === 'rejected') {
+      message.warning('提交历史或实验运行记录加载失败，请稍后刷新重试')
+    }
     if (repo.value.workspaceId) {
       apiGet.workspace(repo.value.workspaceId)
         .then((ws) => { workspace.value = ws })
@@ -415,6 +410,7 @@ async function persistTab(tab: EditorTab, quiet = false): Promise<boolean> {
 }
 
 async function saveFile(path = activePath.value, quiet = false): Promise<boolean> {
+  if (!canWrite.value) return false
   if (savingFile.value) return false
   const tab = tabs.value.find((t) => t.path === path)
   if (!tab) {
@@ -807,7 +803,7 @@ function togglePanel(tab?: 'commits' | 'runs') {
   panelOpen.value = !panelOpen.value
 }
 
-const activeRunCount = computed(() => runs.value.filter((r) => !isTerminalRun(r.status)).length)
+const activeRunCount = computed(() => runs.value.filter((r) => !isTerminalPhase(r.status)).length)
 
 // ---------- 实验运行 ----------
 const gpuCapacity = ref<ClusterGPUCapacity | null>(null)
@@ -932,12 +928,6 @@ const runExperimentOptions = computed(() => stringOptions([
   ...formOptions.experimentNames,
   ...runs.value.map((r) => runDisplayName(r)),
 ]))
-function filterLabelOption(input: string, option: { label?: unknown; value?: unknown }): boolean {
-  const q = input.trim().toLowerCase()
-  if (!q) return true
-  return String(option.label ?? '').toLowerCase().includes(q) || String(option.value ?? '').toLowerCase().includes(q)
-}
-
 function freshRunForm(): void {
   runForm.error = ''
   runForm.name = `${repo.value?.name || 'exp'}-${runForm.type === 'inference' ? 'infer' : 'train'}`
@@ -1077,27 +1067,7 @@ async function submitRun() {
   }
 }
 
-function isTerminalRun(status: string): boolean {
-  return status === 'completed' || status === 'failed'
-}
-
-function runStatusColor(status: string): string {
-  if (status === 'completed') return 'green'
-  if (status === 'failed') return 'red'
-  if (status === 'running') return 'processing'
-  return 'blue'
-}
-
-function runStatusLabel(status: string): string {
-  if (status === 'completed') return '已完成'
-  if (status === 'failed') return '失败'
-  if (status === 'running') return '运行中'
-  return '排队中'
-}
-
 function runDisplayName(run: ExperimentRun): string {
-  const named = (run as unknown as { name?: string }).name
-  if (named) return named
   const params = parseObject(run.params)
   const paramName = typeof params.name === 'string' ? params.name.trim() : ''
   return paramName || run.id
@@ -1186,8 +1156,7 @@ function viewRunLogs(run: ExperimentRun) {
     return
   }
   logsJobId.value = run.trainingJobId
-  const url = `/api/v1/training-jobs/${encodeURIComponent(run.trainingJobId)}/logs?rank=0`
-  startLogs(url)
+  startLogs(apiStreamUrl.trainingLogs(run.trainingJobId, 0))
 }
 
 // ---------- 仓库设置弹窗 ----------
@@ -1266,6 +1235,11 @@ function globalKeydown(e: KeyboardEvent) {
     openQuickOpen()
   }
 }
+
+onBeforeRouteLeave(() => {
+  if (dirtyPaths.value.length === 0) return true
+  return window.confirm('当前有未保存的代码修改，确定离开代码编辑器吗？')
+})
 
 function beforeUnloadHandler(e: BeforeUnloadEvent) {
   if (dirtyPaths.value.length > 0) {
@@ -1401,10 +1375,10 @@ function goRepos() {
             </a-button>
           </div>
           <div class="top-actions">
-            <a-button size="small" type="primary" ghost aria-label="提交代码" @click="openCommitModal">
+            <a-button size="small" type="primary" ghost aria-label="提交代码" :disabled="!canWrite" @click="openCommitModal">
               <GitlabOutlined aria-hidden="true" /> <span class="btn-label">提交</span>
             </a-button>
-            <a-button size="small" type="primary" aria-label="运行实验" @click="openRunModal">
+            <a-button size="small" type="primary" aria-label="运行实验" :disabled="!canWrite" @click="openRunModal">
               <PlayCircleOutlined aria-hidden="true" /> <span class="btn-label">运行</span>
             </a-button>
             <a-button size="small" :type="aiOpen ? 'default' : 'primary'" :aria-pressed="aiOpen" aria-label="切换 AI 助手面板" @click="aiOpen = !aiOpen">
@@ -1439,6 +1413,7 @@ function goRepos() {
             <div class="tree-wrap">
               <IdeFileTree
                 :files="files"
+                :readonly="!canWrite"
                 :active-path="activePath"
                 :dirty-paths="dirtyPaths"
                 :loading="filesLoading"
@@ -1498,7 +1473,7 @@ function goRepos() {
                 <a-tooltip title="查找 / 替换 (Ctrl+F)"><a-button size="small" type="text" @click="openSearch"><SearchOutlined /> 查找</a-button></a-tooltip>
                 <a-tooltip title="撤销未保存修改"><a-button size="small" type="text" :disabled="!activeDirty" @click="revertActive"><UndoOutlined /> 撤销</a-button></a-tooltip>
                 <a-tooltip title="下载当前文件"><a-button size="small" type="text" aria-label="下载当前文件" @click="downloadActive"><DownloadOutlined aria-hidden="true" /></a-button></a-tooltip>
-                <a-button size="small" :loading="savingFile" :disabled="!activeDirty" @click="saveFile()"><SaveOutlined aria-hidden="true" /> 保存</a-button>
+                <a-button size="small" :loading="savingFile" :disabled="!canWrite || !activeDirty" @click="saveFile()"><SaveOutlined aria-hidden="true" /> 保存</a-button>
               </div>
             </div>
 
@@ -1509,6 +1484,7 @@ function goRepos() {
                 :key="`${repoId}:${activePath}:${editorKey}`"
                 v-model="activeContent"
                 :path="activePath"
+                :read-only="!canWrite"
                 @save="saveFile()"
                 @cursor="onCursor"
               />
@@ -1517,7 +1493,7 @@ function goRepos() {
                 <div class="empty-title">开始编码</div>
                 <div class="empty-desc">从左侧选择文件，或新建文件 / 上传代码。编辑器内置语法高亮、智能补全、JSON 语法校验、格式化与查找替换。</div>
                 <div class="empty-actions">
-                  <a-button type="primary" @click="openNewFile('')"><FileAddOutlined /> 新建文件</a-button>
+                  <a-button v-if="canWrite" type="primary" @click="openNewFile('')"><FileAddOutlined /> 新建文件</a-button>
                   <a-button @click="openQuickOpen"><SearchOutlined /> 快速打开 (Ctrl+P)</a-button>
                 </div>
                 <div class="shortcut-hints">
@@ -1557,10 +1533,10 @@ function goRepos() {
                   </button>
                 </div>
                 <div class="panel-head-actions">
-                  <a-button v-if="panelTab === 'commits'" size="small" type="primary" ghost @click="openCommitModal">
+                  <a-button v-if="panelTab === 'commits'" size="small" type="primary" ghost :disabled="!canWrite" @click="openCommitModal">
                     <GitlabOutlined aria-hidden="true" /> 提交当前更改
                   </a-button>
-                  <a-button v-else size="small" type="primary" ghost @click="openRunModal">
+                  <a-button v-else size="small" type="primary" ghost :disabled="!canWrite" @click="openRunModal">
                     <PlayCircleOutlined aria-hidden="true" /> 新建实验运行
                   </a-button>
                   <a-button type="text" size="small" title="收起" aria-label="收起底部面板" @click="panelOpen = false"><DownOutlined aria-hidden="true" /></a-button>
@@ -1588,6 +1564,7 @@ function goRepos() {
                     <div class="commit-actions">
                       <a-button size="small" type="link" @click="openCommitDiff(c)"><DiffOutlined /> 差异</a-button>
                       <a-button
+                        v-if="canWrite"
                         size="small"
                         type="link"
                         :disabled="ci === 0"
@@ -1605,7 +1582,7 @@ function goRepos() {
                   <div v-for="r in runs" :key="r.id" class="run-row">
                     <div class="run-main">
                       <div class="run-title">
-                        <a-tag :color="runStatusColor(r.status)" class="mini-tag">{{ runStatusLabel(r.status) }}</a-tag>
+                        <a-tag :color="statusColor(r.status)" class="mini-tag">{{ statusLabel(r.status) }}</a-tag>
                         <strong>{{ runDisplayName(r) }}</strong>
                         <span class="run-type">{{ r.type === 'inference' ? '推理' : '训练' }}</span>
                       </div>
@@ -1620,7 +1597,7 @@ function goRepos() {
                     <div class="run-actions">
                       <a-button size="small" type="link" @click="openRunDetail(r)">详情</a-button>
                       <a-button size="small" type="link" :disabled="!r.trainingJobId" @click="viewRunLogs(r)">日志</a-button>
-                      <a-button v-if="!isTerminalRun(r.status)" size="small" type="link" danger @click="cancelRun(r)">取消</a-button>
+                      <a-button v-if="canWrite && !isTerminalPhase(r.status)" size="small" type="link" danger @click="cancelRun(r)">取消</a-button>
                       <a-button size="small" type="link" @click="cloneRun(r)">复用配置</a-button>
                     </div>
                   </div>
@@ -1839,13 +1816,13 @@ function goRepos() {
     <a-drawer v-model:open="detailOpen" title="实验运行详情" width="680" :destroy-on-close="false">
       <template v-if="detailRun">
         <div class="detail-head">
-          <a-tag :color="runStatusColor(detailRun.status)">{{ runStatusLabel(detailRun.status) }}</a-tag>
+          <a-tag :color="statusColor(detailRun.status)">{{ statusLabel(detailRun.status) }}</a-tag>
           <strong>{{ runDisplayName(detailRun) }}</strong>
           <span class="detail-type">{{ detailRun.type === 'inference' ? '推理验证' : '模型训练' }}</span>
         </div>
         <div class="detail-actions">
           <a-button size="small" :disabled="!detailRun.trainingJobId" @click="viewRunLogs(detailRun)">查看训练日志</a-button>
-          <a-button v-if="!isTerminalRun(detailRun.status)" size="small" danger @click="cancelRun(detailRun)">取消运行</a-button>
+          <a-button v-if="canWrite && !isTerminalPhase(detailRun.status)" size="small" danger @click="cancelRun(detailRun)">取消运行</a-button>
           <a-button size="small" @click="detailOpen = false; cloneRun(detailRun)">复用配置新建运行</a-button>
         </div>
         <div class="detail-grid">

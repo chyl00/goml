@@ -1,5 +1,5 @@
 import { ref, onUnmounted, type Ref } from 'vue'
-import { getToken } from '@/shared/api/client'
+import { getToken, handleAuthExpired } from '@/shared/api/client'
 
 export interface SSEFrame {
   event?: string
@@ -52,6 +52,10 @@ export function useSSEStream(
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let manuallyClosed = false
 
+  function stripOneLeadingSpace(value: string): string {
+    return value.startsWith(' ') ? value.slice(1) : value
+  }
+
   function parseFrames(buffer: string): { frames: SSEFrame[]; rest: string } {
     const frames: SSEFrame[] = []
     // 统一 CRLF：SSE 规范允许 \r\n 作为行结束
@@ -64,11 +68,12 @@ export function useSSEStream(
       const frame: SSEFrame = {}
       const lines = block.split('\n')
       for (const line of lines) {
-        if (line.startsWith('event:')) frame.event = line.slice(6).trim()
+        if (line.startsWith('event:')) frame.event = stripOneLeadingSpace(line.slice(6)).trim()
         else if (line.startsWith('data:')) {
-          const data = line.slice(5).trim()
-          frame.data = frame.data ? frame.data + '\n' + data : data
-        } else if (line.startsWith('id:')) frame.id = line.slice(4).trim()
+          // SSE 规范：仅移除冒号后的一个前导空格，保留代码/日志中的缩进
+          const data = stripOneLeadingSpace(line.slice(5))
+          frame.data = frame.data !== undefined ? frame.data + '\n' + data : data
+        } else if (line.startsWith('id:')) frame.id = stripOneLeadingSpace(line.slice(3)).trim()
         else if (line.startsWith('retry:')) frame.retry = parseInt(line.slice(6).trim(), 10)
         // 注释行（冒号开头）与未知字段忽略
       }
@@ -85,6 +90,7 @@ export function useSSEStream(
     const myController = new AbortController()
     controller = myController
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+    let fatal = false
 
     try {
       const token = getToken()
@@ -107,6 +113,11 @@ export function useSSEStream(
       // fetch 返回前可能已被 close()/open() 替换，过期响应直接丢弃
       if (manuallyClosed || controller !== myController) return
       if (!res.ok || !res.body) {
+        if (res.status === 401 || res.status === 403) {
+          // 认证/授权失败重试无意义：停止自动重连；401 清理 token 并跳转登录
+          fatal = true
+          if (res.status === 401) handleAuthExpired()
+        }
         let detail = `SSE HTTP ${res.status}`
         if (!res.ok && typeof res.text === 'function') {
           try {
@@ -165,8 +176,8 @@ export function useSSEStream(
       onError?.(err instanceof Error ? err : new Error(msg))
       onClose?.()
 
-      // 自动重连（指数退避）
-      if (reconnectCount < maxReconnect) {
+      // 自动重连（指数退避）；401/403 等鉴权失败不再重试
+      if (!fatal && reconnectCount < maxReconnect) {
         reconnectCount++
         const delay = reconnectInterval * Math.pow(2, reconnectCount - 1)
         reconnectTimer = setTimeout(() => {

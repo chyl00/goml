@@ -24,18 +24,34 @@ export function clearToken() {
   localStorage.removeItem(TOKEN_KEY)
 }
 
-// 401 统一处理：清 token 并在非认证页跳转登录页，随后抛出登录过期错误。
-function throwUnauthorized(): never {
+const AUTH_PAGES = ['/web/login', '/web/register', '/web/forgot-password', '/web/reset-password']
+
+function onAuthPage(pathname: string): boolean {
+  return AUTH_PAGES.some((s) => pathname === s || pathname.startsWith(`${s}/`))
+}
+
+// 当前页面转成 router 内部路径（去掉 /web 部署前缀），用于登录后回跳。
+export function currentRouteRedirect(): string {
+  const rawPath = window.location.pathname || '/'
+  const routePath = rawPath.startsWith('/web/')
+    ? rawPath.slice(4)
+    : rawPath === '/web' ? '/' : rawPath
+  return `${routePath}${window.location.search || ''}${window.location.hash || ''}`
+}
+
+// 401 统一处理：清 token，并在非认证页跳转登录页（携带 redirect 回跳当前路径）。
+// 已导出给 SSE 等非 request() 调用方复用，避免 401 被当作普通网络错误反复重连。
+export function handleAuthExpired() {
   clearToken()
-  // 仅在认证页之外才整页跳转登录页：已在登录/注册等公开页时静默失败，
-  // 否则"任意请求 401 → reload → 再次 401"会形成无限刷新循环。
   const p = window.location.pathname
-  const onAuthPage = ['/web/login', '/web/register', '/web/forgot-password', '/web/reset-password'].some(
-    (s) => p === s || p.startsWith(`${s}/`),
-  )
-  if (!onAuthPage) {
-    window.location.href = '/web/login'
+  if (!onAuthPage(p)) {
+    const redirect = encodeURIComponent(currentRouteRedirect())
+    window.location.href = `/web/login?redirect=${redirect}`
   }
+}
+
+function throwUnauthorized(): never {
+  handleAuthExpired()
   throw new ApiError(401, '登录已过期，请重新登录')
 }
 

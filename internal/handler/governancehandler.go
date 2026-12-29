@@ -83,7 +83,7 @@ func InferenceAPIKeyRevokeHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			WriteLogicError(w, err, "revoke inference api key failed", "governance logic")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, map[string]any{"revoked": true})
+		errcode.WriteOK(w, http.StatusOK, map[string]bool{"deleted": true})
 	}
 }
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { capLabel } from '@/shared/utils/display'
 import { computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import {
@@ -68,7 +69,7 @@ const greeting = computed(() => {
 const username = computed(() => auth.user?.username || '开发者')
 
 const runningServices = computed(() =>
-  data.value.services.filter((s) => ['Running', 'Ready', 'running', 'ready'].includes(s.phase)).length,
+  data.value.services.filter((s) => s.phase === 'Running').length,
 )
 const routableModels = computed(() => data.value.models.filter((m) => (m.routes ?? []).length > 0).length)
 
@@ -125,7 +126,7 @@ const ALL_ACTIONS: QuickAction[] = [
 ]
 
 const quickActions = computed(() =>
-  ALL_ACTIONS.filter((a) => !auth.user || auth.hasPermission(a.permission)),
+  ALL_ACTIONS.filter((a) => !!auth.user && auth.hasPermission(a.permission)),
 )
 
 const featuredModels = computed(() => data.value.models.filter((m) => (m.routes ?? []).length > 0).slice(0, 4))
@@ -135,9 +136,13 @@ function pricingText(model: LLMModel): string {
   const routes = model.routes ?? []
   const priced = routes.filter((r) => (r.price?.inputPerMillion ?? 0) > 0 || (r.price?.outputPerMillion ?? 0) > 0)
   if (!priced.length) return routes.length ? '本地 / 免费' : '未配置路由'
-  const minIn = Math.min(...priced.map((r) => r.price?.inputPerMillion ?? 0))
-  const minOut = Math.min(...priced.map((r) => r.price?.outputPerMillion ?? 0))
-  return `¥${minIn} / ¥${minOut} 每百万 tokens`
+  // 必须取同一条路由的输入/输出报价，不能跨路由分别取最小值拼出不存在组合
+  const cheapest = [...priced].sort(
+    (a, b) => (a.price?.inputPerMillion ?? 0) - (b.price?.inputPerMillion ?? 0),
+  )[0]
+  const input = cheapest.price?.inputPerMillion ?? 0
+  const output = cheapest.price?.outputPerMillion ?? 0
+  return `¥${input} / ¥${output} 每百万 tokens`
 }
 
 function goPlayground(modelId: string) {
@@ -151,13 +156,6 @@ function formatTime(value?: string): string {
   return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
-const CAP_LABELS: Record<string, string> = {
-  chat: '对话', completion: '文本生成', reasoning: '深度推理', embedding: '向量',
-  vision: '视觉理解', code: '代码', tools: '工具调用',
-}
-function capLabel(cap: string): string {
-  return CAP_LABELS[cap] ?? cap
-}
 </script>
 
 <template>

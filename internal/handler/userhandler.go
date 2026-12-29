@@ -190,7 +190,7 @@ func RoleDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			writeRoleError(w, err, "delete role failed")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, map[string]any{"ok": true})
+		errcode.WriteOK(w, http.StatusOK, map[string]bool{"deleted": true})
 	}
 }
 

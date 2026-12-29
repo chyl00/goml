@@ -762,7 +762,9 @@ func mapTrainingPhaseToRunStatus(phase string) string {
 		return "running"
 	case "succeeded", "completed":
 		return "completed"
-	case "failed", "cancelled", "canceled", "timedout", "timed_out":
+	case "cancelled", "canceled":
+		return "cancelled"
+	case "failed", "timedout", "timed_out":
 		return "failed"
 	default:
 		return "pending"

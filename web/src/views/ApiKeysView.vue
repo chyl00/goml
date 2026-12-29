@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { apiDel, apiGet, apiPost } from '@/shared/api/endpoints'
-import { useList, useConfirm } from '@/shared/composables/useCrud'
+import { useList, useConfirm, withSubmit } from '@/shared/composables/useCrud'
 import { useFormModal } from '@/shared/composables/useFormModal'
 import { useAuthStore } from '@/stores/auth'
 import { formatDateTime, joinList } from '@/shared/utils/format'
@@ -25,15 +25,18 @@ const createdKey = ref<{ key: string; name: string } | null>(null)
 const projects = ref<Project[]>([])
 const llmModels = ref<LLMModel[]>([])
 const projectNames = computed(() => Array.from(new Set(projects.value.map((p) => p.name || p.id).filter(Boolean))))
+// 能力全部按动态 RBAC 权限码判断，不对 admin 角色做硬编码分支。
+const canManageKeys = computed(() => auth.hasPermission('apikeys:write'))
+const canAdminKeys = computed(() => auth.hasPermission('apikeys:admin'))
 const defaultProject = computed(() => {
-  if (auth.isAdmin) return 'default'
+  if (canAdminKeys.value) return 'default'
   return projectNames.value[0] || ''
 })
 const projectNameOptions = computed(() => stringOptions(
-  auth.isAdmin ? ['default', ...projectNames.value] : projectNames.value,
+  canAdminKeys.value ? ['default', ...projectNames.value] : projectNames.value,
 ))
 const projectFilterOptions = computed(() => [
-  { value: '', label: auth.isAdmin ? '全部项目' : '全部可访问项目' },
+  { value: '', label: '全部可访问项目' },
   ...projectNameOptions.value,
 ])
 function onProjectFilterChange() {
@@ -41,8 +44,8 @@ function onProjectFilterChange() {
 }
 const projectValueOptions = computed(() => {
   const opts = projects.value.map((p) => ({ value: p.name || p.id, label: `${p.name || p.id}（${p.namespace || p.id}）` }))
-  // default 是历史保留项目：仅管理员可绑定；普通用户必须选择自己拥有且有写权限的实际项目。
-  return auth.isAdmin
+  // default 是历史保留项目：仅具备 apikeys:admin 的管理能力者可绑定。
+  return canAdminKeys.value
     ? mergeOptions([{ value: 'default', label: 'default（默认项目）' }], opts)
     : mergeOptions(opts)
 })
@@ -58,27 +61,36 @@ const allowedProjectOptions = computed(() => projectNameOptions.value)
 
 async function loadCandidates() {
   const [pRes, mRes] = await Promise.allSettled([apiGet.projects(200), apiGet.llmModels()])
+  const failed: string[] = []
   if (pRes.status === 'fulfilled') projects.value = pRes.value
+  else failed.push('项目')
   if (mRes.status === 'fulfilled') llmModels.value = mRes.value
+  else failed.push('模型')
+  if (failed.length) message.warning(`${failed.join('、')}候选项加载失败，可稍后刷新重试`)
 }
 
 // 对齐后端 types.CreateInferenceAPIKeyReq：project 使用项目名称（后端按 name 查项目），scopes/allowed* 均为数组。
 const { modalOpen, submitting, form, open, close, submit: submitForm } = useFormModal(
   () => ({ name: '', project: 'default', scopes: ['inference:invoke', 'models:list'] as string[], allowedModels: [] as string[], allowedProjects: [] as string[] }),
   async (f) => {
-    const project = (f.project || 'default').trim()
+    const name = f.name.trim()
+    if (!name) throw new Error('请输入 API Key 名称')
+    const project = (f.project || '').trim()
+    if (!project) throw new Error('请选择所属项目')
+    if (!f.scopes.length) throw new Error('请至少选择一个权限范围')
     const allowedProjects = f.allowedProjects.length > 0 && !f.allowedProjects.includes(project)
       ? [project, ...f.allowedProjects]
       : f.allowedProjects
     const res = await apiPost.createApiKey({
-      name: f.name,
+      name,
       project,
       scopes: f.scopes,
       ...(f.allowedModels.length ? { allowedModels: f.allowedModels } : {}),
       ...(allowedProjects.length ? { allowedProjects } : {}),
     })
-    // 后端响应字段为 apiKey（明文仅返回一次）
-    createdKey.value = { key: res?.apiKey ?? '', name: f.name }
+    // 后端响应字段为 apiKey（明文仅返回一次）；空明文视为创建异常，避免展示空 Key
+    if (!res?.apiKey) throw new Error('服务端未返回 API Key 明文，请刷新列表确认是否已创建')
+    createdKey.value = { key: res.apiKey, name }
     if (projectFilter.value && projectFilter.value !== project) projectFilter.value = project
     await reload()
   },
@@ -86,6 +98,8 @@ const { modalOpen, submitting, form, open, close, submit: submitForm } = useForm
 )
 
 function openApiKey() {
+  // 每次打开都清掉上一次创建/轮转的明文，确保能连续创建新的 Key
+  createdKey.value = null
   open()
   form.project = defaultProject.value
   if (!form.scopes.length) form.scopes = [...formOptions.apiKeyScopes]
@@ -96,11 +110,6 @@ onMounted(() => {
   loadCandidates()
 })
 
-function openModal() {
-  createdKey.value = null
-  open()
-}
-
 function onOk() {
   if (createdKey.value) {
     close()
@@ -109,10 +118,19 @@ function onOk() {
   submitForm()
 }
 
+const revokingId = ref('')
 async function revoke(id: string) {
   await confirm('吊销 API Key', `确定吊销 API Key ${id} 吗？吊销后该 Key 立即失效，不可恢复。`, async () => {
-    await apiDel.revokeApiKey(id)
-    reload()
+    if (!canAdminKeys.value) {
+      message.warning('需要 apikeys:admin 权限才能吊销 API Key')
+      return false
+    }
+    const loading = { get value() { return revokingId.value === id }, set value(v: boolean) { revokingId.value = v ? id : '' } }
+    const ok = await withSubmit(loading, async () => {
+      await apiDel.revokeApiKey(id)
+      await reload()
+    })
+    return ok
   })
 }
 
@@ -146,19 +164,16 @@ function openRotate(record: { id: string; name?: string }) {
 
 async function submitRotate() {
   if (!rotatingKey.value) return
-  rotateSubmitting.value = true
-  try {
-    const res = await apiPost.rotateApiKey(rotatingKey.value.id, { graceSeconds: rotateGrace.value })
+  const target = rotatingKey.value
+  await withSubmit(rotateSubmitting, async () => {
+    const res = await apiPost.rotateApiKey(target.id, { graceSeconds: rotateGrace.value })
+    if (!res?.apiKey) throw new Error('服务端未返回新 API Key 明文，请刷新列表确认轮转结果')
     rotateOpen.value = false
-    createdKey.value = { key: res?.apiKey ?? '', name: `${rotatingKey.value.name}（轮转）` }
+    createdKey.value = { key: res.apiKey, name: `${target.name}（轮转）` }
     modalOpen.value = true
     message.success('API Key 已轮转，旧 Key 已按策略处理')
     await reload()
-  } catch (e) {
-    message.error(e instanceof Error ? e.message : 'API Key 轮转失败')
-  } finally {
-    rotateSubmitting.value = false
-  }
+  })
 }
 
 function formatExpiry(value?: string) {
@@ -177,7 +192,7 @@ function formatExpiry(value?: string) {
     description="管理推理 API Key、权限范围与轮转策略；明文仅创建或轮转时展示一次。"
     empty-text="暂无 API Key"
     empty-hint="创建第一个推理 API Key，用于调用平台推理网关"
-    empty-action-text="创建 API Key"
+    :empty-action-text="canManageKeys ? '创建 API Key' : ''"
     @retry="reload()"
     @empty-action="openApiKey"
   >
@@ -185,7 +200,7 @@ function formatExpiry(value?: string) {
       <a-select
         v-model:value="projectFilter"
         :options="projectFilterOptions"
-        :aria-label="auth.isAdmin ? '按项目筛选 API Key' : '按可访问项目筛选 API Key'"
+        :aria-label="'按可访问项目筛选 API Key'"
         style="width: 170px"
         @change="onProjectFilterChange"
       />
@@ -193,7 +208,7 @@ function formatExpiry(value?: string) {
       <a-button :loading="loading" @click="reload()">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
       </a-button>
-      <a-button type="primary" @click="openApiKey">
+      <a-button type="primary" :disabled="!canManageKeys" title="需要 apikeys:write 权限" @click="openApiKey">
         <PlusOutlined aria-hidden="true" /> 创建 API Key
       </a-button>
     </template>
@@ -227,8 +242,8 @@ function formatExpiry(value?: string) {
     <a-table-column key="op" title="操作" :width="150" fixed="right">
       <template #default="{ record }">
         <a-space>
-          <a-button size="small" :disabled="record.enabled === false" @click="openRotate(record)">轮转</a-button>
-          <a-button size="small" danger @click="revoke(record.id)">吊销</a-button>
+          <a-button size="small" :disabled="record.enabled === false || !canManageKeys" title="需要 apikeys:write 权限" @click="openRotate(record)">轮转</a-button>
+          <a-button size="small" danger :loading="revokingId === record.id" :disabled="!canAdminKeys" title="需要 apikeys:admin 权限" @click="revoke(record.id)">吊销</a-button>
         </a-space>
       </template>
     </a-table-column>
