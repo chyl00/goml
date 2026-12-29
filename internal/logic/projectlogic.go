@@ -45,7 +45,10 @@ func validateProjectNamespace(ns string) error {
 // admin / 项目 owner / project_members 成员可访问；其他用户拒绝。
 func (l *ProjectLogic) canAccessProject(p *model.Project) error {
 	subject, admin, ok := actorIdentity(l.ctx)
-	if !ok || admin {
+	if !ok {
+		return fmt.Errorf("%w: authentication required", ErrUnauthorized)
+	}
+	if admin {
 		return nil
 	}
 	subject = strings.TrimSpace(subject)

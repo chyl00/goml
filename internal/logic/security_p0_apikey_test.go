@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"base/internal/auth"
 	"base/internal/config"
 	"base/internal/gateway"
 	"base/internal/model"
@@ -46,7 +47,7 @@ func (f *p0APIKeyStore) GetProjectMemberRole(_ context.Context, _, _ string) (st
 
 func TestP0CreateAPIKeyValidatesAndNormalizesScopes(t *testing.T) {
 	st := &p0APIKeyStore{projects: map[string]*model.Project{}}
-	ctx := context.Background()
+	ctx := auth.WithInternal(context.Background())
 	l := NewInferenceLogic(ctx, &svc.ServiceContext{Store: st, Config: config.Config{}})
 
 	// 缺省 scope -> 默认最小权限集合

@@ -25,6 +25,8 @@ import (
 func WriteLogicError(w http.ResponseWriter, err error, defaultMsg, source string) {
 	var apiErr *mlflow.APIError
 	switch {
+	case errors.Is(err, logic.ErrUnauthorized):
+		errcode.WriteError(w, errcode.ErrUnauthorized, err.Error())
 	case errors.Is(err, logic.ErrForbidden):
 		errcode.WriteError(w, errcode.ErrForbidden, err.Error())
 	case errors.Is(err, logic.ErrInvalidArgument):

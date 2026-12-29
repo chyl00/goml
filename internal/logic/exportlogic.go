@@ -193,7 +193,11 @@ func (l *ExportLogic) Create(req types.CreateExportJobReq) (*model.ExportJob, er
 // requireExportTargetsAccess 校验导出目标对调用方可见（S-02）。不存在目标保持旧行为（任务执行期标记 missing），
 // 存在但归属他人的目标直接 403，避免借导出读取跨租户模型权重/实验数据。
 func (l *ExportLogic) requireExportTargetsAccess(exportType string, targetIDs []string) error {
-	if _, restricted := accessFilterSubject(l.ctx); !restricted {
+	_, restricted, ok := accessFilterSubject(l.ctx)
+	if !ok {
+		return fmt.Errorf("%w: authentication required", ErrUnauthorized)
+	}
+	if !restricted {
 		return nil
 	}
 	var mvs map[string]*model.ModelVersion
@@ -242,7 +246,11 @@ func (l *ExportLogic) Get(id string) (*model.ExportJob, error) {
 
 // List 分页查询导出任务列表（S-02：非 admin 仅返回自己或所属项目下的任务）
 func (l *ExportLogic) List(limit, offset int) ([]*model.ExportJob, error) {
-	if subject, restricted := accessFilterSubject(l.ctx); restricted {
+	subject, restricted, ok := accessFilterSubject(l.ctx)
+	if !ok {
+		return nil, fmt.Errorf("%w: authentication required", ErrUnauthorized)
+	}
+	if restricted {
 		return l.svcCtx.Store.ListExportJobsScoped(l.ctx, subject, limit, offset)
 	}
 	return l.svcCtx.Store.ListExportJobs(l.ctx, limit, offset)

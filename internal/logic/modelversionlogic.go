@@ -141,7 +141,11 @@ func (l *ModelVersionLogic) Get(id string) (*model.ModelVersion, error) {
 // List 分页查询模型版本列表（modelName 非空时按模型名过滤，兼容旧调用）
 func (l *ModelVersionLogic) List(modelName string, limit, offset int) ([]*model.ModelVersion, error) {
 	filter := model.ModelVersionFilter{ModelName: modelName, Limit: limit, Offset: offset}
-	if subject, restricted := accessFilterSubject(l.ctx); restricted {
+	subject, restricted, ok := accessFilterSubject(l.ctx)
+	if !ok {
+		return nil, fmt.Errorf("%w: authentication required", ErrUnauthorized)
+	}
+	if restricted {
 		filter.AccessSubject = subject
 	}
 	return l.svcCtx.Store.ListModelVersionsFiltered(l.ctx, filter)
@@ -159,7 +163,11 @@ func (l *ModelVersionLogic) ListFiltered(filter model.ModelVersionFilter) ([]*mo
 		return nil, fmt.Errorf("%w: iterationMin must be <= iterationMax", ErrInvalidArgument)
 	}
 	// S-04：非 admin 用户只能列出自己创建或所属项目的模型版本（SQL 层过滤，非分页后内存裁剪）。
-	if subject, restricted := accessFilterSubject(l.ctx); restricted {
+	subject, restricted, ok := accessFilterSubject(l.ctx)
+	if !ok {
+		return nil, fmt.Errorf("%w: authentication required", ErrUnauthorized)
+	}
+	if restricted {
 		filter.AccessSubject = subject
 	}
 	return l.svcCtx.Store.ListModelVersionsFiltered(l.ctx, filter)
@@ -187,7 +195,11 @@ func (l *ModelVersionLogic) ListAblationGroups(modelName string, limit int) ([]*
 		groups []*model.AblationGroupSummary
 		err    error
 	)
-	if subject, restricted := accessFilterSubject(l.ctx); restricted {
+	subject, restricted, ok := accessFilterSubject(l.ctx)
+	if !ok {
+		return nil, fmt.Errorf("%w: authentication required", ErrUnauthorized)
+	}
+	if restricted {
 		groups, err = l.svcCtx.Store.ListAblationGroupsScoped(l.ctx, modelName, subject, limit)
 	} else {
 		groups, err = l.svcCtx.Store.ListAblationGroups(l.ctx, modelName, limit)

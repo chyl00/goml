@@ -16,8 +16,18 @@ import (
 
 func TestActorSubmitterAndOwnerAccess(t *testing.T) {
 	plain := context.Background()
-	if got := actorSubmitter(plain, " legacy "); got != "legacy" {
-		t.Fatalf("no claims should fallback to requested submitter, got %q", got)
+	if got := actorSubmitter(plain, " legacy "); got != "" {
+		t.Fatalf("no claims must not trust requested submitter, got %q", got)
+	}
+	if actorCanAccessOwner(plain, "bob") {
+		t.Fatal("no claims must be denied by default")
+	}
+	ctxInternal := auth.WithInternal(plain)
+	if got := actorSubmitter(ctxInternal, " legacy "); got != "legacy" {
+		t.Fatalf("explicit internal subject should fallback to requested submitter, got %q", got)
+	}
+	if !actorCanAccessOwner(ctxInternal, "bob") {
+		t.Fatal("explicit internal subject should access any resource")
 	}
 	ctxAlice := auth.WithClaims(plain, &auth.Claims{Subject: "alice", Roles: []string{"submit"}})
 	if got := actorSubmitter(ctxAlice, "attacker"); got != "alice" {
@@ -32,9 +42,6 @@ func TestActorSubmitterAndOwnerAccess(t *testing.T) {
 	ctxAdmin := auth.WithClaims(plain, &auth.Claims{Subject: "root", Roles: []string{"admin"}})
 	if !actorCanAccessOwner(ctxAdmin, "bob") {
 		t.Fatal("admin should access any resource")
-	}
-	if !actorCanAccessOwner(plain, "bob") {
-		t.Fatal("internal call without claims should be allowed")
 	}
 }
 
@@ -167,7 +174,7 @@ func TestInferenceSubmitForcesJWTSubmitterAndRejectsForeignID(t *testing.T) {
 
 func TestExperimentLineageRepairedOnIdempotentRetry(t *testing.T) {
 	fs := newFakeExperimentStore()
-	l := &ExperimentDataLogic{ctx: context.Background(), svcCtx: &svc.ServiceContext{Store: fs}}
+	l := &ExperimentDataLogic{ctx: auth.WithInternal(context.Background()), svcCtx: &svc.ServiceContext{Store: fs}}
 	req := types.CreateExperimentDataReq{
 		ID: "ed-retry-lineage", SourceDataset: "ds-1", TrainingJobID: "job-1", CodeVersion: "git-abc",
 	}
@@ -189,5 +196,41 @@ func TestExperimentLineageRepairedOnIdempotentRetry(t *testing.T) {
 	fs.mu.Unlock()
 	if repaired != 3 {
 		t.Fatalf("idempotent retry should repair lineage edges, got %d", repaired)
+	}
+}
+
+func TestAuthzNoClaimsDefaultDeny(t *testing.T) {
+	plain := context.Background()
+	fs := newFakeProjectStore(&model.Project{ID: "p1", Name: "team-a", Owner: "alice", Enabled: true})
+
+	if isAdminRequest(plain) {
+		t.Fatal("no claims must not be treated as admin")
+	}
+	if _, err := requireProjectAccessByName(plain, fs, "team-a"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("requireProjectAccessByName no claims err=%v, want ErrUnauthorized", err)
+	}
+	if _, err := accessibleProjectNames(plain, fs); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("accessibleProjectNames no claims err=%v, want ErrUnauthorized", err)
+	}
+	if _, _, ok := accessFilterSubject(plain); ok {
+		t.Fatal("accessFilterSubject no claims must report unauthenticated")
+	}
+	if err := requireProjectScope(plain, fs, "p1"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("requireProjectScope no claims err=%v, want ErrUnauthorized", err)
+	}
+	if err := requireResourceAccess(plain, fs, "alice", "", "resource"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("requireResourceAccess no claims err=%v, want ErrUnauthorized", err)
+	}
+
+	alice := auth.WithClaims(plain, &auth.Claims{Subject: "alice", Roles: []string{"submit"}})
+	if _, err := requireProjectAccessByName(alice, fs, "team-a"); err != nil {
+		t.Fatalf("project owner should have access: %v", err)
+	}
+	internal := auth.WithInternal(plain)
+	if !isAdminRequest(internal) {
+		t.Fatal("explicit internal subject should be privileged")
+	}
+	if err := requireProjectScope(internal, fs, "p1"); err != nil {
+		t.Fatalf("explicit internal subject should pass project scope: %v", err)
 	}
 }

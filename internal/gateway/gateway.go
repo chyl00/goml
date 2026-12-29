@@ -65,6 +65,7 @@ type Gateway struct {
 	keyRedis      *redis.Client
 	subCtxMu      sync.RWMutex
 	subCtx        context.Context
+	statsPubOnce  sync.Once
 }
 
 // New 创建推理网关（兼容旧签名：st 为 store.Store 或 nil）
@@ -156,6 +157,7 @@ func (g *Gateway) subscriberContext() context.Context {
 func (g *Gateway) SetQuotaRedis(cli *redis.Client) {
 	g.quota.SetRedis(cli)
 	g.startAPIKeyInvalidationSubscriber(cli)
+	g.startStatsPublisher(cli)
 }
 
 // SetQuotaSoftLimitHook 注册项目预算软限告警回调（80% 阈值、按项目/类型/周期去重）。

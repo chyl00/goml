@@ -38,8 +38,9 @@ type ModelTrafficStats struct {
 	Requests      int64
 }
 
-// TrafficStatsProvider 由网关实现（main 注入适配器，避免 k8s 包反向依赖 gateway）
-type TrafficStatsProvider func(modelName string) (ModelTrafficStats, bool)
+// TrafficStatsProvider 由网关实现（main 注入适配器，避免 k8s 包反向依赖 gateway）；
+// 传入控制器 ctx 便于在取消/超时时及时中断跨副本统计查询。
+type TrafficStatsProvider func(ctx context.Context, modelName string) (ModelTrafficStats, bool)
 
 type inferenceScaleState struct {
 	lastScale map[string]time.Time
@@ -546,7 +547,7 @@ func (c *Client) applyInferenceAutoscaling(ctx context.Context, namespace string
 	var st ModelTrafficStats
 	var hasStats bool
 	if stats != nil {
-		st, hasStats = stats(isvc.Spec.ModelName)
+		st, hasStats = stats(ctx, isvc.Spec.ModelName)
 	}
 	// 采集推理引擎 /metrics 的 KV Cache/显存使用率（best-effort）
 	gpuUsage := scrapeGPUCacheUsage(ctx, deploy, namespace, c)

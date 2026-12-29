@@ -85,7 +85,7 @@ func (l *DatasetLogic) Create(req types.CreateDatasetReq) (*model.Dataset, error
 func (l *DatasetLogic) List(projectID string, limit, offset int) ([]*model.Dataset, error) {
 	subject, _, ok := actorIdentity(l.ctx)
 	if !ok {
-		subject = ""
+		return nil, fmt.Errorf("%w: authentication required", ErrUnauthorized)
 	}
 	return l.svcCtx.Store.ListDatasetsScoped(l.ctx, subject, strings.TrimSpace(projectID), limit, offset)
 }

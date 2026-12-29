@@ -37,6 +37,10 @@ func runInferenceDispatchLoop(ctx context.Context, st store.Store, kc *k8s.Clien
 				continue
 			}
 			for _, svc := range svcs {
+				// backend=external 的服务由 runInferenceExternalLoop 独立探测健康，绝不能下发 K8s CRD。
+				if svc.Backend == "external" {
+					continue
+				}
 				crdName, action, err := kc.EnsureInferenceServiceCRD(ctx, cfg.K8s.Namespace, svc.ID, mapping.InferenceCRDSpec(svc))
 				if err != nil {
 					log.Printf("inference dispatch %s: ensure crd: %v", svc.ID, err)

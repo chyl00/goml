@@ -228,7 +228,11 @@ func (l *ExperimentDataLogic) Search(filter model.ExperimentDataFilter) ([]*mode
 		return nil, fmt.Errorf("%w: metricMin must be <= metricMax", ErrInvalidArgument)
 	}
 	// S-04：非 admin 用户只能查询自己创建或所属项目下的实验数据。
-	if subject, restricted := accessFilterSubject(l.ctx); restricted {
+	subject, restricted, ok := accessFilterSubject(l.ctx)
+	if !ok {
+		return nil, fmt.Errorf("%w: authentication required", ErrUnauthorized)
+	}
+	if restricted {
 		filter.AccessSubject = subject
 	}
 	items, err := l.svcCtx.Store.ListExperimentDataFiltered(l.ctx, filter)

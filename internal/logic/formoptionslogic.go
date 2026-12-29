@@ -3,6 +3,7 @@ package logic
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -67,7 +68,10 @@ func (l *FormOptionsLogic) Get() (*types.FormOptionsResp, error) {
 	inferenceImages.add(resp.DefaultInferenceImage)
 
 	// 可见模型版本：聚合筛选维度与指标/超参字段名。
-	subject, scoped := accessFilterSubject(l.ctx)
+	subject, scoped, ok := accessFilterSubject(l.ctx)
+	if !ok {
+		return nil, fmt.Errorf("%w: authentication required", ErrUnauthorized)
+	}
 	accessSubject := ""
 	if scoped {
 		accessSubject = subject

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"base/internal/auth"
 	"base/internal/model"
 	"base/internal/objectstore"
 	"base/internal/store"
@@ -115,10 +116,10 @@ func (f *fakeDatasetStore) UpdateDatasetLatest(_ context.Context, datasetID, ver
 	return nil
 }
 
-// newDatasetLogic 构造挂内存对象存储 + fake 仓储的 DatasetLogic（无 JWT claims = 内部调用语义）。
+// newDatasetLogic 构造挂内存对象存储 + fake 仓储的 DatasetLogic（显式内部服务主体语义）。
 func newDatasetLogic(t *testing.T) *DatasetLogic {
 	t.Helper()
-	return NewDatasetLogic(context.Background(), &svc.ServiceContext{
+	return NewDatasetLogic(auth.WithInternal(context.Background()), &svc.ServiceContext{
 		Store:       newFakeDatasetStore(),
 		ObjectStore: objectstore.NewMemory(),
 	})

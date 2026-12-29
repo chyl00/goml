@@ -12,6 +12,7 @@ import (
 
 	"gopkg.in/yaml.v2"
 
+	"base/internal/auth"
 	"base/internal/mlflow"
 	"base/internal/model"
 	"base/internal/store"
@@ -403,7 +404,7 @@ func (l *TrainingLogic) requireMLflowAdmin(action string) error {
 }
 
 // mlflowActorScope 是 MLflow 代理接口的租户归属视图：
-//   - 无 claims 内部调用 / admin：unrestricted=true 全量放行；
+//   - admin / 显式内部服务主体：unrestricted=true 全量放行；无 claims 默认拒绝；
 //   - 普通用户：仅允许其 TrainingJob 绑定的实验/Run，或 Run 标签 submitter 等于自身 subject 的 Run。
 //     历史无归属/标签不匹配的运行默认拒绝（fail-closed）。
 type mlflowActorScope struct {
@@ -415,8 +416,11 @@ type mlflowActorScope struct {
 
 func (l *TrainingLogic) mlflowScope() (*mlflowActorScope, error) {
 	subject, admin, ok := actorIdentity(l.ctx)
+	if !ok {
+		return nil, fmt.Errorf("%w: authentication required", ErrUnauthorized)
+	}
 	scope := &mlflowActorScope{
-		unrestricted: !ok || admin,
+		unrestricted: admin || auth.IsInternal(l.ctx),
 		subject:      strings.TrimSpace(subject),
 		expIDs:       map[string]bool{},
 		runIDs:       map[string]bool{},

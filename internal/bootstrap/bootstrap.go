@@ -297,11 +297,11 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 	// ---- 后台循环与控制器依赖（仅 all/worker 构造）----
 	var workerDeps worker.Deps
 	if mods.WorkerRuntime {
-		// 单进程 all 角色直接读本地 gateway；拆分部署的 worker 通过 gRPC 向 gateway 读真实流量。
-		var trafficStats func(string) (k8s.ModelTrafficStats, bool)
+		// 单进程 all 角色直接读本地 gateway；拆分部署的 worker 优先读取 Redis 多副本聚合快照并回退 gRPC。
+		var trafficStats func(context.Context, string) (k8s.ModelTrafficStats, bool)
 		switch {
 		case role == routing.RoleAll && gw != nil:
-			trafficStats = func(modelName string) (k8s.ModelTrafficStats, bool) {
+			trafficStats = func(_ context.Context, modelName string) (k8s.ModelTrafficStats, bool) {
 				snap, ok := gw.Traffic(modelName)
 				if !ok {
 					return k8s.ModelTrafficStats{}, false
@@ -315,10 +315,10 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 			}
 		case mods.GatewayStats:
 			var closeGatewayStats func()
-			trafficStats, closeGatewayStats = newGatewayStatsProvider(role, cfg)
+			trafficStats, closeGatewayStats = newGatewayStatsProvider(role, cfg, rdb)
 			defer closeGatewayStats()
 		default:
-			trafficStats = func(string) (k8s.ModelTrafficStats, bool) { return k8s.ModelTrafficStats{}, false }
+			trafficStats = func(context.Context, string) (k8s.ModelTrafficStats, bool) { return k8s.ModelTrafficStats{}, false }
 		}
 		workerDeps = worker.Deps{
 			Config:         cfg,

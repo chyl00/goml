@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"base/internal/auth"
 	"base/internal/model"
 	"base/internal/store"
 	"base/internal/svc"
@@ -652,7 +653,7 @@ func TestExperimentManagementFullFlow(t *testing.T) {
 
 	fs := newFakeExperimentStore()
 	svcCtx := &svc.ServiceContext{Store: fs}
-	ctx := context.Background()
+	ctx := auth.WithInternal(context.Background())
 
 	srcDir := weightRoot
 	writeWeight := func(name, content string) string {

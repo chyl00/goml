@@ -194,7 +194,7 @@ func TestP0ExportOwnershipIsolation(t *testing.T) {
 		t.Errorf("bob reuse alice export ID = %v, want ErrForbidden", err)
 	}
 
-	// 管理员与无 claims 内部调用不受过滤影响。
+	// 管理员与显式内部服务主体不受过滤影响。
 	laAdmin := NewExportLogic(ctxAdmin, svcCtx)
 	if _, err := laAdmin.Get("exp-a"); err != nil {
 		t.Errorf("admin Get export: %v", err)
@@ -202,8 +202,11 @@ func TestP0ExportOwnershipIsolation(t *testing.T) {
 	if jobs, err := laAdmin.List(20, 0); err != nil || len(jobs) != 1 {
 		t.Errorf("admin List exports = %d err=%v, want 1", len(jobs), err)
 	}
-	if jobs, err := NewExportLogic(context.Background(), svcCtx).List(20, 0); err != nil || len(jobs) != 1 {
+	if jobs, err := NewExportLogic(auth.WithInternal(context.Background()), svcCtx).List(20, 0); err != nil || len(jobs) != 1 {
 		t.Errorf("internal List exports = %d err=%v, want 1", len(jobs), err)
+	}
+	if _, err := NewExportLogic(context.Background(), svcCtx).List(20, 0); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("no-claims List exports err=%v, want ErrUnauthorized", err)
 	}
 }
 

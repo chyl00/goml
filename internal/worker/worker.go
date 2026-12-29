@@ -35,7 +35,7 @@ type Deps struct {
 	MLflow         *mlflow.Client
 	ModelRegistrar ModelRegistrar
 	RedisAvailable bool
-	TrafficStats   func(modelName string) (k8s.ModelTrafficStats, bool)
+	TrafficStats   func(ctx context.Context, modelName string) (k8s.ModelTrafficStats, bool)
 }
 
 // Group 跟踪全部后台 goroutine（含延迟重入队定时任务）的退出，供优雅关闭时等待。
@@ -103,6 +103,14 @@ func (g *Group) WaitTimeout(d time.Duration) bool {
 // leaderLockKey 是 worker 多副本选主的 PostgreSQL advisory lock 键。
 const leaderLockKey = "mini-ml-platform:worker:leader"
 
+// 持锁期间轻量探测专用连接是否存活，连接被服务端断开后尽快停止本副本循环并重新选主，缩短脑裂窗口。
+// 声明为变量便于单测覆盖短间隔。
+var (
+	leaderLeasePingInterval = 2 * time.Second
+	leaderLeasePingTimeout  = 1500 * time.Millisecond
+	leaderReacquireDelay    = time.Second
+)
+
 // Start 启动全部后台循环与控制器，并返回用于优雅退出等待的 Group。
 // 多副本部署时通过 store.LeaderElector（PG 会话级 advisory lock）选主：仅 leader 运行后台循环，
 // 其余副本保持 standby 并定期重试；leader 退出/断连后锁自动释放，standby 接管。
@@ -110,7 +118,7 @@ func Start(ctx context.Context, d Deps) *Group {
 	g := newGroup(ctx)
 	le, ok := d.Store.(store.LeaderElector)
 	if !ok || d.Store == nil {
-		g.startLoops(d)
+		g.startLoops(g.ctx, d)
 		return g
 	}
 	g.run("leader-election", func() {
@@ -119,7 +127,7 @@ func Start(ctx context.Context, d Deps) *Group {
 			if g.ctx.Err() != nil {
 				return
 			}
-			release, acquired, err := le.AcquireLeader(g.ctx, leaderLockKey)
+			lease, acquired, err := le.AcquireLeader(g.ctx, leaderLockKey)
 			if err != nil {
 				log.Printf("worker leader election error: %v (retry in %s)", err, backoff)
 				select {
@@ -132,10 +140,10 @@ func Start(ctx context.Context, d Deps) *Group {
 				}
 				continue
 			}
-			if !acquired {
+			if !acquired || lease == nil {
 				log.Printf("worker standby: leader lock held by another replica (retry in %s)", backoff)
-				if release != nil {
-					release()
+				if lease != nil && lease.Release != nil {
+					lease.Release()
 				}
 				select {
 				case <-g.ctx.Done():
@@ -147,22 +155,77 @@ func Start(ctx context.Context, d Deps) *Group {
 				}
 				continue
 			}
+			backoff = 2 * time.Second
 			log.Println("worker leader acquired; starting background loops")
-			g.startLoops(d)
-			<-g.ctx.Done()
-			log.Println("worker leader releasing lock")
-			if release != nil {
-				release()
+			term := newGroup(g.ctx)
+			term.startLoops(term.ctx, d)
+			stopMonitor := make(chan struct{})
+			leaseLost := make(chan error, 1)
+			var monitorWG sync.WaitGroup
+			monitorWG.Add(1)
+			go func() {
+				defer monitorWG.Done()
+				ticker := time.NewTicker(leaderLeasePingInterval)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-stopMonitor:
+						return
+					case <-g.ctx.Done():
+						return
+					case <-ticker.C:
+						pingCtx, cancel := context.WithTimeout(g.ctx, leaderLeasePingTimeout)
+						pingErr := error(nil)
+						if lease.Ping != nil {
+							pingErr = lease.Ping(pingCtx)
+						}
+						cancel()
+						if pingErr == nil {
+							continue
+						}
+						if g.ctx.Err() != nil {
+							return
+						}
+						log.Printf("worker leader lease ping failed: %v; stopping loops for re-election", pingErr)
+						term.cancel()
+						select {
+						case leaseLost <- pingErr:
+						default:
+						}
+						return
+					}
+				}
+			}()
+			select {
+			case <-g.ctx.Done():
+				log.Println("worker leader releasing lock")
+			case pingErr := <-leaseLost:
+				log.Printf("worker leader lease lost (%v); re-electing", pingErr)
 			}
-			return
+			close(stopMonitor)
+			monitorWG.Wait()
+			term.cancel()
+			if !term.WaitTimeout(5 * time.Second) {
+				log.Println("worker leader loops did not stop within 5s")
+			}
+			if lease != nil && lease.Release != nil {
+				lease.Release()
+			}
+			if g.ctx.Err() != nil {
+				return
+			}
+			select {
+			case <-g.ctx.Done():
+				return
+			case <-time.After(leaderReacquireDelay):
+			}
 		}
 	})
 	return g
 }
 
-// startLoops 启动全部后台循环与控制器（仅 leader 调用）。
-func (g *Group) startLoops(d Deps) {
-	ctx := g.ctx
+// startLoops 启动全部后台循环与控制器（仅 leader 调用；ctx 绑定单次领导任期，锁丢失时整组取消）。
+func (g *Group) startLoops(ctx context.Context, d Deps) {
 	if d.Store == nil {
 		log.Println("worker: store unavailable, background loops not started")
 		return

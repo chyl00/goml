@@ -172,6 +172,13 @@ func FromContext(ctx context.Context) *Claims {
 	return c
 }
 
+// IsInternal 判断当前 context 是否携带显式内部服务主体（auth.WithInternal 注入）。
+// 无 claims 的裸 context 不视为内部调用，鉴权逻辑必须按默认拒绝处理。
+func IsInternal(ctx context.Context) bool {
+	c := FromContext(ctx)
+	return c != nil && c.Internal
+}
+
 // RoleTable 路由 pattern -> 所需角色（key 为 "METHOD path" 单空格形式，
 // path 用 go-zero 语法 :id，如 "GET /api/v1/tasks/:id"；admin 角色在中间件内全通）。
 type RoleTable map[string][]string

@@ -659,7 +659,11 @@ func (l *InferenceLogic) ListEvaluations(modelName, limitStr string) ([]*types.I
 		items []*model.InferenceEvaluation
 		err   error
 	)
-	if subject, restricted := accessFilterSubject(l.ctx); restricted {
+	subject, restricted, ok := accessFilterSubject(l.ctx)
+	if !ok {
+		return nil, fmt.Errorf("%w: authentication required", ErrUnauthorized)
+	}
+	if restricted {
 		items, err = l.svcCtx.Store.ListInferenceEvaluationsScoped(l.ctx, modelName, subject, limit)
 	} else {
 		items, err = l.svcCtx.Store.ListInferenceEvaluations(l.ctx, modelName, limit)
