@@ -880,9 +880,12 @@ async function submitWorkspace() {
             <a-button size="small" type="dashed" @click="addEnvRow"><PlusOutlined /> 添加环境变量</a-button>
           </div>
         </a-form-item>
-        <a-form-item label="其它配置（JSON 对象，可选）">
-          <a-textarea v-model:value="repoModal.otherConfig" :rows="2" class="mono-input" placeholder='{"framework": "pytorch"}' />
-        </a-form-item>
+        <a-collapse ghost class="advanced-collapse">
+          <a-collapse-panel key="other" header="高级：其它配置（JSON 对象，可选）">
+            <a-textarea v-model:value="repoModal.otherConfig" :rows="2" class="mono-input" placeholder='{"framework": "pytorch"}' />
+            <div class="field-hint">仅用于上方表单未覆盖的扩展字段，常见配置请使用上方表单。</div>
+          </a-collapse-panel>
+        </a-collapse>
 
         <a-alert v-if="repoModal.error" type="error" show-icon :message="repoModal.error" />
       </a-form>

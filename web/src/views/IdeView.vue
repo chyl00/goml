@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { filterLabelOption } from '@/shared/utils/display'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import message from '@/shared/utils/message'
 import {
@@ -15,12 +15,13 @@ import type {
   AiAssistResp, ClusterGPUCapacity, Commit, CreateExperimentRunReq, DiffResp, ExperimentRun, ModelVersion,
   Repo, RepoFile, TrainingJob, Workspace,
 } from '@/shared/types'
-import { useConfirm } from '@/shared/composables/useCrud'
+import { useConfirm, confirmDialog } from '@/shared/composables/useCrud'
 import { useAutoRefresh } from '@/shared/composables/useAutoRefresh'
 import { useLogStream } from '@/shared/composables/useLogStream'
 import { genId } from '@/shared/utils/id'
 import { getErrorMessage } from '@/shared/utils/error'
 import { parseJsonField, parseObject } from '@/shared/utils/json'
+import { ENV_KEY_PATTERN, recordToRows, rowsToRecord, type KeyValueRow } from '@/shared/utils/keyValue'
 import { asArray } from '@/shared/utils/array'
 import { statusColor, statusLabel, isTerminalPhase } from '@/shared/constants/status'
 import { baseName, replacePathPrefix } from '@/shared/utils/fileTree'
@@ -30,6 +31,7 @@ import IdeFileTree from '@/shared/components/ide/IdeFileTree.vue'
 import DiffViewer from '@/shared/components/ide/DiffViewer.vue'
 import AiAssistantPanel from '@/shared/components/ide/AiAssistantPanel.vue'
 import LogViewer from '@/shared/components/LogViewer.vue'
+import KeyValueEditor from '@/shared/components/KeyValueEditor.vue'
 
 // CodeMirror 6 及语言包按需异步加载：避免进入 IDE 首屏就下载编辑器大 chunk。
 const CodeEditor = defineAsyncComponent(() => import('@/shared/components/ide/CodeEditor.vue'))
@@ -76,7 +78,19 @@ const commits = ref<Commit[]>([])
 const runs = ref<ExperimentRun[]>([])
 const modelVersions = ref<ModelVersion[]>([])
 const filesLoading = ref(false)
-const aiOpen = ref(true)
+// AI 面板偏好：记住用户上次展开/折叠选择；首次进入按屏幕宽度决定，窄屏默认折叠避免挤压代码区。
+function initialAiOpen(): boolean {
+  try {
+    const saved = window.localStorage.getItem('mlp:ide:ai-open')
+    if (saved === '1') return true
+    if (saved === '0') return false
+  } catch { /* 本地存储不可用时退回默认值 */ }
+  return window.innerWidth >= 1440
+}
+const aiOpen = ref(initialAiOpen())
+watch(aiOpen, (open) => {
+  try { window.localStorage.setItem('mlp:ide:ai-open', open ? '1' : '0') } catch { /* ignore */ }
+})
 const mobileTreeOpen = ref(false)
 
 // 仓库选择器：未带 ?repo= 进入 IDE 时直接在工作区内选择工作空间与代码仓库。
@@ -867,7 +881,7 @@ const runForm = reactive({
   gpuPerWorker: 0,
   timeoutSeconds: 3600,
   experimentName: '',
-  envText: '{}',
+  envRows: [] as KeyValueRow[],
 })
 
 const runGpuMaxPerWorker = computed(() => {
@@ -965,7 +979,7 @@ function freshRunForm(): void {
   runForm.gpuPerWorker = 0
   runForm.timeoutSeconds = 3600
   runForm.experimentName = runForm.name
-  runForm.envText = '{}'
+  runForm.envRows = []
 }
 
 async function openRunModal() {
@@ -984,16 +998,6 @@ function parseObjectField(text: string, label: string): Record<string, unknown> 
     throw new Error(`${label}必须是 JSON 对象，例如 {}`)
   }
   return parsed as Record<string, unknown>
-}
-
-function parseEnvText(text: string): Record<string, string> {
-  const raw = parseObjectField(text, '环境变量')
-  const out: Record<string, string> = {}
-  for (const [k, v] of Object.entries(raw)) {
-    if (typeof v === 'object' && v !== null) throw new Error(`环境变量 ${k} 的值必须是字符串/数字/布尔值`)
-    out[k] = String(v)
-  }
-  return out
 }
 
 async function submitRun() {
@@ -1032,7 +1036,7 @@ async function submitRun() {
   let env: Record<string, string>
   try {
     extra = parseObjectField(runForm.extraParams, '额外运行参数')
-    env = parseEnvText(runForm.envText)
+    env = rowsToRecord(runForm.envRows, '环境变量', { validateKey: (k) => ENV_KEY_PATTERN.test(k), keyHint: '需以字母或下划线开头，且只包含字母、数字和下划线' })
   } catch (e) {
     runForm.error = getErrorMessage(e, '参数格式错误')
     return
@@ -1152,7 +1156,7 @@ function cloneRun(run: ExperimentRun) {
   runForm.gpuPerWorker = typeof envCfg.gpuPerWorker === 'number' ? envCfg.gpuPerWorker : 0
   runForm.timeoutSeconds = typeof envCfg.timeoutSeconds === 'number' ? envCfg.timeoutSeconds : 3600
   runForm.experimentName = typeof envCfg.experimentName === 'string' ? envCfg.experimentName : runForm.name
-  runForm.envText = JSON.stringify(parseObject(envCfg.env), null, 2)
+  runForm.envRows = recordToRows(parseObject(envCfg.env))
   runForm.error = ''
   gpuCapacity.value = null
   runForm.open = true
@@ -1189,7 +1193,11 @@ const repoModal = reactive({
   name: '',
   description: '',
   language: 'python',
-  configText: '{}',
+  pythonVersion: '',
+  image: '',
+  depsText: '',
+  envRows: [] as KeyValueRow[],
+  otherConfig: '{}',
 })
 const repoLanguageOptions = [
   { value: 'python', label: 'Python' },
@@ -1205,9 +1213,33 @@ function openRepoSettings() {
   repoModal.name = repo.value.name || ''
   repoModal.description = repo.value.description || ''
   repoModal.language = repo.value.language || 'python'
-  repoModal.configText = JSON.stringify(parseObject(repo.value.config), null, 2)
+  const o = parseObject(repo.value.config)
+  repoModal.pythonVersion = o.pythonVersion ? String(o.pythonVersion) : ''
+  repoModal.image = o.image ? String(o.image) : ''
+  const deps = Array.isArray(o.dependencies) ? o.dependencies : Array.isArray(o.packages) ? o.packages : []
+  repoModal.depsText = deps.map(String).join('\n')
+  repoModal.envRows = recordToRows(o.env)
+  const rest: Record<string, unknown> = { ...o }
+  for (const key of ['pythonVersion', 'dependencies', 'packages', 'env', 'gpu', 'image']) delete rest[key]
+  repoModal.otherConfig = JSON.stringify(rest, null, 2)
   repoModal.error = ''
   repoModal.open = true
+}
+
+function buildRepoConfig(): Record<string, unknown> {
+  const rest = parseObjectField(repoModal.otherConfig, '其它配置')
+  for (const key of ['pythonVersion', 'dependencies', 'packages', 'env', 'gpu', 'image']) delete rest[key]
+  const config: Record<string, unknown> = { ...rest }
+  if (repoModal.pythonVersion.trim()) config.pythonVersion = repoModal.pythonVersion.trim()
+  if (repoModal.image.trim()) config.image = repoModal.image.trim()
+  const deps = repoModal.depsText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'))
+  if (deps.length) config.dependencies = Array.from(new Set(deps))
+  const env = rowsToRecord(repoModal.envRows, '环境变量', { validateKey: (k) => ENV_KEY_PATTERN.test(k), keyHint: '需以字母或下划线开头，且只包含字母、数字和下划线' })
+  if (Object.keys(env).length) config.env = env
+  return config
 }
 
 async function saveRepoSettings() {
@@ -1219,7 +1251,7 @@ async function saveRepoSettings() {
   }
   let config: Record<string, unknown>
   try {
-    config = parseObjectField(repoModal.configText, '环境配置')
+    config = buildRepoConfig()
   } catch (e) {
     repoModal.error = getErrorMessage(e, '配置格式错误')
     return
@@ -1258,9 +1290,13 @@ function globalKeydown(e: KeyboardEvent) {
   }
 }
 
-onBeforeRouteLeave(() => {
+onBeforeRouteLeave(async () => {
   if (dirtyPaths.value.length === 0) return true
-  return window.confirm('当前有未保存的代码修改，确定离开代码编辑器吗？')
+  return confirmDialog(
+    '离开代码编辑器',
+    `当前有 ${dirtyPaths.value.length} 个文件尚未保存。确定离开代码编辑器吗？`,
+    { okText: '离开', cancelText: '继续编辑', danger: true },
+  )
 })
 
 function beforeUnloadHandler(e: BeforeUnloadEvent) {
@@ -1281,6 +1317,18 @@ onMounted(() => {
   const w = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }
   if (typeof w.requestIdleCallback === 'function') w.requestIdleCallback(prefetch, { timeout: 2000 })
   else window.setTimeout(prefetch, 500)
+})
+
+onActivated(() => {
+  // keep-alive 缓存 IDE 页面：切回编辑器时恢复快捷键与离开提醒，切走时由 onDeactivated 摘除避免影响其他页面。
+  window.addEventListener('keydown', globalKeydown)
+  window.addEventListener('beforeunload', beforeUnloadHandler)
+})
+
+onDeactivated(() => {
+  window.removeEventListener('keydown', globalKeydown)
+  window.removeEventListener('beforeunload', beforeUnloadHandler)
+  mobileTreeOpen.value = false
 })
 
 onBeforeUnmount(() => {
@@ -1541,7 +1589,7 @@ function goRepos() {
                 <span v-if="commits[0]">最新提交 {{ shortHash(commits[0].hash) }}</span>
                 <span>Ctrl+Space 补全</span>
                 <span>{{ filesOnly.length }} 个文件</span>
-                <span>main</span>
+                <span v-if="repo?.name" :title="repo.name">{{ repo.name }}</span>
               </div>
             </div>
 
@@ -1784,9 +1832,14 @@ function goRepos() {
             <a-input-number v-model:value="runForm.batchSize" :min="1" :step="1" style="width: 100%" placeholder="如 16" />
           </a-form-item>
         </div>
-        <a-form-item label="额外参数（JSON 对象，可选）">
-          <a-textarea v-model:value="runForm.extraParams" :rows="2" class="mono-input" placeholder='{"seed": 42, "amp": true}' />
-        </a-form-item>
+        <a-collapse ghost class="advanced-collapse">
+          <a-collapse-panel key="extra" header="高级：自定义运行参数（JSON，可选）">
+            <a-form-item label="额外参数（JSON 对象）">
+              <a-textarea v-model:value="runForm.extraParams" :rows="2" class="mono-input" placeholder='{"seed": 42, "amp": true}' />
+              <div class="field-hint">仅用于上方表单未覆盖的扩展字段；命令、lr、epochs、batch_size 以表单为准。</div>
+            </a-form-item>
+          </a-collapse-panel>
+        </a-collapse>
 
         <div class="section-title">环境与调度配置</div>
         <div class="form-grid three">
@@ -1830,8 +1883,14 @@ function goRepos() {
             />
           </a-form-item>
         </div>
-        <a-form-item label="环境变量（JSON 对象，可选）">
-          <a-textarea v-model:value="runForm.envText" :rows="2" class="mono-input" placeholder='{"CUDA_VISIBLE_DEVICES": "0"}' />
+        <a-form-item label="环境变量（可选）">
+          <KeyValueEditor
+            v-model="runForm.envRows"
+            key-placeholder="变量名，例如 CUDA_VISIBLE_DEVICES"
+            value-placeholder="变量值"
+            add-text="添加环境变量"
+            empty-text="暂未配置环境变量"
+          />
         </a-form-item>
 
         <a-alert v-if="runForm.error" type="error" show-icon :message="runForm.error" />
@@ -1925,12 +1984,34 @@ function goRepos() {
         <a-form-item label="描述">
           <a-input v-model:value="repoModal.description" placeholder="这个仓库用于什么实验 / 项目" />
         </a-form-item>
-        <a-form-item label="环境配置（JSON）">
-          <a-textarea v-model:value="repoModal.configText" :rows="7" class="mono-input" />
-          <div class="field-hint">
-            每个仓库独立保存自己的环境配置（文件目录、依赖环境、运行参数互不影响）。常见字段：<code>pythonVersion</code>、<code>dependencies</code>（数组）、<code>env</code>（对象）、<code>image</code>。GPU 规格在发起实验运行时按集群实时可用算力选择；仓库环境变量与运行配置合并生效，保留变量禁止覆盖。
-          </div>
+        <div class="form-grid two">
+          <a-form-item label="Python 版本">
+            <a-input v-model:value="repoModal.pythonVersion" placeholder="如 3.11（留空使用平台默认）" />
+          </a-form-item>
+          <a-form-item label="默认镜像（可选）">
+            <a-input v-model:value="repoModal.image" placeholder="留空使用平台默认训练镜像" />
+          </a-form-item>
+        </div>
+        <a-form-item label="依赖包（每行一个，可选）">
+          <a-textarea v-model:value="repoModal.depsText" :rows="3" class="mono-input" placeholder="torch>=2.0&#10;numpy" />
+          <div class="field-hint">保存到环境配置的 <code>dependencies</code>；支持直接粘贴 requirements.txt 中的包名/版本，空行与 # 注释会被忽略。</div>
         </a-form-item>
+        <a-form-item label="环境变量（可选）">
+          <KeyValueEditor
+            v-model="repoModal.envRows"
+            key-placeholder="变量名，例如 CUDA_VISIBLE_DEVICES"
+            value-placeholder="变量值"
+            add-text="添加环境变量"
+            empty-text="暂未配置环境变量"
+          />
+          <div class="field-hint">每个仓库独立保存自己的环境配置；仓库环境变量会在实验运行时注入容器，平台保留变量禁止覆盖。GPU 规格在发起实验运行时按集群实时可用算力选择。</div>
+        </a-form-item>
+        <a-collapse ghost class="advanced-collapse">
+          <a-collapse-panel key="repo-other" header="高级：其它配置（JSON，可选）">
+            <a-textarea v-model:value="repoModal.otherConfig" :rows="4" class="mono-input" placeholder='{}' />
+            <div class="field-hint">仅用于上方表单未覆盖的扩展字段；常见配置请使用上方表单。</div>
+          </a-collapse-panel>
+        </a-collapse>
         <a-alert v-if="repoModal.error" type="error" show-icon :message="repoModal.error" />
       </a-form>
     </a-modal>

@@ -581,9 +581,9 @@ func convertTemplate(t store.TemplateRow) (*types.TemplateResp, error) {
 
 // ---- 审计日志（第三梯队-15，对标 CloudTrail）----
 
-// ListAuditLogs 查询审计日志（按资源/资源 ID 过滤）
-func (l *TaskLogic) ListAuditLogs(resource, resourceID string, limit int) ([]*types.AuditLogResp, error) {
-	logs, err := l.svcCtx.Store.ListAuditLogs(l.ctx, resource, resourceID, limit)
+// ListAuditLogs 查询审计日志（按资源 / 资源 ID / 操作人 / 动作 / 时间范围过滤）
+func (l *TaskLogic) ListAuditLogs(resource, resourceID, actor, action string, from, to *time.Time, limit int) ([]*types.AuditLogResp, error) {
+	logs, err := l.svcCtx.Store.ListAuditLogs(l.ctx, resource, resourceID, actor, action, from, to, limit)
 	if err != nil {
 		return nil, err
 	}

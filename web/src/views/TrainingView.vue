@@ -2,6 +2,7 @@
 import message from '@/shared/utils/message'
 import { filterLabelOption } from '@/shared/utils/display'
 import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { apiGet, apiPost, apiStreamUrl } from '@/shared/api/endpoints'
 import { useAuthStore } from '@/stores/auth'
@@ -22,6 +23,15 @@ import LogViewer from '@/shared/components/LogViewer.vue'
 const auth = useAuthStore()
 const canWrite = computed(() => auth.hasPermission('training:write'))
 const { loading, data, error, reload } = useList(apiGet.trainings)
+const route = useRoute()
+const router = useRouter()
+const jobFilter = computed(() => String(route.query.job || '').trim())
+const visibleData = computed(() => (jobFilter.value ? data.value.filter((j: TrainingJob) => j.id === jobFilter.value) : data.value))
+function clearJobFilter() {
+  const query = { ...route.query }
+  delete query.job
+  router.replace({ path: route.path, query })
+}
 const confirm = useConfirm()
 const acting = ref(false)
 const cloningFrom = ref<string | null>(null)
@@ -326,18 +336,25 @@ async function openMonitor(record: TrainingJob) {
 
 <template>
   <ListPage
-    :data-source="data"
+    :data-source="visibleData"
     :loading="loading"
     :error="error"
     :pagination="{ pageSize: 20 }"
     row-key="id"
     description="托管训练作业，支持 LoRA / QLoRA / SFT 微调、实时日志、MLflow 指标监控与断点续训。"
-    empty-text="暂无训练作业"
+    :empty-text="jobFilter ? `未找到训练作业 ${jobFilter}` : '暂无训练作业'"
     empty-hint="去创建第一个训练作业，支持 DDP Gang 与断点续训"
     :empty-action-text="canWrite ? '创建训练作业' : ''"
     @retry="reload()"
     @empty-action="openModal"
   >
+    <template #before-table>
+      <a-alert v-if="jobFilter" type="info" show-icon style="margin-bottom: var(--space-3)" :message="`仅显示训练作业 ${jobFilter}`">
+        <template #action>
+          <a-button size="small" @click="clearJobFilter">查看全部</a-button>
+        </template>
+      </a-alert>
+    </template>
     <template #toolbar>
       <span class="toolbar-spacer" />
       <a-button :loading="loading" @click="reload()">

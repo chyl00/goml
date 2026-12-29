@@ -78,7 +78,7 @@ type SensorStore interface {
 // AuditStore 审计日志仓储。
 type AuditStore interface {
 	CreateAuditLog(ctx context.Context, actor, action, resource, resourceID string, detail any, ip string) error
-	ListAuditLogs(ctx context.Context, resource, resourceID string, limit int) ([]any, error)
+	ListAuditLogs(ctx context.Context, resource, resourceID, actor, action string, from, to *time.Time, limit int) ([]any, error)
 }
 
 // ClusterStore 多集群注册仓储。

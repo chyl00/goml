@@ -34,6 +34,15 @@ describe('permission menu helpers', () => {
     expect(firstAccessiblePath(MENU, () => false)).toBe('')
   })
 
+  it('开发工具优先展示代码编辑，调用与用量归入访问治理', () => {
+    const flat = flattenMenu(MENU)
+    const ideGroup = MENU.find((m) => m.key === 'ide')!
+    expect(ideGroup.children?.map((c) => c.key)).toEqual(['ide', 'workspaces', 'repos'])
+    expect(flat.find((x) => x.key === 'gateway')?.groupLabel).toBe('访问治理')
+    expect(flat.find((x) => x.key === 'tasks')?.label).toBe('通用任务')
+    expect(flat.find((x) => x.key === 'pipelines')?.label).toBe('训练流水线')
+  })
+
   it('菜单节点都声明了权限码，避免未授权菜单被渲染', () => {
     const flat = flattenMenu(MENU as MenuPerm[])
     for (const item of flat) {

@@ -1,5 +1,34 @@
 # Changelog
 
+## [Unreleased] — 2026-12-30 产品化审计第二轮：信息架构、入口闭环与结构化表单
+
+### 信息架构与导航
+- 侧栏将「调用与用量」从「训练与推理」移至「访问治理」（与 API Key、审计日志同组），符合用户查配额/用量时与密钥一起查看的习惯。
+- 「开发工具」将「代码编辑」置顶（可直接在编辑器内选择工作空间/仓库），「工作空间」「代码仓库」作为环境管理入口随其后。
+- 概念重叠的入口改为更明确的命名：「批量任务」→「通用任务」（对应 TasksView 通用计算任务描述），「流水线」→「训练流水线」。
+
+### 文案承诺与入口对齐
+- 审计日志新增真实筛选工具栏：操作人自动补全、资源下拉、资源 ID、时间范围选择、重置与空态引导；后端 `GET /api/v1/audit` 新增 `actor`/`action`/`from`/`to`（RFC3339）过滤参数，`ListAuditLogs` 仓储同步扩展，支持跨全部日志按上述条件过滤。
+- 训练流水线新增详情抽屉：展示状态/最近消息/模型/评估门槛与分数/提交人/关联资源、步骤时间线（数据准备、训练、评估、注册）、刷新、查看训练作业、查看计算任务、直接查看训练日志，并支持抽屉内重试。
+- 修复流水线重试按钮误导性提示：改为 `a-tooltip` + `retryDisabledReason`，仅按实际原因提示（非 Failed 才提示仅失败可重试；无权限才提示需要 `pipelines:write`），可点击时不展示禁用提示。
+- 训练作业与通用任务页面支持 `?job=` / `?id=` 定位筛选，从流水线详情可直接跳转并高亮当前关联项，可一键查看全部。
+
+### 结构化表单与权限反馈
+- 新增共享 `KeyValueEditor.vue` 与 `keyValue.ts`（键值行增删、空行忽略、缺名/重名/非法环境变量名校验），用于 IDE 运行实验环境变量与仓库环境配置环境变量；不再要求手写环境变量 JSON。
+- IDE 运行实验「额外参数」、仓库/工作空间设置「其它配置」统一收进「高级：…（JSON，可选）」折叠区，常见配置默认由可视化表单完成。
+- IDE 仓库设置拆分为 Python 版本、默认镜像、依赖包（每行一个）、环境变量结构化表单，保存时自动合并回原 `config` 并保留未知扩展字段。
+- API Key 吊销在函数入口前置权限判断（无 `apikeys:admin` 直接提示，不再进入确认流程）；按钮层保持禁用状态。
+
+### IDE 体验
+- 移除状态栏写死的 `main` 分支标识，改为展示当前仓库名，避免让用户误以为支持 Git 分支切换。
+- AI 助手面板记住用户上次展开/折叠偏好（localStorage）；首次进入按屏幕宽度决定，窄屏（<1440px）默认折叠避免挤压代码区，宽屏默认展开。
+- 离开编辑器未保存提醒由浏览器原生 `window.confirm` 改为 Ant Design `confirmDialog`，与站内确认弹窗风格一致；`MainLayout` 仅对 `IdeView` 启用 `keep-alive`，切菜单再回来保留未保存标签、运行面板与 AI 对话上下文，生命周期中在切走时摘除全局快捷键/离开监听并在切回时恢复。
+- 复核 Playground 上下文：`PlaygroundView` 通过 Pinia `usePlaygroundStore` 持久化到 sessionStorage，切页回来会话仍在，无需改动。
+
+### 验证
+- 前端 `npm run type-check` 通过；`npx vitest run` 30 个测试文件 / 140 个用例通过（新增 `keyValue` 与 `confirmDialog` 用例）；`npx vite build` 通过。
+- 后端 `go vet -tags embed_web ./...`、`go build -tags embed_web ./services/... ./cmd/openapi-gen`、`go test -tags embed_web ./internal/types ./internal/logic ./internal/handler ./internal/config ./internal/store -count=1` 通过；OpenAPI 检查通过（本次仅新增查询参数，不涉及契约 schema 变更）；架构依赖检查通过。
+
 ## [Unreleased] — 2026-12-30 WebUI 产品化交互与防误操作修复
 
 ### 交互体验（从产品/用户视角对齐主流平台）

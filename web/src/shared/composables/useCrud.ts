@@ -80,6 +80,23 @@ export function useConfirm() {
   }
 }
 
+// 返回布尔结果的确认弹窗（用于路由离开守卫等需要等待用户选择的场景）。
+// 与 useConfirm 共用 Ant Design Modal.styles，避免页面里混用浏览器原生 confirm。
+export async function confirmDialog(title: string, content: string, options: ConfirmOptions = {}): Promise<boolean> {
+  const { default: Modal } = await import('ant-design-vue/es/modal')
+  return new Promise((resolve) => {
+    Modal.confirm({
+      title,
+      content,
+      okText: options.okText ?? '确认',
+      cancelText: options.cancelText ?? '取消',
+      okButtonProps: { danger: options.danger !== false },
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+    })
+  })
+}
+
 // 表单提交通用包装：loading + 失败 toast + 返回是否成功（调用方据此避免失败后误报成功）
 export async function withSubmit(loading: { value: boolean }, fn: () => Promise<void>): Promise<boolean> {
   // 防重入：提交进行中直接忽略重复点击，避免双击发出两次写请求

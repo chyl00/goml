@@ -199,7 +199,10 @@ async function logout() {
       <main id="main-content" class="content" tabindex="-1">
         <router-view v-slot="{ Component }">
           <transition name="fade" mode="out-in">
-            <component :is="Component" />
+            <!-- 仅缓存代码编辑器：切菜单再回来保留未保存标签、运行面板与 AI 对话上下文；其他列表页保持实时刷新 -->
+            <keep-alive :include="['IdeView']">
+              <component :is="Component" />
+            </keep-alive>
           </transition>
         </router-view>
         <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ announcement }}</div>

@@ -26,6 +26,18 @@ function buildQuery(params: Record<string, string | number | undefined | null>):
   return qs ? `?${qs}` : ''
 }
 
+export interface AuditQuery {
+  limit?: number
+  actor?: string
+  resource?: string
+  resourceId?: string
+  action?: string
+  /** RFC3339 起始时间（含） */
+  from?: string
+  /** RFC3339 结束时间（含） */
+  to?: string
+}
+
 // 与后端 routes.go 一一对应的端点清单（参数命名、路径保持原契约；全部泛型化强类型）
 export const apiGet = {
   tasks: (limit = 50) => api.get<Task[]>(`/tasks?limit=${limit}`),
@@ -33,6 +45,7 @@ export const apiGet = {
   quickstart: () => api.get<{ steps: QuickStartStep[] }>('/quickstart'),
   trainings: (limit = 50) => api.get<TrainingJob[]>(`/training-jobs?limit=${limit}`),
   pipelines: (limit = 20) => api.get<Pipeline[]>(`/pipelines?limit=${limit}`),
+  pipeline: (id: string) => api.get<Pipeline>(`/pipelines/${encodeURIComponent(id)}`),
   inferenceServices: (limit = 50) => api.get<InferenceService[]>(`/inference-services?limit=${limit}`),
   inferenceStats: () => api.get<{ models: Record<string, InferenceModelSnapshot> }>('/inference/stats'),
   llmModels: () => api.get<LLMModel[]>('/llm/models'),
@@ -89,7 +102,12 @@ export const apiGet = {
   projects: (limit = 50) => api.get<Project[]>(`/projects?limit=${limit}`),
   apiKeys: (limit = 50, project = '') =>
     api.get<ApiKey[]>(`/inference/api-keys${buildQuery({ limit, project })}`),
-  audit: (limit = 50) => api.get<AuditLog[]>(`/audit?limit=${limit}`),
+  audit: (arg: number | AuditQuery = {}) => {
+    const q = typeof arg === 'number' ? { limit: arg } : arg
+    return api.get<AuditLog[]>(`/audit${buildQuery({
+      limit: q.limit ?? 50, actor: q.actor, resource: q.resource, resourceId: q.resourceId, action: q.action, from: q.from, to: q.to,
+    })}`)
+  },
   stats: () => api.get<StatsResp>('/stats'),
   formOptions: () => api.get<FormOptionsResp>('/form-options'),
   me: () => api.get<MeInfo>('/auth/me'),

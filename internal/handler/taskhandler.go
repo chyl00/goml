@@ -9,6 +9,7 @@ import (
 	"net/http" // HTTP 常量与 ResponseWriter
 	"strconv"  // strconv.Atoi：query 参数 limit 转 int
 	"strings"  // SSE 按行拆帧
+	"time"     // 审计日志时间范围参数解析
 
 	"github.com/zeromicro/go-zero/rest/httpx" // go-zero HTTP 工具（httpx.Parse）
 
@@ -390,8 +391,28 @@ func AuditListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))
+		parseTime := func(v string) (*time.Time, bool) {
+			if v == "" {
+				return nil, true
+			}
+			t, err := time.Parse(time.RFC3339, v)
+			if err != nil {
+				return nil, false
+			}
+			return &t, true
+		}
+		from, ok := parseTime(q.Get("from"))
+		if !ok {
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid from time, expect RFC3339")
+			return
+		}
+		to, ok := parseTime(q.Get("to"))
+		if !ok {
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid to time, expect RFC3339")
+			return
+		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
-		resp, err := l.ListAuditLogs(q.Get("resource"), q.Get("resourceId"), limit)
+		resp, err := l.ListAuditLogs(q.Get("resource"), q.Get("resourceId"), q.Get("actor"), q.Get("action"), from, to, limit)
 		if err != nil {
 			log.Printf("list audit logs: %v", err)
 			errcode.WriteError(w, errcode.ErrInternal, "internal error")

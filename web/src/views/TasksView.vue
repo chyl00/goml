@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import { apiGet, apiPost, apiStreamUrl } from '@/shared/api/endpoints'
 import { useList, useConfirm, withSubmit } from '@/shared/composables/useCrud'
@@ -18,6 +19,15 @@ import StatusTag from '@/shared/components/StatusTag.vue'
 import LogViewer from '@/shared/components/LogViewer.vue'
 
 const { loading, data, error, reload } = useList(apiGet.tasks)
+const route = useRoute()
+const router = useRouter()
+const taskFilter = computed(() => String(route.query.id || '').trim())
+const visibleData = computed(() => (taskFilter.value ? data.value.filter((t: Task) => t.id === taskFilter.value) : data.value))
+function clearTaskFilter() {
+  const query = { ...route.query }
+  delete query.id
+  router.replace({ path: route.path, query })
+}
 const confirm = useConfirm()
 const auth = useAuthStore()
 const canWrite = computed(() => auth.hasPermission('tasks:write'))
@@ -108,18 +118,25 @@ function viewLogs(id: string) {
 
 <template>
   <ListPage
-    :data-source="data"
+    :data-source="visibleData"
     :loading="loading"
     :error="error"
     :pagination="{ pageSize: 20 }"
     row-key="id"
     description="提交并跟踪通用计算任务的执行状态、优先级与实时日志。"
-    empty-text="暂无任务"
+    :empty-text="taskFilter ? `未找到任务 ${taskFilter}` : '暂无任务'"
     empty-hint="去提交第一个任务，体验通用计算任务调度"
     :empty-action-text="canWrite ? '提交任务' : ''"
     @retry="reload()"
     @empty-action="openTask"
   >
+    <template #before-table>
+      <a-alert v-if="taskFilter" type="info" show-icon style="margin-bottom: var(--space-3)" :message="`仅显示任务 ${taskFilter}`">
+        <template #action>
+          <a-button size="small" @click="clearTaskFilter">查看全部</a-button>
+        </template>
+      </a-alert>
+    </template>
     <template #toolbar>
       <span class="toolbar-spacer" />
       <a-button :loading="loading" @click="reload()">

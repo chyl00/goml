@@ -32,9 +32,8 @@ export const MENU: MenuPerm[] = [
     children: [
       { key: 'inference', label: '推理服务', icon: 'ApiOutlined', permission: 'inference:view', group: 'compute' },
       { key: 'training', label: '训练作业', icon: 'LineChartOutlined', permission: 'training:view', group: 'compute' },
-      { key: 'tasks', label: '批量任务', icon: 'CheckCircleOutlined', permission: 'tasks:view', group: 'compute' },
-      { key: 'pipelines', label: '流水线', icon: 'ApartmentOutlined', permission: 'pipelines:view', group: 'compute' },
-      { key: 'gateway', label: '调用与用量', icon: 'DashboardOutlined', permission: 'gateway:view', group: 'compute' },
+      { key: 'tasks', label: '通用任务', icon: 'CheckCircleOutlined', permission: 'tasks:view', group: 'compute' },
+      { key: 'pipelines', label: '训练流水线', icon: 'ApartmentOutlined', permission: 'pipelines:view', group: 'compute' },
     ],
   },
   {
@@ -51,9 +50,9 @@ export const MENU: MenuPerm[] = [
     key: 'ide', label: '开发工具', icon: 'CodeOutlined', group: 'ide',
     groupLabel: '开发工具',
     children: [
+      { key: 'ide', label: '代码编辑', icon: 'EditOutlined', permission: 'ide:view', group: 'ide' },
       { key: 'workspaces', label: '工作空间', icon: 'FolderOutlined', permission: 'workspaces:view', group: 'ide' },
       { key: 'repos', label: '代码仓库', icon: 'GithubOutlined', permission: 'repos:view', group: 'ide' },
-      { key: 'ide', label: '代码编辑', icon: 'EditOutlined', permission: 'ide:view', group: 'ide' },
     ],
   },
   {
@@ -61,6 +60,7 @@ export const MENU: MenuPerm[] = [
     groupLabel: '访问治理',
     children: [
       { key: 'api-keys', label: 'API Key', icon: 'LockOutlined', permission: 'apikeys:view', group: 'governance' },
+      { key: 'gateway', label: '调用与用量', icon: 'DashboardOutlined', permission: 'gateway:view', group: 'governance' },
       { key: 'audit', label: '审计日志', icon: 'FileSearchOutlined', permission: 'audit:view', group: 'governance' },
     ],
   },

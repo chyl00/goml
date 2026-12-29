@@ -120,11 +120,12 @@ function onOk() {
 
 const revokingId = ref('')
 async function revoke(id: string) {
+  // 权限前置：无权限时直接提示，不先弹确认框让用户白走一遍流程（按钮层同时保持禁用）
+  if (!canAdminKeys.value) {
+    message.warning('需要 apikeys:admin 权限才能吊销 API Key')
+    return
+  }
   await confirm('吊销 API Key', `确定吊销 API Key ${id} 吗？吊销后该 Key 立即失效，不可恢复。`, async () => {
-    if (!canAdminKeys.value) {
-      message.warning('需要 apikeys:admin 权限才能吊销 API Key')
-      return false
-    }
     const loading = { get value() { return revokingId.value === id }, set value(v: boolean) { revokingId.value = v ? id : '' } }
     const ok = await withSubmit(loading, async () => {
       await apiDel.revokeApiKey(id)

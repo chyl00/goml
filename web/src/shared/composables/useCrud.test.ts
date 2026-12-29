@@ -8,7 +8,7 @@ vi.mock('ant-design-vue/es/modal', () => ({
   default: { confirm: vi.fn() },
 }))
 
-import { useList, useConfirm, withSubmit } from './useCrud'
+import { useList, useConfirm, confirmDialog, withSubmit } from './useCrud'
 import { ApiError } from '@/shared/api/client'
 import message from '@/shared/utils/message'
 import Modal from 'ant-design-vue/es/modal'
@@ -81,8 +81,27 @@ describe('withSubmit', () => {
   })
 })
 
+describe('confirmDialog', () => {
+  it('等待用户选择并返回布尔结果', async () => {
+    vi.mocked(Modal.confirm).mockClear()
+    const p1 = confirmDialog('离开编辑', '有未保存修改', { okText: '放弃修改并离开' })
+    await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1))
+    let opts: { okText?: string; onOk: () => void; onCancel: () => void } = (Modal.confirm as ReturnType<typeof vi.fn>).mock.calls[0][0]
+    expect(opts.okText).toBe('放弃修改并离开')
+    opts.onOk()
+    await expect(p1).resolves.toBe(true)
+
+    const p2 = confirmDialog('离开编辑', '有未保存修改')
+    await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(2))
+    opts = (Modal.confirm as ReturnType<typeof vi.fn>).mock.calls[1][0]
+    opts.onCancel()
+    await expect(p2).resolves.toBe(false)
+  })
+})
+
 describe('useConfirm', () => {
   it('返回确认函数并调用 Modal.confirm（高危 danger）', async () => {
+    vi.mocked(Modal.confirm).mockClear()
     const confirm = useConfirm()
     const fn = vi.fn()
     await confirm('删除任务', '确定删除？', fn)

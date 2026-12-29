@@ -1217,15 +1217,27 @@ func (s *pgStore) CreateAuditLog(ctx context.Context, actor, action, resource, r
 	return err
 }
 
-// ListAuditLogs 按资源查审计日志
-func (s *pgStore) ListAuditLogs(ctx context.Context, resource, resourceID string, limit int) ([]any, error) {
+// ListAuditLogs 按资源 / 资源 ID / 操作人 / 动作 / 时间范围查审计日志
+func (s *pgStore) ListAuditLogs(ctx context.Context, resource, resourceID, actor, action string, from, to *time.Time, limit int) ([]any, error) {
 	limit = util.NormalizeListLimit(limit)
+	var fromArg, toArg any
+	if from != nil {
+		fromArg = *from
+	}
+	if to != nil {
+		toArg = *to
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, actor, action, resource, resource_id, detail, ip_address, created_at
 		FROM audit_log
-		WHERE ($1 = '' OR resource = $1) AND ($2 = '' OR resource_id = $2)
-		ORDER BY created_at DESC LIMIT $3`,
-		resource, resourceID, limit)
+		WHERE ($1 = '' OR resource = $1)
+		  AND ($2 = '' OR resource_id = $2)
+		  AND ($3 = '' OR actor = $3)
+		  AND ($4 = '' OR action = $4)
+		  AND ($5::timestamptz IS NULL OR created_at >= $5::timestamptz)
+		  AND ($6::timestamptz IS NULL OR created_at <= $6::timestamptz)
+		ORDER BY created_at DESC LIMIT $7`,
+		resource, resourceID, actor, action, fromArg, toArg, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list audit logs: %w", err)
 	}
