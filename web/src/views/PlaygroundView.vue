@@ -15,6 +15,7 @@ import {
 } from '@/shared/utils/playgroundStream'
 import message from '@/shared/utils/message'
 import { getErrorMessage } from '@/shared/utils/error'
+import { copyToClipboard } from '@/shared/utils/clipboard'
 import { splitCodeSegments } from '@/shared/utils/markdownCode'
 import { filterLocalPlaygroundModels } from '@/shared/utils/playgroundModels'
 
@@ -47,6 +48,8 @@ const selectedModelId = computed({
   get: () => store.selectedModelId,
   set: (value: string) => store.selectModel(value),
 })
+
+const CODE_SCROLL_HINT_LINES = 14
 
 const messages = computed<PlaygroundChatMessage[]>({
   get: () => store.messagesFor(selectedModelId.value),
@@ -345,12 +348,16 @@ function retrySend() {
 }
 
 async function copyText(text: string, label: string) {
-  try {
-    await navigator.clipboard.writeText(text)
+  const ok = await copyToClipboard(text)
+  if (ok) {
     message.success(`${label}已复制`)
-  } catch {
+  } else {
     message.warning('复制失败，请手动选择文本复制')
   }
+}
+
+function codeLineCount(content: string): number {
+  return content ? content.split('\n').length : 0
 }
 
 function segmentsOf(content: string) {
@@ -500,7 +507,16 @@ onMounted(async () => {
                   </details>
                   <template v-if="msg.content">
                     <template v-for="(seg, idx) in segmentsOf(msg.content)" :key="idx">
-                      <pre v-if="seg.type === 'code'" class="code-block"><div class="code-head"><span>{{ seg.lang || 'code' }}</span><button type="button" class="code-copy" @click="copyText(seg.content, '代码')"><CopyOutlined aria-hidden="true" /> 复制</button></div><code>{{ seg.content }}</code></pre>
+                      <div v-if="seg.type === 'code'" class="code-block">
+                        <div class="code-head">
+                          <span class="code-lang">{{ seg.lang || 'code' }}</span>
+                          <span class="code-actions">
+                            <span v-if="codeLineCount(seg.content) > CODE_SCROLL_HINT_LINES" class="code-scroll-hint">共 {{ codeLineCount(seg.content) }} 行 · 可滚动查看</span>
+                            <button type="button" class="code-copy" @click="copyText(seg.content, '代码')"><CopyOutlined aria-hidden="true" /> 复制</button>
+                          </span>
+                        </div>
+                        <pre class="code-body"><code>{{ seg.content }}</code></pre>
+                      </div>
                       <div v-else class="bubble-text">{{ seg.content }}</div>
                     </template>
                     <span v-if="msg.streaming" class="stream-cursor" aria-hidden="true" />
@@ -828,6 +844,8 @@ onMounted(async () => {
 .code-block {
   margin: var(--space-2) 0;
   padding: 0;
+  width: 100%;
+  max-width: 100%;
   border-radius: var(--mcp-radius-lg);
   overflow: hidden;
   background: var(--mcp-code-header-bg);
@@ -837,17 +855,22 @@ onMounted(async () => {
   font-size: var(--font-size-xs);
   line-height: 1.65;
   text-align: left;
+  box-sizing: border-box;
 }
 .code-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-2);
   padding: var(--space-1-5) var(--space-3);
   background: var(--mcp-canvas);
   border-bottom: 1px solid var(--mcp-code-border);
   font-size: var(--font-size-2xs);
   color: var(--mcp-border-strong);
 }
+.code-lang { flex-shrink: 0; }
+.code-actions { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.code-scroll-hint { color: var(--mcp-text-muted); font-size: var(--font-size-2xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .code-copy, .meta-copy {
   border: none;
   background: transparent;
@@ -858,9 +881,29 @@ onMounted(async () => {
   align-items: center;
   gap: var(--space-1);
   padding: 0;
+  flex-shrink: 0;
 }
 .code-copy:hover { color: var(--mcp-white); }
-.code-block code { display: block; padding: var(--space-3); overflow-x: auto; white-space: pre; font-family: inherit; }
+.code-body {
+  margin: 0;
+  max-width: 100%;
+  max-height: min(360px, 46vh);
+  overflow: auto;
+  overscroll-behavior: auto;
+  -webkit-overflow-scrolling: touch;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: pre;
+  tab-size: 4;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
+}
+.code-body::-webkit-scrollbar { width: 8px; height: 8px; }
+.code-body::-webkit-scrollbar-track { background: transparent; }
+.code-body::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.55); border-radius: 999px; }
+.code-body::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.8); }
+.code-body code { display: block; width: max-content; min-width: 100%; padding: var(--space-3); box-sizing: border-box; font-family: inherit; white-space: pre; }
 .bubble-meta {
   display: flex;
   flex-wrap: wrap;
