@@ -45,7 +45,7 @@ func RepoListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			WriteLogicError(w, err, "list repos failed", "repo logic")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, items)
+		errcode.WriteOK(w, http.StatusOK, nonNilSlice(items))
 	}
 }
 
@@ -139,7 +139,7 @@ func RepoListFilesHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			WriteLogicError(w, err, "list files failed", "repo logic")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, files)
+		errcode.WriteOK(w, http.StatusOK, nonNilSlice(files))
 	}
 }
 
@@ -288,7 +288,7 @@ func CommitListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			WriteLogicError(w, err, "list commits failed", "repo logic")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, items)
+		errcode.WriteOK(w, http.StatusOK, nonNilSlice(items))
 	}
 }
 
@@ -402,6 +402,6 @@ func ExperimentRunListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			WriteLogicError(w, err, "list experiment runs failed", "repo logic")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, items)
+		errcode.WriteOK(w, http.StatusOK, nonNilSlice(items))
 	}
 }

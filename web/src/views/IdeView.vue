@@ -21,6 +21,7 @@ import { useLogStream } from '@/shared/composables/useLogStream'
 import { genId } from '@/shared/utils/id'
 import { getErrorMessage } from '@/shared/utils/error'
 import { parseJsonField, parseObject } from '@/shared/utils/json'
+import { asArray } from '@/shared/utils/array'
 import { statusColor, statusLabel, isTerminalPhase } from '@/shared/constants/status'
 import { baseName, replacePathPrefix } from '@/shared/utils/fileTree'
 import { detectLanguage, languageLabel, type CodeLanguageId } from '@/shared/utils/codeFormat'
@@ -105,11 +106,11 @@ async function loadRepoCatalog() {
   catalogLoading.value = true
   catalogError.value = ''
   try {
-    const wsList = (await apiGet.workspaces(100)) || []
+    const wsList = asArray(await apiGet.workspaces(100))
     workspaces.value = wsList
     const repoFailures: string[] = []
     const repoGroups = await Promise.all(
-      wsList.map((w) => apiGet.repos(String(w.id)).catch((e) => {
+      wsList.map((w) => apiGet.repos(String(w.id)).then(asArray).catch((e) => {
         repoFailures.push(`${w.name || w.id}：${getErrorMessage(e, '加载失败')}`)
         return [] as Repo[]
       })),
@@ -236,7 +237,7 @@ async function reloadFiles(showLoading = true) {
   if (!repoId.value) return
   if (showLoading) filesLoading.value = true
   try {
-    files.value = await apiGet.repoFiles(repoId.value)
+    files.value = asArray(await apiGet.repoFiles(repoId.value))
   } catch (e) {
     message.error(getErrorMessage(e, '加载文件列表失败'))
   } finally {
@@ -247,7 +248,7 @@ async function reloadFiles(showLoading = true) {
 async function reloadCommits(silent = false) {
   if (!repoId.value) return
   try {
-    commits.value = await apiGet.repoCommits(repoId.value, 50)
+    commits.value = asArray(await apiGet.repoCommits(repoId.value, 50))
   } catch (e) {
     if (!silent) message.error(getErrorMessage(e, '加载提交历史失败'))
   }
@@ -256,7 +257,7 @@ async function reloadCommits(silent = false) {
 async function reloadRuns(silent = false) {
   if (!repoId.value) return
   try {
-    runs.value = await apiGet.repoExperimentRuns(repoId.value, 50)
+    runs.value = asArray(await apiGet.repoExperimentRuns(repoId.value, 50))
   } catch (e) {
     if (!silent) message.error(getErrorMessage(e, '加载实验运行记录失败'))
   }
@@ -264,7 +265,7 @@ async function reloadRuns(silent = false) {
 
 async function loadModelVersions() {
   try {
-    modelVersions.value = await apiGet.modelVersions(100)
+    modelVersions.value = asArray(await apiGet.modelVersions(100))
   } catch {
     modelVersions.value = []
   }
@@ -287,9 +288,9 @@ async function loadAll() {
     ])
     if (repoRes.status !== 'fulfilled') throw repoRes.reason
     repo.value = repoRes.value
-    files.value = fileRes.status === 'fulfilled' ? fileRes.value : []
-    commits.value = commitRes.status === 'fulfilled' ? commitRes.value : []
-    runs.value = runRes.status === 'fulfilled' ? runRes.value : []
+    files.value = fileRes.status === 'fulfilled' ? asArray(fileRes.value) : []
+    commits.value = commitRes.status === 'fulfilled' ? asArray(commitRes.value) : []
+    runs.value = runRes.status === 'fulfilled' ? asArray(runRes.value) : []
     if (fileRes.status === 'rejected') message.error(getErrorMessage(fileRes.reason, '加载文件失败'))
     if (commitRes.status === 'rejected' || runRes.status === 'rejected') {
       message.warning('提交历史或实验运行记录加载失败，请稍后刷新重试')

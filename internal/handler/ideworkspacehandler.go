@@ -51,7 +51,7 @@ func WorkspaceListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			WriteLogicError(w, err, "list workspaces failed", "workspace logic")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, items)
+		errcode.WriteOK(w, http.StatusOK, nonNilSlice(items))
 	}
 }
 

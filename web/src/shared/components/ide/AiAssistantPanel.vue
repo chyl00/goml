@@ -12,6 +12,7 @@ import { detectLanguage } from '@/shared/utils/codeFormat'
 import { splitCodeSegments, type AnswerSegment } from '@/shared/utils/markdownCode'
 import { getErrorMessage } from '@/shared/utils/error'
 import { copyToClipboard } from '@/shared/utils/clipboard'
+import { asArray } from '@/shared/utils/array'
 import { useConfirm } from '@/shared/composables/useCrud'
 
 const props = withDefaults(defineProps<{
@@ -89,7 +90,7 @@ let seq = 0
 
 const platformModels = computed(() => (config.value?.models ?? []).filter((m) => m.source !== 'custom'))
 const customModels = computed(() => (config.value?.models ?? []).filter((m) => m.source === 'custom'))
-const selectedModelInfo = computed(() => config.value?.models.find((m) => m.id === model.value))
+const selectedModelInfo = computed(() => asArray(config.value?.models).find((m) => m.id === model.value))
 
 function modelDisplayLabel(m: { id: string; label?: string }): string {
   return m.label || m.id
@@ -108,8 +109,9 @@ async function loadConfig() {
   configError.value = ''
   try {
     const cfg = await apiGet.aiAssistConfig()
-    config.value = cfg
-    const ids = (cfg.models ?? []).map((m) => m.id)
+    if (!cfg || typeof cfg !== 'object') throw new Error('AI 配置格式异常')
+    config.value = { ...cfg, models: asArray(cfg.models), providers: asArray(cfg.providers) }
+    const ids = config.value.models.map((m) => m.id)
     if (!ids.includes(model.value)) {
       model.value = ids.includes(cfg.defaultModel) ? cfg.defaultModel : (ids[0] || 'qwen-7b')
     }
