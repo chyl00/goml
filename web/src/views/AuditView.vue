@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { ReloadOutlined } from '@ant-design/icons-vue'
+import { ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { apiGet } from '@/shared/api/endpoints'
 import { useList } from '@/shared/composables/useCrud'
+import { matchesKeyword } from '@/shared/utils/display'
 import ListPage from '@/shared/components/ListPage.vue'
+import ListLimitNotice from '@/shared/components/ListLimitNotice.vue'
 import { formatDateTime, formatDateTimeTitle } from '@/shared/utils/format'
 import { auditActionLabel, auditResourceLabel } from '@/shared/utils/audit'
 import { filterLabelOption } from '@/shared/utils/display'
 import type { AuditLog } from '@/shared/types'
 
+const LIST_LIMIT = 200
+const keyword = ref('')
 const filters = reactive({
   actor: '',
   resource: undefined as string | undefined,
@@ -28,8 +32,14 @@ function queryParams() {
   }
 }
 
-const { loading, data, error, reload } = useList<AuditLog>((limit = 100) =>
-  apiGet.audit({ ...queryParams(), limit }))
+const { loading, data, error, reload } = useList<AuditLog>(
+  (limit = LIST_LIMIT) => apiGet.audit({ ...queryParams(), limit }),
+  { defaultLimit: LIST_LIMIT },
+)
+const visibleData = computed(() => data.value.filter((row) => {
+  const res = row.resource ?? row.resourceType ?? ''
+  return matchesKeyword(keyword.value, row.actor, row.action, auditActionLabel(row.action), res, auditResourceLabel(res), row.resourceId, row.ipAddress)
+}))
 
 const actorOptions = ref<{ value: string; label: string }[]>([])
 const resourceOptions = ref<{ value: string; label: string }[]>([])
@@ -51,10 +61,11 @@ watch(data, (rows) => {
 }, { immediate: true })
 
 const hasFilter = computed(() => Boolean(
-  filters.actor.trim() || filters.resource || filters.resourceId.trim() || filters.range?.[0] || filters.range?.[1],
+  keyword.value.trim() || filters.actor.trim() || filters.resource || filters.resourceId.trim() || filters.range?.[0] || filters.range?.[1],
 ))
 
 function resetFilters() {
+  keyword.value = ''
   filters.actor = ''
   filters.resource = undefined
   filters.resourceId = ''
@@ -64,10 +75,10 @@ function resetFilters() {
 let filterTimer: ReturnType<typeof setTimeout> | undefined
 watch(filters, () => {
   if (filterTimer) clearTimeout(filterTimer)
-  filterTimer = setTimeout(() => { reload(100) }, 300)
+  filterTimer = setTimeout(() => { reload(LIST_LIMIT) }, 300)
 }, { deep: true })
 
-onMounted(() => reload(100))
+onMounted(() => reload(LIST_LIMIT))
 onUnmounted(() => { if (filterTimer) clearTimeout(filterTimer) })
 
 function resourceOf(record: AuditLog): string {
@@ -77,19 +88,22 @@ function resourceOf(record: AuditLog): string {
 
 <template>
   <ListPage
-    :data-source="data"
+    :data-source="visibleData"
     :loading="loading"
     :error="error"
     :pagination="{ pageSize: 20 }"
     row-key="id"
-    description="查看用户操作与系统变更留痕，支持按操作人、资源与时间范围筛选追溯。"
+    description="查看用户操作与系统变更留痕，支持关键词、操作人、资源与时间范围筛选追溯。"
     :empty-text="hasFilter ? '没有符合筛选条件的审计日志' : '暂无审计日志'"
     :empty-hint="hasFilter ? '可调整筛选条件或重置后查看全部日志' : '用户操作与系统变更将在此留痕'"
     :empty-action-text="hasFilter ? '重置筛选' : ''"
-    @retry="reload(100)"
+    @retry="reload(LIST_LIMIT)"
     @empty-action="resetFilters"
   >
     <template #toolbar>
+      <a-input v-model:value="keyword" allow-clear placeholder="搜索操作、操作人、资源或 IP" class="audit-filter audit-filter-keyword" aria-label="搜索审计日志">
+        <template #prefix><SearchOutlined aria-hidden="true" /></template>
+      </a-input>
       <a-auto-complete
         v-model:value="filters.actor"
         :options="actorOptions"
@@ -124,9 +138,12 @@ function resourceOf(record: AuditLog): string {
       />
       <a-button v-if="hasFilter" @click="resetFilters">重置</a-button>
       <span class="toolbar-spacer" />
-      <a-button :loading="loading" @click="reload(100)">
+      <a-button :loading="loading" @click="reload(LIST_LIMIT)">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
       </a-button>
+    </template>
+    <template #before-table>
+      <ListLimitNotice :count="data.length" :limit="LIST_LIMIT" label="审计日志" />
     </template>
     <a-table-column key="id" title="ID" data-index="id" :width="70" />
     <a-table-column key="actor" title="操作人" data-index="actor" :width="120">
@@ -168,6 +185,7 @@ function resourceOf(record: AuditLog): string {
 
 <style scoped>
 .audit-filter { flex: 0 1 auto; }
+.audit-filter-keyword { width: 220px; }
 .audit-filter-actor { width: 150px; }
 .audit-filter-resource { width: 180px; }
 .audit-filter-id { width: 170px; }

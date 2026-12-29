@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { apiDel, apiGet, apiPost } from '@/shared/api/endpoints'
 import { useList, useConfirm, withSubmit } from '@/shared/composables/useCrud'
 import { useFormModal } from '@/shared/composables/useFormModal'
@@ -8,14 +8,24 @@ import { useAuthStore } from '@/stores/auth'
 import { formatDateTime, joinList } from '@/shared/utils/format'
 import { mergeOptions, stringOptions, useFormOptions } from '@/shared/composables/formOptions'
 import { copyToClipboard } from '@/shared/utils/clipboard'
-import type { LLMModel, Project } from '@/shared/types'
+import type { ApiKey, LLMModel, Project } from '@/shared/types'
 import message from '@/shared/utils/message'
+import { matchesKeyword, recordLabel } from '@/shared/utils/display'
 import ListPage from '@/shared/components/ListPage.vue'
+import ListLimitNotice from '@/shared/components/ListLimitNotice.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
+const LIST_LIMIT = 200
 const projectFilter = ref('')
-const { loading, data, error, reload } = useList((limit) => apiGet.apiKeys(limit, projectFilter.value))
+const search = ref('')
+const { loading, data, error, reload } = useList(
+  (limit) => apiGet.apiKeys(limit, projectFilter.value),
+  { defaultLimit: LIST_LIMIT },
+)
+const visibleData = computed(() => data.value.filter((k: ApiKey) => matchesKeyword(
+  search.value, k.id, k.name, k.project, k.keyPrefix, (k.scopes || []).join(' '),
+)))
 const confirm = useConfirm()
 const auth = useAuthStore()
 const { options: formOptions, loading: optionsLoading } = useFormOptions()
@@ -119,13 +129,15 @@ function onOk() {
 }
 
 const revokingId = ref('')
-async function revoke(id: string) {
+async function revoke(record: ApiKey) {
   // 权限前置：无权限时直接提示，不先弹确认框让用户白走一遍流程（按钮层同时保持禁用）
   if (!canAdminKeys.value) {
     message.warning('需要 apikeys:admin 权限才能吊销 API Key')
     return
   }
-  await confirm('吊销 API Key', `确定吊销 API Key ${id} 吗？吊销后该 Key 立即失效，不可恢复。`, async () => {
+  const id = record.id
+  const label = recordLabel(record.name, id)
+  await confirm('吊销 API Key', `确定吊销 API Key ${label} 吗？吊销后该 Key 立即失效，不可恢复。`, async () => {
     const loading = { get value() { return revokingId.value === id }, set value(v: boolean) { revokingId.value = v ? id : '' } }
     const ok = await withSubmit(loading, async () => {
       await apiDel.revokeApiKey(id)
@@ -185,19 +197,22 @@ function formatExpiry(value?: string) {
 
 <template>
   <ListPage
-    :data-source="data"
+    :data-source="visibleData"
     :loading="loading"
     :error="error"
-    :pagination="false"
+    :pagination="{ pageSize: 20 }"
     row-key="id"
     description="管理推理 API Key、权限范围与轮转策略；明文仅创建或轮转时展示一次。"
-    empty-text="暂无 API Key"
-    empty-hint="创建第一个推理 API Key，用于调用平台推理网关"
+    :empty-text="search.trim() ? '没有匹配的 API Key' : '暂无 API Key'"
+    :empty-hint="search.trim() ? '可尝试更换关键词或清空搜索' : '创建第一个推理 API Key，用于调用平台推理网关'"
     :empty-action-text="canManageKeys ? '创建 API Key' : ''"
     @retry="reload()"
     @empty-action="openApiKey"
   >
     <template #toolbar>
+      <a-input v-model:value="search" allow-clear placeholder="搜索名称、ID、项目或权限" class="filter-input" aria-label="搜索 API Key">
+        <template #prefix><SearchOutlined aria-hidden="true" /></template>
+      </a-input>
       <a-select
         v-model:value="projectFilter"
         :options="projectFilterOptions"
@@ -214,6 +229,7 @@ function formatExpiry(value?: string) {
       </a-button>
     </template>
     <template #before-table>
+      <ListLimitNotice :count="data.length" :limit="LIST_LIMIT" label=" API Key" />
       <a-alert
         v-if="createdKey"
         type="success"
@@ -244,7 +260,7 @@ function formatExpiry(value?: string) {
       <template #default="{ record }">
         <a-space>
           <a-button size="small" :disabled="record.enabled === false || !canManageKeys" title="需要 apikeys:write 权限" @click="openRotate(record)">轮转</a-button>
-          <a-button size="small" danger :loading="revokingId === record.id" :disabled="!canAdminKeys" title="需要 apikeys:admin 权限" @click="revoke(record.id)">吊销</a-button>
+          <a-button size="small" danger :loading="revokingId === record.id" :disabled="!canAdminKeys" title="需要 apikeys:admin 权限" @click="revoke(record)">吊销</a-button>
         </a-space>
       </template>
     </a-table-column>

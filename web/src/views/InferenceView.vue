@@ -2,7 +2,7 @@
 import { filterLabelOption } from '@/shared/utils/display'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { AppstoreOutlined, ExperimentOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { AppstoreOutlined, ExperimentOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { apiDel, apiGet, apiPost } from '@/shared/api/endpoints'
 import type { CanaryStats, InferenceAutoscaling, InferenceService, LLMModel, ModelVersion } from '@/shared/types'
 import { invalidateFormOptions, mergeOptions, stringOptions, useFormOptions } from '@/shared/composables/formOptions'
@@ -13,7 +13,9 @@ import { genId } from '@/shared/utils/id'
 import { parseJsonField } from '@/shared/utils/json'
 import message from '@/shared/utils/message'
 import { archiveStatusLabel } from '@/shared/constants/status'
+import { matchesKeyword, recordLabel } from '@/shared/utils/display'
 import ListPage from '@/shared/components/ListPage.vue'
+import ListLimitNotice from '@/shared/components/ListLimitNotice.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
 import StatCards, { type StatCardItem } from '@/shared/components/StatCards.vue'
@@ -23,7 +25,12 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 
-const { loading, data, error, reload } = useList(apiGet.inferenceServices)
+const LIST_LIMIT = 200
+const search = ref('')
+const { loading, data, error, reload } = useList(apiGet.inferenceServices, { defaultLimit: LIST_LIMIT })
+const visibleData = computed(() => data.value.filter((s: InferenceService) => matchesKeyword(
+  search.value, s.id, s.name, s.modelName, s.modelVersion, s.phase, s.endpoint, s.image,
+)))
 const confirm = useConfirm()
 const rowAction = ref('')
 const actionBusy = ref(false)
@@ -254,8 +261,10 @@ async function submitRelease() {
   })
 }
 
-async function rollback(id: string) {
-  await confirm('回滚服务', `确定回滚推理服务 ${id} 吗？`, async () => {
+async function rollback(record: InferenceService) {
+  const id = record.id
+  const label = recordLabel(record.name || record.modelName, id)
+  await confirm('回滚服务', `确定回滚推理服务 ${label} 吗？`, async () => {
     return withSubmit(actionBusy, async () => {
       rowAction.value = `rollback:${id}`
       try {
@@ -268,8 +277,10 @@ async function rollback(id: string) {
   })
 }
 
-async function remove(id: string) {
-  await confirm('删除推理服务', `确定删除推理服务 ${id} 吗？该操作不可恢复。`, async () => {
+async function remove(record: InferenceService) {
+  const id = record.id
+  const label = recordLabel(record.name || record.modelName, id)
+  await confirm('删除推理服务', `确定删除推理服务 ${label} 吗？该操作不可恢复。`, async () => {
     return withSubmit(actionBusy, async () => {
       rowAction.value = `delete:${id}`
       try {
@@ -415,19 +426,22 @@ function actionKey(id: string, type: string): boolean {
 
 <template>
   <ListPage
-    :data-source="data"
+    :data-source="visibleData"
     :loading="loading"
     :error="error"
     :pagination="{ pageSize: 20 }"
     row-key="id"
     description="将模型版本发布为在线推理服务，统一管理副本扩缩、灰度发布与版本回滚。"
-    empty-text="暂无推理服务"
-    empty-hint="从模型广场选择模型部署，或直接创建第一个推理服务并发布上线"
+    :empty-text="search.trim() ? '没有匹配的推理服务' : '暂无推理服务'"
+    :empty-hint="search.trim() ? '可尝试更换关键词或清空搜索' : '从模型广场选择模型部署，或直接创建第一个推理服务并发布上线'"
     :empty-action-text="canWrite ? '创建推理服务' : ''"
     @retry="reload()"
     @empty-action="openCreate()"
   >
     <template #toolbar>
+      <a-input v-model:value="search" allow-clear placeholder="搜索服务 ID、名称、模型或端点" class="filter-input" aria-label="搜索推理服务">
+        <template #prefix><SearchOutlined aria-hidden="true" /></template>
+      </a-input>
       <a-button :disabled="!auth.hasPermission('playground:view')" @click="router.push('/model-market')">
         <AppstoreOutlined aria-hidden="true" /> 模型广场
       </a-button>
@@ -442,6 +456,7 @@ function actionKey(id: string, type: string): boolean {
     </template>
 
     <template #before-table>
+      <ListLimitNotice :count="data.length" :limit="LIST_LIMIT" label="推理服务" />
       <StatCards :cards="cards" />
     </template>
 
@@ -491,7 +506,7 @@ function actionKey(id: string, type: string): boolean {
             size="small"
             :loading="actionKey(record.id, 'rollback')"
             :disabled="!canWrite || (rowAction !== '' && !actionKey(record.id, 'rollback'))"
-            @click="rollback(record.id)"
+            @click="rollback(record)"
           >
             回滚
           </a-button>
@@ -503,7 +518,7 @@ function actionKey(id: string, type: string): boolean {
             danger
             :loading="actionKey(record.id, 'delete')"
             :disabled="!canAdmin || (rowAction !== '' && !actionKey(record.id, 'delete'))"
-            @click="remove(record.id)"
+            @click="remove(record)"
           >
             删除
           </a-button>

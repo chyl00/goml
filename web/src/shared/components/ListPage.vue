@@ -10,6 +10,7 @@ export default {
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { TablePaginationConfig, TableProps } from 'ant-design-vue'
+import { showTotalText } from '@/shared/utils/display'
 
 const props = withDefaults(defineProps<{
   dataSource: object[]
@@ -46,6 +47,18 @@ const emit = defineEmits<{
 
 const route = useRoute()
 const pageTitle = computed(() => String(route.meta.title || '数据列表'))
+
+// 统一分页口径：默认每页 20 条、展示总数；调用方只覆盖 pageSize 等局部字段即可。
+const resolvedPagination = computed<false | TablePaginationConfig>(() => {
+  if (props.pagination === false) return false
+  return {
+    pageSize: 20,
+    showSizeChanger: false,
+    responsive: true,
+    showTotal: showTotalText,
+    ...(props.pagination ?? {}),
+  }
+})
 
 // 加载态延迟触发：快请求不闪烁 Spin，超过阈值（默认 100ms）立即展示。
 const showLoading = ref(false)
@@ -102,7 +115,7 @@ onUnmounted(clearLoadingTimer)
         :data-source="dataSource"
         :loading="showLoading"
         :row-key="rowKey"
-        :pagination="pagination ?? { pageSize: 20, showSizeChanger: false, responsive: true }"
+        :pagination="resolvedPagination"
         :scroll="scroll"
         size="small"
       >

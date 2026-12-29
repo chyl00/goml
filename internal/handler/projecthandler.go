@@ -18,7 +18,7 @@ func ProjectCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.CreateProjectReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewProjectLogic(r.Context(), svcCtx)
@@ -43,7 +43,7 @@ func ProjectListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			WriteLogicError(w, err, "list projects failed", "project logic")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, projects)
+		errcode.WriteOK(w, http.StatusOK, nonNilSlice(projects))
 	}
 }
 
@@ -66,15 +66,12 @@ func ProjectUpdateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.UpdateProjectReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
-		pathID := pathvar.Vars(r)["id"]
-		if req.ID == "" {
+		// 路径 ID 为唯一事实源：请求体中的 id 仅作兼容保留，不再要求调用方重复传参或校验一致性。
+		if pathID := pathvar.Vars(r)["id"]; pathID != "" {
 			req.ID = pathID
-		} else if pathID != "" && req.ID != pathID {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "project id in path and body mismatch")
-			return
 		}
 		l := logic.NewProjectLogic(r.Context(), svcCtx)
 		p, err := l.Update(req)
@@ -95,7 +92,7 @@ func ProjectMembersListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			WriteLogicError(w, err, "list project members failed", "project logic")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, members)
+		errcode.WriteOK(w, http.StatusOK, nonNilSlice(members))
 	}
 }
 
@@ -104,7 +101,7 @@ func ProjectMemberAddHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.AddProjectMemberReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewProjectLogic(r.Context(), svcCtx)

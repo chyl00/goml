@@ -19,7 +19,7 @@ func ExperimentDataCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.CreateExperimentDataReq
 		if err := decodeJSONBody(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewExperimentDataLogic(r.Context(), svcCtx)
@@ -41,7 +41,7 @@ func ExperimentDataGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			id = r.URL.Query().Get("id")
 		}
 		if id == "" {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "id is required")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "缺少必要的 ID 参数")
 			return
 		}
 		l := logic.NewExperimentDataLogic(r.Context(), svcCtx)
@@ -105,7 +105,7 @@ func ExperimentDataListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			WriteLogicError(w, err, "list experiment data failed", "experiment data logic")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, items)
+		errcode.WriteOK(w, http.StatusOK, nonNilSlice(items))
 	}
 }
 
@@ -114,7 +114,7 @@ func ExperimentDataFindByModelHandler(svcCtx *svc.ServiceContext) http.HandlerFu
 	return func(w http.ResponseWriter, r *http.Request) {
 		modelVersionID := r.URL.Query().Get("modelVersionId")
 		if modelVersionID == "" {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "modelVersionId is required")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请选择模型版本")
 			return
 		}
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -124,7 +124,7 @@ func ExperimentDataFindByModelHandler(svcCtx *svc.ServiceContext) http.HandlerFu
 			WriteLogicError(w, err, "find experiment data by model failed", "experiment data logic")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, items)
+		errcode.WriteOK(w, http.StatusOK, nonNilSlice(items))
 	}
 }
 
@@ -133,7 +133,7 @@ func ExperimentDataLineageHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := pathvar.Vars(r)["id"]
 		if id == "" {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "id is required")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "缺少必要的 ID 参数")
 			return
 		}
 		l := logic.NewExperimentDataLogic(r.Context(), svcCtx)

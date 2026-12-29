@@ -18,7 +18,7 @@ func FavoriteAddHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.FavoriteReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewFavoriteLogic(r.Context(), svcCtx)
@@ -43,7 +43,7 @@ func FavoriteListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			WriteLogicError(w, err, "list favorites failed", "favorite logic")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, items)
+		errcode.WriteOK(w, http.StatusOK, nonNilSlice(items))
 	}
 }
 

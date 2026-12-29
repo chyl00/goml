@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { apiGet, apiPost, apiStreamUrl } from '@/shared/api/endpoints'
 import { useList, useConfirm, withSubmit } from '@/shared/composables/useCrud'
 import { useAutoRefresh } from '@/shared/composables/useAutoRefresh'
@@ -13,16 +13,23 @@ import { isTerminalPhase } from '@/shared/constants/status'
 import { genId } from '@/shared/utils/id'
 import { splitCommandLine } from '@/shared/utils/command'
 import type { Task } from '@/shared/types'
+import { matchesKeyword, recordLabel } from '@/shared/utils/display'
 import ListPage from '@/shared/components/ListPage.vue'
+import ListLimitNotice from '@/shared/components/ListLimitNotice.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
 import LogViewer from '@/shared/components/LogViewer.vue'
 
-const { loading, data, error, reload } = useList(apiGet.tasks)
+const LIST_LIMIT = 200
+const search = ref('')
+const { loading, data, error, reload } = useList(apiGet.tasks, { defaultLimit: LIST_LIMIT })
 const route = useRoute()
 const router = useRouter()
 const taskFilter = computed(() => String(route.query.id || '').trim())
-const visibleData = computed(() => (taskFilter.value ? data.value.filter((t: Task) => t.id === taskFilter.value) : data.value))
+const visibleData = computed(() => data.value.filter((t: Task) => {
+  if (taskFilter.value && t.id !== taskFilter.value) return false
+  return matchesKeyword(search.value, t.id, t.jobName, t.image, t.submitter, t.phase, t.concurrencyGroup, (t.command || []).join(' '))
+}))
 function clearTaskFilter() {
   const query = { ...route.query }
   delete query.id
@@ -100,11 +107,12 @@ useAutoRefresh(
   4000,
 )
 
-async function cancel(id: string) {
+async function cancel(record: Task) {
   if (!canWrite.value) return
-  await confirm('取消任务', `确定取消任务 ${id} 吗？该操作不可恢复。`, async () => {
+  const label = recordLabel(record.jobName || record.image, record.id)
+  await confirm('取消任务', `确定取消任务 ${label} 吗？该操作不可恢复。`, async () => {
     return withSubmit(acting, async () => {
-      await apiPost.cancelTask(id)
+      await apiPost.cancelTask(record.id)
       reload()
     })
   })
@@ -124,13 +132,14 @@ function viewLogs(id: string) {
     :pagination="{ pageSize: 20 }"
     row-key="id"
     description="提交并跟踪通用计算任务的执行状态、优先级与实时日志。"
-    :empty-text="taskFilter ? `未找到任务 ${taskFilter}` : '暂无任务'"
-    empty-hint="去提交第一个任务，体验通用计算任务调度"
+    :empty-text="taskFilter ? `未找到任务 ${taskFilter}` : search.trim() ? '没有匹配的任务' : '暂无任务'"
+    :empty-hint="search.trim() ? '可尝试更换关键词或清空搜索' : '去提交第一个任务，体验通用计算任务调度'"
     :empty-action-text="canWrite ? '提交任务' : ''"
     @retry="reload()"
     @empty-action="openTask"
   >
     <template #before-table>
+      <ListLimitNotice :count="data.length" :limit="LIST_LIMIT" label="任务" />
       <a-alert v-if="taskFilter" type="info" show-icon style="margin-bottom: var(--space-3)" :message="`仅显示任务 ${taskFilter}`">
         <template #action>
           <a-button size="small" @click="clearTaskFilter">查看全部</a-button>
@@ -138,6 +147,9 @@ function viewLogs(id: string) {
       </a-alert>
     </template>
     <template #toolbar>
+      <a-input v-model:value="search" allow-clear placeholder="搜索任务 ID、镜像、提交人或命令" class="filter-input" aria-label="搜索任务">
+        <template #prefix><SearchOutlined aria-hidden="true" /></template>
+      </a-input>
       <span class="toolbar-spacer" />
       <a-button :loading="loading" @click="reload()">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
@@ -159,7 +171,7 @@ function viewLogs(id: string) {
       <template #default="{ record }">
         <a-space size="small">
           <a-button size="small" @click="viewLogs(record.id)">日志</a-button>
-          <a-button v-if="canWrite && ['Pending','Queued','Running','Blocked'].includes(record.phase)" size="small" danger @click="cancel(record.id)">取消</a-button>
+          <a-button v-if="canWrite && ['Pending','Queued','Running','Blocked'].includes(record.phase)" size="small" danger @click="cancel(record)">取消</a-button>
         </a-space>
       </template>
     </a-table-column>

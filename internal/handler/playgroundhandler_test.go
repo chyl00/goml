@@ -42,10 +42,10 @@ func TestWritePlaygroundStreamErrorMapping(t *testing.T) {
 		wantStatus int
 		wantBody   string
 	}{
-		{errors.New("model is required"), http.StatusUnprocessableEntity, "model is required"},
-		{errors.New(`model "x" not found`), http.StatusNotFound, "not found"},
-		{errors.New("upstream rate limited or quota exceeded (429): rpm limit"), http.StatusTooManyRequests, "rpm limit"},
-		{errors.New("inference service not ready"), http.StatusServiceUnavailable, "not ready"},
+		{errors.New("model is required"), http.StatusUnprocessableEntity, "请求参数不完整"},
+		{errors.New(`model "x" not found`), http.StatusNotFound, "所选模型不存在或已下线"},
+		{errors.New("upstream rate limited or quota exceeded (429): rpm limit"), http.StatusTooManyRequests, "请求过于频繁或模型服务额度不足"},
+		{errors.New("inference service not ready"), http.StatusServiceUnavailable, "模型推理服务暂时不可用"},
 		{errors.New("unexpected upstream boom"), http.StatusServiceUnavailable, "模型推理服务暂时不可用"},
 	}
 	for _, c := range cases {

@@ -19,7 +19,7 @@ func ModelVersionCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.CreateModelVersionReq
 		if err := decodeJSONBody(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewModelVersionLogic(r.Context(), svcCtx)
@@ -41,7 +41,7 @@ func ModelVersionGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			id = r.URL.Query().Get("id")
 		}
 		if id == "" {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "id is required")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "缺少必要的 ID 参数")
 			return
 		}
 		l := logic.NewModelVersionLogic(r.Context(), svcCtx)
@@ -110,7 +110,7 @@ func ModelVersionCompareHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		group := r.URL.Query().Get("group")
 		if group == "" {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "group is required")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请选择分组")
 			return
 		}
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -135,7 +135,7 @@ func ModelVersionAblationGroupsHandler(svcCtx *svc.ServiceContext) http.HandlerF
 			WriteLogicError(w, err, "list ablation groups failed", "model version logic")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, items)
+		errcode.WriteOK(w, http.StatusOK, nonNilSlice(items))
 	}
 }
 
@@ -144,7 +144,7 @@ func ModelVersionArchiveHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := pathvar.Vars(r)["id"]
 		if id == "" {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "id is required")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "缺少必要的 ID 参数")
 			return
 		}
 		l := logic.NewModelVersionLogic(r.Context(), svcCtx)

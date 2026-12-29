@@ -27,14 +27,14 @@ func TaskSubmitHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		var req types.SubmitReq
 		// httpx.ParseJsonBody 自动解析 JSON body 到 req（go-zero 工具函数）
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, status, err := l.Submit(&req)
 		if err != nil {
-			errcode.WriteError(w, mapHTTPStatusToErrCode(status), err.Error())
+			writeLocalizedError(w, mapHTTPStatusToErrCode(status), err, "提交任务失败，请检查参数后重试")
 			return
 		}
 		errcode.WriteOK(w, status, resp)
@@ -66,7 +66,7 @@ func TaskGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		var req types.GetReq
 		// httpx.Parse 自动解析路径参数（path tag）
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 
@@ -74,11 +74,11 @@ func TaskGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		resp, err := l.GetTask(req.ID)
 		if err != nil {
 			if errors.Is(err, domainerr.ErrNotFound) {
-				errcode.WriteError(w, errcode.ErrNotFound, "task not found")
+				errcode.WriteError(w, errcode.ErrNotFound, "任务不存在")
 				return
 			}
 			log.Printf("get task %s: %v", req.ID, err)
-			errcode.WriteError(w, errcode.ErrInternal, "internal error")
+			errcode.WriteError(w, errcode.ErrInternal, "服务器内部错误，请稍后重试")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -94,7 +94,7 @@ func TaskListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		resp, err := l.ListTasks(q.Get("phase"), q.Get("limit"), q.Get("offset"), q.Get("labels"))
 		if err != nil {
 			log.Printf("list tasks: %v", err)
-			errcode.WriteError(w, errcode.ErrInternal, "internal error")
+			errcode.WriteError(w, errcode.ErrInternal, "服务器内部错误，请稍后重试")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -106,7 +106,7 @@ func TaskCancelHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.CancelReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 
@@ -114,11 +114,11 @@ func TaskCancelHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		resp, err := l.CancelTask(req.ID)
 		if err != nil {
 			if errors.Is(err, domainerr.ErrNotFound) {
-				errcode.WriteError(w, errcode.ErrNotFound, "task not found")
+				errcode.WriteError(w, errcode.ErrNotFound, "任务不存在")
 				return
 			}
 			log.Printf("cancel task %s: %v", req.ID, err)
-			errcode.WriteError(w, errcode.ErrInternal, "cancel failed")
+			errcode.WriteError(w, errcode.ErrInternal, "取消失败，请稍后重试")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -132,7 +132,7 @@ func StatsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		resp, err := l.Stats()
 		if err != nil {
 			log.Printf("stats: %v", err)
-			errcode.WriteError(w, errcode.ErrInternal, "stats failed")
+			errcode.WriteError(w, errcode.ErrInternal, "加载统计数据失败，请稍后重试")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -146,7 +146,7 @@ func CronCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.CronJobReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
@@ -165,7 +165,7 @@ func CronListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, err := l.ListCron()
 		if err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, "internal error")
+			errcode.WriteError(w, errcode.ErrInternal, "服务器内部错误，请稍后重试")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -177,14 +177,14 @@ func CronGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.GetReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, err := l.GetCron(req.ID)
 		if err != nil {
 			if errors.Is(err, domainerr.ErrNotFound) {
-				errcode.WriteError(w, errcode.ErrNotFound, "cron job not found")
+				errcode.WriteError(w, errcode.ErrNotFound, "定时任务不存在")
 				return
 			}
 			WriteLogicError(w, err, "get cron failed", "task logic")
@@ -199,13 +199,13 @@ func CronDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.GetReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		if err := l.DeleteCron(req.ID); err != nil {
 			if errors.Is(err, domainerr.ErrNotFound) {
-				errcode.WriteError(w, errcode.ErrNotFound, "cron job not found")
+				errcode.WriteError(w, errcode.ErrNotFound, "定时任务不存在")
 				return
 			}
 			WriteLogicError(w, err, "delete cron failed", "task logic")
@@ -222,7 +222,7 @@ func TemplateCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.TemplateReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
@@ -241,7 +241,7 @@ func TemplateListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, err := l.ListTemplate()
 		if err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, "internal error")
+			errcode.WriteError(w, errcode.ErrInternal, "服务器内部错误，请稍后重试")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -253,14 +253,14 @@ func TemplateGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.GetReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, err := l.GetTemplate(req.ID)
 		if err != nil {
 			if errors.Is(err, domainerr.ErrNotFound) {
-				errcode.WriteError(w, errcode.ErrNotFound, "template not found")
+				errcode.WriteError(w, errcode.ErrNotFound, "模板不存在")
 				return
 			}
 			WriteLogicError(w, err, "get template failed", "task logic")
@@ -275,13 +275,13 @@ func TemplateDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.GetReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		if err := l.DeleteTemplate(req.ID); err != nil {
 			if errors.Is(err, domainerr.ErrNotFound) {
-				errcode.WriteError(w, errcode.ErrNotFound, "template not found")
+				errcode.WriteError(w, errcode.ErrNotFound, "模板不存在")
 				return
 			}
 			WriteLogicError(w, err, "delete template failed", "task logic")
@@ -298,7 +298,7 @@ func TaskLogsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.GetReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
@@ -307,15 +307,15 @@ func TaskLogsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		if err != nil {
 			switch {
 			case errors.Is(err, domainerr.ErrNotFound):
-				errcode.WriteError(w, errcode.ErrNotFound, "task not found")
+				errcode.WriteError(w, errcode.ErrNotFound, "任务不存在")
 			case errors.Is(err, logic.ErrTaskNotDispatched):
-				errcode.WriteError(w, errcode.ErrInvalidRequest, "task has no k8s job (not dispatched)")
+				errcode.WriteError(w, errcode.ErrInvalidRequest, "任务尚未开始执行，暂无日志可查看")
 			case errors.Is(err, logic.ErrK8sUnavailable):
-				errcode.WriteError(w, errcode.ErrServiceUnavailable, "k8s not connected")
+				errcode.WriteError(w, errcode.ErrServiceUnavailable, "容器调度服务暂时不可用，请稍后重试")
 			case errors.Is(err, logic.ErrForbidden):
-				errcode.WriteError(w, errcode.ErrForbidden, err.Error())
+				errcode.WriteError(w, errcode.ErrForbidden, cleanLogicErrorMessage(err, logic.ErrForbidden))
 			default:
-				errcode.WriteError(w, errcode.ErrInternal, "internal error")
+				errcode.WriteError(w, errcode.ErrInternal, "服务器内部错误，请稍后重试")
 			}
 			return
 		}
@@ -330,7 +330,7 @@ func TaskLogsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			log.Printf("stream logs %s: %v", req.ID, err)
 			// 头已发出，不能再写 JSON envelope —— 以 SSE 错误事件通知客户端
 			// 注意：fw.Write 会自动加 "data: " 前缀，这里只传 JSON 本体，避免双重前缀
-			_, _ = fw.Write([]byte(`{"error":"logs unavailable"}`))
+			_, _ = fw.Write([]byte(`{"error":"任务日志暂时无法获取，请确认任务已开始运行后重试"}`))
 			fw.Flush()
 			return
 		}
@@ -403,19 +403,19 @@ func AuditListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		}
 		from, ok := parseTime(q.Get("from"))
 		if !ok {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid from time, expect RFC3339")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "开始时间格式无效，请重新选择时间范围")
 			return
 		}
 		to, ok := parseTime(q.Get("to"))
 		if !ok {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid to time, expect RFC3339")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "结束时间格式无效，请重新选择时间范围")
 			return
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, err := l.ListAuditLogs(q.Get("resource"), q.Get("resourceId"), q.Get("actor"), q.Get("action"), from, to, limit)
 		if err != nil {
 			log.Printf("list audit logs: %v", err)
-			errcode.WriteError(w, errcode.ErrInternal, "internal error")
+			errcode.WriteError(w, errcode.ErrInternal, "服务器内部错误，请稍后重试")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -429,18 +429,18 @@ func DAGHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.GetReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, err := l.GetDAG(req.ID)
 		if err != nil {
 			if errors.Is(err, domainerr.ErrNotFound) {
-				errcode.WriteError(w, errcode.ErrNotFound, "task not found")
+				errcode.WriteError(w, errcode.ErrNotFound, "任务不存在")
 				return
 			}
 			log.Printf("get dag %s: %v", req.ID, err)
-			errcode.WriteError(w, errcode.ErrInternal, "internal error")
+			errcode.WriteError(w, errcode.ErrInternal, "服务器内部错误，请稍后重试")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -454,7 +454,7 @@ func ClusterCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.ClusterReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
@@ -473,7 +473,7 @@ func ClusterListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		resp, err := l.ListClusters()
 		if err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, "internal error")
+			errcode.WriteError(w, errcode.ErrInternal, "服务器内部错误，请稍后重试")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, resp)
@@ -485,12 +485,12 @@ func ClusterDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.GetReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewTaskLogic(r.Context(), svcCtx)
 		if err := l.DeleteCluster(req.ID); err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, "delete failed")
+			errcode.WriteError(w, errcode.ErrInternal, "删除失败，请稍后重试")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, map[string]bool{"deleted": true})

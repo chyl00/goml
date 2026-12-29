@@ -8,6 +8,7 @@ import { useAuthStore } from '@/stores/auth'
 import { stringOptions } from '@/shared/composables/formOptions'
 import { genId } from '@/shared/utils/id'
 import { formatDateTime } from '@/shared/utils/format'
+import { recordLabel } from '@/shared/utils/display'
 import message from '@/shared/utils/message'
 import ListPage from '@/shared/components/ListPage.vue'
 import FormModal from '@/shared/components/FormModal.vue'
@@ -74,10 +75,11 @@ onMounted(() => {
   loadOwners()
 })
 
-async function remove(id: string) {
+async function remove(record: { id: string; name?: string }) {
   if (!canWrite.value) return
-  await confirm('删除项目', `确定删除项目 ${id} 吗？该操作不可恢复。`, async () => {
-    await apiDel.deleteProject(id)
+  const label = recordLabel(record.name, record.id)
+  await confirm('删除项目', `确定删除项目 ${label} 吗？该操作不可恢复。`, async () => {
+    await apiDel.deleteProject(record.id)
     reload()
   })
 }
@@ -121,7 +123,7 @@ async function remove(id: string) {
     </a-table-column>
     <a-table-column v-if="canWrite" key="op" title="操作" :width="80" fixed="right">
       <template #default="{ record }">
-        <a-button size="small" danger @click="remove(record.id)">删除</a-button>
+        <a-button size="small" danger @click="remove(record)">删除</a-button>
       </template>
     </a-table-column>
 

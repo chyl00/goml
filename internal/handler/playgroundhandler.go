@@ -18,7 +18,7 @@ func PlaygroundHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.PlaygroundReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
@@ -37,7 +37,7 @@ func PlaygroundStreamHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.PlaygroundReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
@@ -53,13 +53,13 @@ func writePlaygroundStreamError(w http.ResponseWriter, err error) {
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "is required"):
-		errcode.WriteError(w, errcode.ErrInvalidRequest, msg)
+		errcode.WriteError(w, errcode.ErrInvalidRequest, "请求参数不完整，请填写模型与对话内容后重试")
 	case strings.Contains(msg, "not found"):
-		errcode.WriteError(w, errcode.ErrNotFound, msg)
+		errcode.WriteError(w, errcode.ErrNotFound, "所选模型不存在或已下线，请重新选择模型")
 	case strings.Contains(msg, "(429)"):
-		errcode.WriteError(w, errcode.ErrRateLimited, msg)
+		errcode.WriteError(w, errcode.ErrRateLimited, "请求过于频繁或模型服务额度不足，请稍后重试")
 	case strings.Contains(msg, "inference service not ready"), strings.Contains(msg, "all inference providers failed"):
-		errcode.WriteError(w, errcode.ErrServiceUnavailable, msg)
+		errcode.WriteError(w, errcode.ErrServiceUnavailable, "模型推理服务暂时不可用，请稍后重试")
 	default:
 		log.Printf("playground stream failed: %v", err)
 		errcode.WriteError(w, errcode.ErrServiceUnavailable, "模型推理服务暂时不可用，请稍后重试")

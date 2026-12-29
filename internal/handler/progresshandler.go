@@ -46,11 +46,11 @@ func TaskProgressHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		})
 		if err != nil {
 			if errors.Is(err, domainerr.ErrNotFound) {
-				errcode.WriteError(w, errcode.ErrNotFound, "task not found")
+				errcode.WriteError(w, errcode.ErrNotFound, "任务不存在")
 				return
 			}
 			log.Printf("stream progress %s: %v", id, err)
-			errcode.WriteError(w, errcode.ErrInternal, "progress stream failed")
+			errcode.WriteError(w, errcode.ErrInternal, "进度查询暂不可用，请稍后重试")
 			return
 		}
 	}

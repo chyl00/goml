@@ -10,16 +10,22 @@ export interface ReloadOptions {
   silent?: boolean
 }
 
-export function useList<T>(fetcher: (limit?: number) => Promise<T[]>) {
+export interface ListOptions {
+  /** reload() 未显式传 limit 时使用的默认拉取条数，默认 50 */
+  defaultLimit?: number
+}
+
+export function useList<T>(fetcher: (limit?: number) => Promise<T[]>, options: ListOptions = {}) {
+  const defaultLimit = options.defaultLimit ?? 50
   const loading = ref(false)
   const data = ref<T[]>([]) as Ref<T[]>
   const error = ref('')
   let latestSeq = 0
   let nonSilentSeq = 0
 
-  async function reload(arg: number | ReloadOptions = 50) {
+  async function reload(arg: number | ReloadOptions = defaultLimit) {
     const opts: ReloadOptions = typeof arg === 'number' ? { limit: arg } : (arg && typeof arg === 'object' ? arg : {})
-    const limit = typeof opts.limit === 'number' ? opts.limit : 50
+    const limit = typeof opts.limit === 'number' ? opts.limit : defaultLimit
     const silent = opts.silent === true
     const seq = ++latestSeq
     const loadingSeq = silent ? 0 : ++nonSilentSeq

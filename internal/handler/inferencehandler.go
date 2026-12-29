@@ -20,13 +20,13 @@ func InferenceSubmitHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.SubmitInferenceServiceReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, status, err := l.Submit(&req)
 		if err != nil {
-			errcode.WriteError(w, mapHTTPStatusToErrCode(status), err.Error())
+			writeLocalizedError(w, mapHTTPStatusToErrCode(status), err, "创建推理服务失败，请检查参数后重试")
 			return
 		}
 		errcode.WriteOK(w, status, resp)
@@ -65,7 +65,7 @@ func InferenceUpdateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.UpdateInferenceServiceReq
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
@@ -95,14 +95,14 @@ func InferenceScaleHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.ScaleInferenceServiceReq
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.Scale(pathvar.Vars(r)["id"], req.Replicas)
 		if err != nil {
 			if errors.Is(err, logic.ErrInvalidArgument) {
-				errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+				writeLocalizedError(w, errcode.ErrInvalidRequest, err, "调整副本数失败，请检查参数后重试")
 				return
 			}
 			WriteLogicError(w, err, "scale inference service failed", "inference logic")

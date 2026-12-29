@@ -23,7 +23,7 @@ const maxBatchBodyBytes = 2 << 20
 func BatchInferenceHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svcCtx.Gateway == nil {
-			writeOpenAIError(w, http.StatusServiceUnavailable, "gateway not initialized", "server_error", "gateway_unavailable")
+			writeOpenAIError(w, http.StatusServiceUnavailable, "模型推理网关尚未就绪，请稍后重试", "server_error", "gateway_unavailable")
 			return
 		}
 		ident, status, msg := svcCtx.Gateway.AuthenticateRequest(r)
@@ -32,11 +32,11 @@ func BatchInferenceHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			return
 		}
 		if !ident.AllowsScope(ports.ScopeInferenceInvoke) {
-			writeOpenAIError(w, http.StatusForbidden, "api key missing required scope "+ports.ScopeInferenceInvoke, "permission_error", "insufficient_scope")
+			writeOpenAIError(w, http.StatusForbidden, "API Key 缺少所需的接口权限", "permission_error", "insufficient_scope")
 			return
 		}
 		if r.ContentLength > maxBatchBodyBytes {
-			writeOpenAIError(w, http.StatusRequestEntityTooLarge, "request body too large", "invalid_request_error", "body_too_large")
+			writeOpenAIError(w, http.StatusRequestEntityTooLarge, "请求体过大，请精简后重试", "invalid_request_error", "body_too_large")
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBatchBodyBytes)
@@ -44,10 +44,10 @@ func BatchInferenceHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		if err := httpx.Parse(r, &req); err != nil {
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(err, &maxBytesErr) {
-				writeOpenAIError(w, http.StatusRequestEntityTooLarge, "request body too large", "invalid_request_error", "body_too_large")
+				writeOpenAIError(w, http.StatusRequestEntityTooLarge, "请求体过大，请精简后重试", "invalid_request_error", "body_too_large")
 				return
 			}
-			writeOpenAIError(w, http.StatusBadRequest, "invalid json body", "invalid_request_error", "invalid_json")
+			writeOpenAIError(w, http.StatusBadRequest, "请求体格式错误，请检查提交的数据", "invalid_request_error", "invalid_json")
 			return
 		}
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
@@ -55,13 +55,13 @@ func BatchInferenceHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		if err != nil {
 			switch {
 			case errors.Is(err, gateway.ErrScopeNotAllowed):
-				writeOpenAIError(w, http.StatusForbidden, err.Error(), "permission_error", "insufficient_scope")
+				writeOpenAIError(w, http.StatusForbidden, userFacingError(err, "无权使用该模型或执行该操作"), "permission_error", "insufficient_scope")
 			case errors.Is(err, gateway.ErrModelNotAllowed):
-				writeOpenAIError(w, http.StatusForbidden, err.Error(), "permission_error", "model_not_allowed")
+				writeOpenAIError(w, http.StatusForbidden, userFacingError(err, "无权使用该模型或执行该操作"), "permission_error", "model_not_allowed")
 			case errors.Is(err, logic.ErrInvalidArgument):
-				writeOpenAIError(w, http.StatusBadRequest, err.Error(), "invalid_request_error", "invalid_request")
+				writeOpenAIError(w, http.StatusBadRequest, userFacingError(err, "请求参数无效，请检查后重试"), "invalid_request_error", "invalid_request")
 			default:
-				writeOpenAIError(w, http.StatusInternalServerError, "batch inference failed", "server_error", "batch_failed")
+				writeOpenAIError(w, http.StatusInternalServerError, "批量推理失败，请稍后重试", "server_error", "batch_failed")
 			}
 			return
 		}
@@ -75,7 +75,7 @@ func BatchInferenceHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 func BatchStatusHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svcCtx.Gateway == nil {
-			writeOpenAIError(w, http.StatusServiceUnavailable, "gateway not initialized", "server_error", "gateway_unavailable")
+			writeOpenAIError(w, http.StatusServiceUnavailable, "模型推理网关尚未就绪，请稍后重试", "server_error", "gateway_unavailable")
 			return
 		}
 		ident, status, msg := svcCtx.Gateway.AuthenticateRequest(r)
@@ -84,14 +84,14 @@ func BatchStatusHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			return
 		}
 		if !ident.AllowsScope(ports.ScopeInferenceInvoke) {
-			writeOpenAIError(w, http.StatusForbidden, "api key missing required scope "+ports.ScopeInferenceInvoke, "permission_error", "insufficient_scope")
+			writeOpenAIError(w, http.StatusForbidden, "API Key 缺少所需的接口权限", "permission_error", "insufficient_scope")
 			return
 		}
 		id := pathvar.Vars(r)["id"]
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.GetBatchInferenceStatus(id, ident.APIKeyID)
 		if err != nil {
-			writeOpenAIError(w, http.StatusNotFound, "batch not found", "invalid_request_error", "not_found")
+			writeOpenAIError(w, http.StatusNotFound, "批量任务不存在", "invalid_request_error", "not_found")
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

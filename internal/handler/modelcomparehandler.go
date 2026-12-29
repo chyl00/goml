@@ -18,7 +18,7 @@ func ModelCompareHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		name := pathvar.Vars(r)["name"]
 		var req types.ModelVersionCompareReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid query params")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "查询参数格式错误，请检查筛选条件")
 			return
 		}
 		l := logic.NewModelLogic(r.Context(), svcCtx)

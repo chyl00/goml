@@ -23,6 +23,13 @@ describe('useList', () => {
     expect(loading.value).toBe(false)
   })
 
+  it('defaultLimit 作为 reload() 的默认拉取上限', async () => {
+    const fetcher = vi.fn(async () => [])
+    const { reload } = useList(fetcher, { defaultLimit: 200 })
+    await reload()
+    expect(fetcher).toHaveBeenCalledWith(200)
+  })
+
   it('加载失败：toast 错误 + data 清空 + error 记录', async () => {
     const { data, error, reload } = useList(async () => {
       throw new ApiError(500, '内部错误')

@@ -65,23 +65,23 @@ func (e ErrCode) defaultMsg() string {
 	case ErrValidation:
 		return "参数校验失败"
 	case ErrInvalidRequest:
-		return "invalid request"
+		return "请求参数无效，请检查后重试"
 	case ErrUnauthorized:
-		return "unauthorized"
+		return "请先登录或重新登录"
 	case ErrForbidden:
-		return "forbidden"
+		return "无权执行该操作"
 	case ErrNotFound:
-		return "not found"
+		return "请求的资源不存在或已被删除"
 	case ErrConflict:
-		return "conflict"
+		return "操作冲突，请刷新后重试"
 	case ErrRateLimited:
-		return "rate limited"
+		return "请求过于频繁，请稍后再试"
 	case ErrInternal:
-		return "internal error"
+		return "服务器内部错误，请稍后重试"
 	case ErrServiceUnavailable:
-		return "service unavailable"
+		return "服务暂时不可用，请稍后重试"
 	default:
-		return "error"
+		return "操作失败，请稍后重试"
 	}
 }
 

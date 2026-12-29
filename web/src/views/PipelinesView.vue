@@ -1,18 +1,25 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ReloadOutlined } from '@ant-design/icons-vue'
+import { ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { apiGet, apiPost, apiStreamUrl } from '@/shared/api/endpoints'
 import { useList, useConfirm, withSubmit } from '@/shared/composables/useCrud'
 import { useLogStream } from '@/shared/composables/useLogStream'
 import { useAuthStore } from '@/stores/auth'
 import { formatDateTime } from '@/shared/utils/format'
+import { matchesKeyword, recordLabel } from '@/shared/utils/display'
 import ListPage from '@/shared/components/ListPage.vue'
+import ListLimitNotice from '@/shared/components/ListLimitNotice.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
 import LogViewer from '@/shared/components/LogViewer.vue'
 import type { Pipeline } from '@/shared/types'
 
-const { loading, data, error, reload } = useList(apiGet.pipelines)
+const LIST_LIMIT = 200
+const search = ref('')
+const { loading, data, error, reload } = useList(apiGet.pipelines, { defaultLimit: LIST_LIMIT })
+const visibleData = computed(() => data.value.filter((p: Pipeline) => matchesKeyword(
+  search.value, p.id, p.name, p.modelName, p.phase, p.currentStep, p.message, p.submitter,
+)))
 const confirm = useConfirm()
 const auth = useAuthStore()
 const router = useRouter()
@@ -44,7 +51,7 @@ function retryDisabledReason(record: Pipeline): string {
   return ''
 }
 
-onMounted(() => reload({ limit: 20 }))
+onMounted(() => reload())
 
 async function refreshDetail(id?: string) {
   const targetId = id || selected.value?.id
@@ -67,9 +74,11 @@ function openDetail(record: Pipeline) {
   void refreshDetail(record.id)
 }
 
-async function retry(id: string) {
+async function retry(record: Pipeline) {
   if (!canWrite.value) return
-  await confirm('重试流水线', `确定重试流水线 ${id} 吗？`, async () => {
+  const id = record.id
+  const label = recordLabel(record.name || record.modelName, id)
+  await confirm('重试流水线', `确定重试流水线 ${label} 吗？`, async () => {
     const loadingState = {
       get value() { return retryingId.value === id },
       set value(v: boolean) { retryingId.value = v ? id : '' },
@@ -115,21 +124,27 @@ function goTask(taskId?: string) {
 
 <template>
   <ListPage
-    :data-source="data"
+    :data-source="visibleData"
     :loading="loading"
     :error="error"
     :pagination="{ pageSize: 20 }"
     row-key="id"
     description="查看训练编排流水线的阶段进度、步骤时间线与训练日志，失败后可一键重试。"
-    empty-text="暂无流水线"
-    empty-hint="提交训练作业后流水线状态将在此展示"
-    @retry="reload({ limit: 20 })"
+    :empty-text="search.trim() ? '没有匹配的流水线' : '暂无流水线'"
+    :empty-hint="search.trim() ? '可尝试更换关键词或清空搜索' : '提交训练作业后流水线状态将在此展示'"
+    @retry="reload()"
   >
     <template #toolbar>
+      <a-input v-model:value="search" allow-clear placeholder="搜索流水线 ID、模型、状态或消息" class="filter-input" aria-label="搜索流水线">
+        <template #prefix><SearchOutlined aria-hidden="true" /></template>
+      </a-input>
       <span class="toolbar-spacer" />
-      <a-button :loading="loading" @click="reload({ limit: 20 })">
+      <a-button :loading="loading" @click="reload()">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
       </a-button>
+    </template>
+    <template #before-table>
+      <ListLimitNotice :count="data.length" :limit="LIST_LIMIT" label="流水线" />
     </template>
     <a-table-column key="id" title="流水线 ID" data-index="id" :width="230" ellipsis>
       <template #default="{ record }"><code class="mono">{{ record.id }}</code></template>
@@ -167,7 +182,7 @@ function goTask(taskId?: string) {
                 size="small"
                 :loading="retryingId === record.id"
                 :disabled="!canWrite || record.phase !== 'Failed'"
-                @click="retry(record.id)"
+                @click="retry(record)"
               >重试</a-button>
             </span>
           </a-tooltip>
@@ -212,7 +227,7 @@ function goTask(taskId?: string) {
                   type="primary"
                   :loading="retryingId === selected.id"
                   :disabled="!canWrite"
-                  @click="retry(selected.id)"
+                  @click="retry(selected)"
                 >重试流水线</a-button>
               </span>
             </a-tooltip>

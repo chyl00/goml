@@ -17,7 +17,7 @@ func PipelineSubmitHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.SubmitPipelineReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewPipelineLogic(r.Context(), svcCtx)
@@ -27,7 +27,7 @@ func PipelineSubmitHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 				WriteLogicError(w, err, "invalid pipeline request", "pipeline logic")
 				return
 			}
-			errcode.WriteError(w, mapHTTPStatusToErrCode(status), err.Error())
+			writeLocalizedError(w, mapHTTPStatusToErrCode(status), err, "提交流水线失败，请检查参数后重试")
 			return
 		}
 		errcode.WriteOK(w, status, resp)
@@ -53,7 +53,7 @@ func PipelineGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.GetReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewPipelineLogic(r.Context(), svcCtx)
@@ -71,7 +71,7 @@ func PipelineRetryHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.GetReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewPipelineLogic(r.Context(), svcCtx)

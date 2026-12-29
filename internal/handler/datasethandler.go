@@ -21,7 +21,7 @@ func DatasetCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.CreateDatasetReq
 		if err := decodeJSONBody(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewDatasetLogic(r.Context(), svcCtx)
@@ -46,7 +46,7 @@ func DatasetListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			WriteLogicError(w, err, "list datasets failed", "dataset logic")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, items)
+		errcode.WriteOK(w, http.StatusOK, nonNilSlice(items))
 	}
 }
 
@@ -55,7 +55,7 @@ func DatasetGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := pathvar.Vars(r)["id"]
 		if id == "" {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "id is required")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "缺少必要的 ID 参数")
 			return
 		}
 		l := logic.NewDatasetLogic(r.Context(), svcCtx)
@@ -73,7 +73,7 @@ func DatasetDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := pathvar.Vars(r)["id"]
 		if id == "" {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "id is required")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "缺少必要的 ID 参数")
 			return
 		}
 		l := logic.NewDatasetLogic(r.Context(), svcCtx)
@@ -92,7 +92,7 @@ func DatasetUploadVersionHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := pathvar.Vars(r)["id"]
 		if id == "" {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "id is required")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "缺少必要的 ID 参数")
 			return
 		}
 		// 体积上限：超限 http.MaxBytesReader 触发 413（先于 multipart 解析，避免大文件全量读入内存）
@@ -100,10 +100,10 @@ func DatasetUploadVersionHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		file, header, err := r.FormFile("file")
 		if err != nil {
 			if strings.Contains(err.Error(), "http: request body too large") {
-				errcode.WriteError(w, errcode.ErrInvalidRequest, "upload too large (max 256MB)")
+				errcode.WriteError(w, errcode.ErrInvalidRequest, "上传文件过大，最大支持 256MB")
 				return
 			}
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "file field is required")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请选择要上传的文件")
 			return
 		}
 		defer file.Close()
@@ -123,7 +123,7 @@ func DatasetListVersionsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := pathvar.Vars(r)["id"]
 		if id == "" {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "id is required")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "缺少必要的 ID 参数")
 			return
 		}
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -133,7 +133,7 @@ func DatasetListVersionsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			WriteLogicError(w, err, "list dataset versions failed", "dataset logic")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, items)
+		errcode.WriteOK(w, http.StatusOK, nonNilSlice(items))
 	}
 }
 

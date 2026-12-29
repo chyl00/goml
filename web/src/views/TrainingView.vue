@@ -3,7 +3,7 @@ import message from '@/shared/utils/message'
 import { filterLabelOption } from '@/shared/utils/display'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { apiGet, apiPost, apiStreamUrl } from '@/shared/api/endpoints'
 import { useAuthStore } from '@/stores/auth'
 import { useList, useConfirm, withSubmit } from '@/shared/composables/useCrud'
@@ -14,7 +14,9 @@ import { isTerminalPhase } from '@/shared/constants/status'
 import { invalidateFormOptions, mergeOptions, stringOptions, useFormOptions } from '@/shared/composables/formOptions'
 import { genId } from '@/shared/utils/id'
 import type { Dataset, LLMModel, RunMetricPoint, TrainingJob } from '@/shared/types'
+import { matchesKeyword, recordLabel } from '@/shared/utils/display'
 import ListPage from '@/shared/components/ListPage.vue'
+import ListLimitNotice from '@/shared/components/ListLimitNotice.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
 import ResourceSelect from '@/shared/components/ResourceSelect.vue'
@@ -22,11 +24,16 @@ import LogViewer from '@/shared/components/LogViewer.vue'
 
 const auth = useAuthStore()
 const canWrite = computed(() => auth.hasPermission('training:write'))
-const { loading, data, error, reload } = useList(apiGet.trainings)
+const LIST_LIMIT = 200
+const search = ref('')
+const { loading, data, error, reload } = useList(apiGet.trainings, { defaultLimit: LIST_LIMIT })
 const route = useRoute()
 const router = useRouter()
 const jobFilter = computed(() => String(route.query.job || '').trim())
-const visibleData = computed(() => (jobFilter.value ? data.value.filter((j: TrainingJob) => j.id === jobFilter.value) : data.value))
+const visibleData = computed(() => data.value.filter((j: TrainingJob) => {
+  if (jobFilter.value && j.id !== jobFilter.value) return false
+  return matchesKeyword(search.value, j.id, j.name, j.modelName, j.experimentName, j.image, j.submitter, j.phase, j.config)
+}))
 function clearJobFilter() {
   const query = { ...route.query }
   delete query.job
@@ -236,9 +243,10 @@ async function retry(id: string) {
   })
 }
 
-async function cancel(id: string) {
-  await confirm('取消训练作业', `确定取消训练作业 ${id} 吗？该操作不可恢复。`, async () => {
-    await apiPost.cancelTraining(id)
+async function cancel(record: TrainingJob) {
+  const label = recordLabel(record.name || record.modelName || record.experimentName, record.id)
+  await confirm('取消训练作业', `确定取消训练作业 ${label} 吗？该操作不可恢复。`, async () => {
+    await apiPost.cancelTraining(record.id)
     reload()
   })
 }
@@ -342,13 +350,14 @@ async function openMonitor(record: TrainingJob) {
     :pagination="{ pageSize: 20 }"
     row-key="id"
     description="托管训练作业，支持 LoRA / QLoRA / SFT 微调、实时日志、MLflow 指标监控与断点续训。"
-    :empty-text="jobFilter ? `未找到训练作业 ${jobFilter}` : '暂无训练作业'"
-    empty-hint="去创建第一个训练作业，支持 DDP Gang 与断点续训"
+    :empty-text="jobFilter ? `未找到训练作业 ${jobFilter}` : search.trim() ? '没有匹配的训练作业' : '暂无训练作业'"
+    :empty-hint="search.trim() ? '可尝试更换关键词或清空搜索' : '去创建第一个训练作业，支持 DDP Gang 与断点续训'"
     :empty-action-text="canWrite ? '创建训练作业' : ''"
     @retry="reload()"
     @empty-action="openModal"
   >
     <template #before-table>
+      <ListLimitNotice :count="data.length" :limit="LIST_LIMIT" label="训练作业" />
       <a-alert v-if="jobFilter" type="info" show-icon style="margin-bottom: var(--space-3)" :message="`仅显示训练作业 ${jobFilter}`">
         <template #action>
           <a-button size="small" @click="clearJobFilter">查看全部</a-button>
@@ -356,6 +365,9 @@ async function openMonitor(record: TrainingJob) {
       </a-alert>
     </template>
     <template #toolbar>
+      <a-input v-model:value="search" allow-clear placeholder="搜索作业 ID、名称、模型、实验或镜像" class="filter-input" aria-label="搜索训练作业">
+        <template #prefix><SearchOutlined aria-hidden="true" /></template>
+      </a-input>
       <span class="toolbar-spacer" />
       <a-button :loading="loading" @click="reload()">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
@@ -387,7 +399,7 @@ async function openMonitor(record: TrainingJob) {
           <a-button size="small" @click="viewLogs(record.id, 0, record.workers || 1)">日志</a-button>
           <a-button size="small" :disabled="!record.mlflowRunId" title="查看 MLflow 指标历史曲线" @click="openMonitor(record)">监控</a-button>
           <a-button v-if="canWrite" size="small" @click="openCloneModal(record)">克隆</a-button>
-          <a-button v-if="canWrite && ['Pending', 'Queued', 'Running', 'Blocked'].includes(record.phase)" size="small" danger @click="cancel(record.id)">取消</a-button>
+          <a-button v-if="canWrite && ['Pending', 'Queued', 'Running', 'Blocked'].includes(record.phase)" size="small" danger @click="cancel(record)">取消</a-button>
           <a-button v-if="canWrite && ['Failed', 'Cancelled', 'TimedOut'].includes(record.phase)" size="small" @click="retry(record.id)">重试</a-button>
         </a-space>
       </template>

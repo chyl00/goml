@@ -42,7 +42,7 @@ func AIProviderListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		owner := aiProviderOwner(r)
 		if owner == "" {
-			errcode.WriteError(w, errcode.ErrUnauthorized, "unauthorized")
+			errcode.WriteError(w, errcode.ErrUnauthorized, "请先登录")
 			return
 		}
 		resp, err := logic.NewAIProviderLogic(r.Context(), svcCtx).List(owner)
@@ -59,12 +59,12 @@ func AIProviderCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		owner := aiProviderOwner(r)
 		if owner == "" {
-			errcode.WriteError(w, errcode.ErrUnauthorized, "unauthorized")
+			errcode.WriteError(w, errcode.ErrUnauthorized, "请先登录")
 			return
 		}
 		var req types.AIProviderReq
 		if err := decodeJSONBody(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		resp, err := logic.NewAIProviderLogic(r.Context(), svcCtx).Create(owner, req)
@@ -81,17 +81,17 @@ func AIProviderUpdateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		owner := aiProviderOwner(r)
 		if owner == "" {
-			errcode.WriteError(w, errcode.ErrUnauthorized, "unauthorized")
+			errcode.WriteError(w, errcode.ErrUnauthorized, "请先登录")
 			return
 		}
 		id, err := strconv.ParseInt(pathvar.Vars(r)["id"], 10, 64)
 		if err != nil || id <= 0 {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid provider id")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "模型服务商 ID 无效")
 			return
 		}
 		var req types.AIProviderReq
 		if err := decodeJSONBody(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		resp, err := logic.NewAIProviderLogic(r.Context(), svcCtx).Update(owner, id, req)
@@ -108,12 +108,12 @@ func AIProviderDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		owner := aiProviderOwner(r)
 		if owner == "" {
-			errcode.WriteError(w, errcode.ErrUnauthorized, "unauthorized")
+			errcode.WriteError(w, errcode.ErrUnauthorized, "请先登录")
 			return
 		}
 		id, err := strconv.ParseInt(pathvar.Vars(r)["id"], 10, 64)
 		if err != nil || id <= 0 {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid provider id")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "模型服务商 ID 无效")
 			return
 		}
 		if err := logic.NewAIProviderLogic(r.Context(), svcCtx).Delete(owner, id); err != nil {

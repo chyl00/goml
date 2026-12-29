@@ -20,7 +20,7 @@ func ModelRegisterHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.RegisterModelReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewModelRegistryLogic(r.Context(), svcCtx)
@@ -51,7 +51,7 @@ func ModelVersionsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.ModelNamePath
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewModelRegistryLogic(r.Context(), svcCtx)
@@ -72,7 +72,7 @@ func ModelTransitionStageHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		name, version := vars["name"], vars["version"]
 		var body types.TransitionStageBody
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewModelRegistryLogic(r.Context(), svcCtx)

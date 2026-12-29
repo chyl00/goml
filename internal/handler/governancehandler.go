@@ -44,14 +44,14 @@ func InferenceAPIKeyCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.CreateInferenceAPIKeyReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.CreateAPIKey(&req, actorFromRequest(r))
 		if err != nil {
 			if errors.Is(err, logic.ErrInvalidArgument) {
-				errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+				writeLocalizedError(w, errcode.ErrInvalidRequest, err, "请求参数无效，请检查后重试")
 				return
 			}
 			WriteLogicError(w, err, "create inference api key failed", "governance logic")
@@ -94,7 +94,7 @@ func InferenceAPIKeyRotateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		var req types.RotateInferenceAPIKeyReq
 		if r.ContentLength != 0 {
 			if err := httpx.Parse(r, &req); err != nil {
-				errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+				errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 				return
 			}
 		}
@@ -102,7 +102,7 @@ func InferenceAPIKeyRotateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		resp, err := l.RotateAPIKey(pathvar.Vars(r)["id"], &req, actorFromRequest(r))
 		if err != nil {
 			if errors.Is(err, logic.ErrInvalidArgument) {
-				errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+				writeLocalizedError(w, errcode.ErrInvalidRequest, err, "请求参数无效，请检查后重试")
 				return
 			}
 			WriteLogicError(w, err, "rotate inference api key failed", "governance logic")
@@ -157,14 +157,14 @@ func InferenceEvaluationCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFu
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.CreateInferenceEvaluationReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.CreateEvaluation(&req, actorFromRequest(r))
 		if err != nil {
 			if errors.Is(err, logic.ErrInvalidArgument) {
-				errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+				writeLocalizedError(w, errcode.ErrInvalidRequest, err, "请求参数无效，请检查后重试")
 				return
 			}
 			WriteLogicError(w, err, "create inference evaluation failed", "governance logic")
@@ -206,14 +206,14 @@ func InferenceReleaseHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.ReleaseInferenceServiceReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewInferenceLogic(r.Context(), svcCtx)
 		resp, err := l.Release(pathvar.Vars(r)["id"], &req, actorFromRequest(r))
 		if err != nil {
 			if errors.Is(err, logic.ErrInvalidArgument) {
-				errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+				writeLocalizedError(w, errcode.ErrInvalidRequest, err, "请求参数无效，请检查后重试")
 				return
 			}
 			WriteLogicError(w, err, "release inference service failed", "governance logic")
@@ -230,7 +230,7 @@ func InferenceRollbackHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		resp, err := l.Rollback(pathvar.Vars(r)["id"], actorFromRequest(r))
 		if err != nil {
 			if errors.Is(err, logic.ErrInvalidArgument) {
-				errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+				writeLocalizedError(w, errcode.ErrInvalidRequest, err, "请求参数无效，请检查后重试")
 				return
 			}
 			WriteLogicError(w, err, "rollback inference service failed", "governance logic")
@@ -245,7 +245,7 @@ func ModelDeployHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.DeployModelVersionReq
 		if err := httpx.Parse(r, &req); err != nil && !errors.Is(err, io.EOF) {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		vars := pathvar.Vars(r)
@@ -253,11 +253,11 @@ func ModelDeployHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		resp, status, err := l.DeployModelVersion(vars["name"], vars["version"], &req, actorFromRequest(r))
 		if err != nil {
 			if errors.Is(err, logic.ErrMLflowUnavailable) {
-				errcode.WriteError(w, errcode.ErrServiceUnavailable, "mlflow unavailable")
+				errcode.WriteError(w, errcode.ErrServiceUnavailable, "实验追踪服务暂时不可用，请稍后重试")
 				return
 			}
 			if errors.Is(err, logic.ErrInvalidArgument) {
-				errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+				writeLocalizedError(w, errcode.ErrInvalidRequest, err, "请求参数无效，请检查后重试")
 				return
 			}
 			WriteLogicError(w, err, "deploy model version failed", "governance logic")
@@ -291,7 +291,7 @@ func HealthzHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 func ReadyzHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := logic.NewHealthLogic(r.Context(), svcCtx).CheckDatabase(); err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, "database not ready")
+			errcode.WriteError(w, errcode.ErrInternal, "数据库暂时不可用，请稍后重试")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, map[string]any{

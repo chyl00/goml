@@ -15,7 +15,7 @@ func queryOptionalFloat(q url.Values, key string) (*float64, error) {
 	}
 	v, err := strconv.ParseFloat(raw, 64)
 	if err != nil {
-		return nil, fmt.Errorf("%s must be a number", key)
+		return nil, fmt.Errorf("参数 %s 必须是数字", key)
 	}
 	return &v, nil
 }
@@ -28,7 +28,7 @@ func queryOptionalInt(q url.Values, key string) (*int, error) {
 	}
 	v, err := strconv.Atoi(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%s must be an integer", key)
+		return nil, fmt.Errorf("参数 %s 必须是整数", key)
 	}
 	return &v, nil
 }

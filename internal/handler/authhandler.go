@@ -39,20 +39,20 @@ func LoginHandler(svcCtx *svc.ServiceContext, authSvc *auth.Service) http.Handle
 		acctKey := loginAccountKey(r, req.Username)
 		if ok, retry := authLimiter.allow(acctKey, 10, 5*time.Minute); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(retry))
-			errcode.WriteError(w, errcode.ErrRateLimited, "too many login attempts, please retry later")
+			errcode.WriteError(w, errcode.ErrRateLimited, "登录尝试过于频繁，请稍后再试")
 			return
 		}
 		user, err := ul.Authenticate(req.Username, req.Password)
 		if err != nil {
 			if errors.Is(err, logic.ErrInvalidCredentials) {
-				errcode.WriteError(w, errcode.ErrUnauthorized, "invalid credentials")
+				errcode.WriteError(w, errcode.ErrUnauthorized, "用户名或密码错误")
 				return
 			}
 			if errors.Is(err, logic.ErrUserDisabled) {
 				errcode.WriteError(w, errcode.ErrForbidden, "账号已被禁用，请联系管理员")
 				return
 			}
-			errcode.WriteError(w, errcode.ErrInternal, "user lookup failed")
+			errcode.WriteError(w, errcode.ErrInternal, "查询用户失败，请稍后重试")
 			return
 		}
 		authLimiter.reset(acctKey)
@@ -60,7 +60,7 @@ func LoginHandler(svcCtx *svc.ServiceContext, authSvc *auth.Service) http.Handle
 		// 签发 JWT（携带 token_version，改角色/改密后旧 token 立即失效）
 		token, err := authSvc.IssueWithVersion(user.Username, user.Roles, user.TokenVersion)
 		if err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, "token issue failed")
+			errcode.WriteError(w, errcode.ErrInternal, "登录凭证生成失败，请稍后重试")
 			return
 		}
 
@@ -79,7 +79,7 @@ func MeHandler(svcCtx *svc.ServiceContext, authSvc *auth.Service) http.HandlerFu
 		}
 		claims := auth.FromContext(r.Context())
 		if claims == nil {
-			errcode.WriteError(w, errcode.ErrUnauthorized, "not authenticated")
+			errcode.WriteError(w, errcode.ErrUnauthorized, "请先登录")
 			return
 		}
 		roles := claims.Roles
@@ -88,7 +88,7 @@ func MeHandler(svcCtx *svc.ServiceContext, authSvc *auth.Service) http.HandlerFu
 		}
 		perms, err := authSvc.ResolvePermissions(r.Context(), roles)
 		if err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, "load permissions failed")
+			errcode.WriteError(w, errcode.ErrInternal, "加载权限列表失败，请稍后重试")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, types.MeResp{
@@ -102,7 +102,7 @@ func RegisterHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ul := logic.NewUserLogic(r.Context(), svcCtx)
 		if !ul.Available() {
-			errcode.WriteError(w, errcode.ErrServiceUnavailable, "user store unavailable")
+			errcode.WriteError(w, errcode.ErrServiceUnavailable, "用户服务暂时不可用，请稍后重试")
 			return
 		}
 		var req types.RegisterReq
@@ -133,7 +133,7 @@ func ForgotHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		}
 		token, err := logic.NewUserLogic(r.Context(), svcCtx).ForgotPassword(req.Username)
 		if err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, "create reset token failed")
+			errcode.WriteError(w, errcode.ErrInternal, "生成重置令牌失败，请稍后重试")
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, types.ForgotResp{Token: token})
@@ -145,7 +145,7 @@ func ResetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ul := logic.NewUserLogic(r.Context(), svcCtx)
 		if !ul.Available() {
-			errcode.WriteError(w, errcode.ErrServiceUnavailable, "user store unavailable")
+			errcode.WriteError(w, errcode.ErrServiceUnavailable, "用户服务暂时不可用，请稍后重试")
 			return
 		}
 		var req types.ResetReq
@@ -164,9 +164,9 @@ func ResetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			case errors.Is(err, logic.ErrInvalidResetToken):
 				errcode.WriteError(w, errcode.ErrValidation, "重置令牌无效或已过期")
 			case errors.Is(err, logic.ErrUserNotFound):
-				errcode.WriteError(w, errcode.ErrNotFound, "user not found")
+				errcode.WriteError(w, errcode.ErrNotFound, "用户不存在")
 			default:
-				errcode.WriteError(w, errcode.ErrInternal, "update password failed")
+				errcode.WriteError(w, errcode.ErrInternal, "更新密码失败，请稍后重试")
 			}
 			return
 		}

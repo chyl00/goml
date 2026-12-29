@@ -19,7 +19,7 @@ func RepoCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		workspaceID := pathvar.Vars(r)["id"]
 		var req types.CreateRepositoryReq
 		if err := decodeJSONBody(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewIDERepositoryLogic(r.Context(), svcCtx)
@@ -69,7 +69,7 @@ func RepoUpdateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		id := pathvar.Vars(r)["id"]
 		var req types.UpdateRepositoryReq
 		if err := decodeJSONBody(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewIDERepositoryLogic(r.Context(), svcCtx)
@@ -103,7 +103,7 @@ func RepoSaveFileHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		filePath := vars["path"]
 		var req types.SaveRepoFileReq
 		if err := decodeJSONBody(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewIDERepositoryLogic(r.Context(), svcCtx)
@@ -165,7 +165,7 @@ func RepoSaveFileQueryHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		filePath := r.URL.Query().Get("path")
 		var req types.SaveRepoFileReq
 		if err := decodeJSONBody(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewIDERepositoryLogic(r.Context(), svcCtx)
@@ -207,7 +207,7 @@ func RepoMkdirHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		repoID := pathvar.Vars(r)["id"]
 		var req types.CreateDirReq
 		if err := decodeJSONBody(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewIDERepositoryLogic(r.Context(), svcCtx)
@@ -226,7 +226,7 @@ func RepoMoveHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		repoID := pathvar.Vars(r)["id"]
 		var req types.MoveRepoPathReq
 		if err := decodeJSONBody(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewIDERepositoryLogic(r.Context(), svcCtx)
@@ -258,7 +258,7 @@ func CommitCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		repoID := pathvar.Vars(r)["id"]
 		var req types.CreateCommitReq
 		if err := decodeJSONBody(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		author := ""
@@ -344,7 +344,7 @@ func ExperimentRunCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		repoID := pathvar.Vars(r)["id"]
 		var req types.CreateExperimentRunReq
 		if err := decodeJSONBody(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		author := ""

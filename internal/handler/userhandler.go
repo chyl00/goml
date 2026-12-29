@@ -30,10 +30,10 @@ func UserListHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		}
 		items, total, err := logic.NewUserLogic(r.Context(), svcCtx).ListUsers(req.Limit, req.Offset)
 		if err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, "list users failed")
+			errcode.WriteError(w, errcode.ErrInternal, "加载用户列表失败，请稍后重试")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, types.UserListResp{Items: items, Total: total})
+		errcode.WriteOK(w, http.StatusOK, types.UserListResp{Items: nonNilSlice(items), Total: total})
 	}
 }
 
@@ -87,9 +87,9 @@ func UserUpdateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			case errors.Is(err, logic.ErrConflict):
 				errcode.WriteError(w, errcode.ErrConflict, cleanLogicErrorMessage(err, logic.ErrConflict))
 			case errors.Is(err, logic.ErrUserNotFound):
-				errcode.WriteError(w, errcode.ErrNotFound, "user not found")
+				errcode.WriteError(w, errcode.ErrNotFound, "用户不存在")
 			default:
-				errcode.WriteError(w, errcode.ErrInternal, "update user failed")
+				errcode.WriteError(w, errcode.ErrInternal, "更新用户失败，请稍后重试")
 			}
 			return
 		}
@@ -115,9 +115,9 @@ func UserRolesHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 			case errors.Is(err, logic.ErrInvalidArgument):
 				errcode.WriteError(w, errcode.ErrValidation, cleanLogicErrorMessage(err, logic.ErrInvalidArgument))
 			case errors.Is(err, logic.ErrUserNotFound):
-				errcode.WriteError(w, errcode.ErrNotFound, "user not found")
+				errcode.WriteError(w, errcode.ErrNotFound, "用户不存在")
 			default:
-				errcode.WriteError(w, errcode.ErrInternal, "update roles failed")
+				errcode.WriteError(w, errcode.ErrInternal, "更新用户角色失败，请稍后重试")
 			}
 			return
 		}
@@ -130,10 +130,10 @@ func RolesHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		out, err := logic.NewUserLogic(r.Context(), svcCtx).ListRoles()
 		if err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, "list roles failed")
+			errcode.WriteError(w, errcode.ErrInternal, "加载角色列表失败，请稍后重试")
 			return
 		}
-		errcode.WriteOK(w, http.StatusOK, out)
+		errcode.WriteOK(w, http.StatusOK, nonNilSlice(out))
 	}
 }
 
@@ -141,7 +141,7 @@ func RolesHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 func PermissionsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		out := logic.NewUserLogic(r.Context(), svcCtx).ListPermissions()
-		errcode.WriteOK(w, http.StatusOK, out)
+		errcode.WriteOK(w, http.StatusOK, nonNilSlice(out))
 	}
 }
 
@@ -150,7 +150,7 @@ func RoleCreateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.CreateRoleReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		err := logic.NewUserLogic(r.Context(), svcCtx).CreateRole(req.Name, req.Description, req.Permissions)
@@ -167,7 +167,7 @@ func RoleUpdateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.UpdateRoleReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid request")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求参数无效，请检查后重试")
 			return
 		}
 		if req.Name == "" {
@@ -198,21 +198,21 @@ func RoleDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 func writeRoleError(w http.ResponseWriter, err error, defaultMsg string) {
 	switch {
 	case errors.Is(err, logic.ErrForbidden):
-		errcode.WriteError(w, errcode.ErrForbidden, err.Error())
+		errcode.WriteError(w, errcode.ErrForbidden, cleanLogicErrorMessage(err, logic.ErrForbidden))
 	case errors.Is(err, logic.ErrInvalidArgument):
-		errcode.WriteError(w, errcode.ErrInvalidRequest, err.Error())
+		errcode.WriteError(w, errcode.ErrInvalidRequest, cleanLogicErrorMessage(err, logic.ErrInvalidArgument))
 	case errors.Is(err, logic.ErrRoleNotFound):
-		errcode.WriteError(w, errcode.ErrNotFound, "role not found")
+		errcode.WriteError(w, errcode.ErrNotFound, "角色不存在")
 	case errors.Is(err, logic.ErrRoleExists):
-		errcode.WriteError(w, errcode.ErrConflict, "role already exists")
+		errcode.WriteError(w, errcode.ErrConflict, "角色已存在，请换一个名称")
 	case errors.Is(err, logic.ErrRoleBuiltin):
-		errcode.WriteError(w, errcode.ErrConflict, "builtin role cannot be deleted")
+		errcode.WriteError(w, errcode.ErrConflict, "内置角色不能删除")
 	case errors.Is(err, logic.ErrRoleInUse):
-		errcode.WriteError(w, errcode.ErrConflict, "role is assigned to users and cannot be deleted")
+		errcode.WriteError(w, errcode.ErrConflict, "该角色仍分配给用户，请先解除后再删除")
 	case errors.Is(err, logic.ErrUserStoreUnavailable):
-		errcode.WriteError(w, errcode.ErrServiceUnavailable, "role store unavailable")
+		errcode.WriteError(w, errcode.ErrServiceUnavailable, "角色数据暂时不可用，请稍后重试")
 	default:
 		log.Printf("role management: %s: %v", defaultMsg, err)
-		errcode.WriteError(w, errcode.ErrInternal, defaultMsg)
+		errcode.WriteError(w, errcode.ErrInternal, "角色操作失败，请稍后重试")
 	}
 }

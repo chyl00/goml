@@ -20,13 +20,13 @@ func TrainingSubmitHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.SubmitTrainingReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
 		resp, status, err := l.Submit(&req)
 		if err != nil {
-			errcode.WriteError(w, mapHTTPStatusToErrCode(status), err.Error())
+			writeLocalizedError(w, mapHTTPStatusToErrCode(status), err, "提交训练作业失败，请检查参数后重试")
 			return
 		}
 		errcode.WriteOK(w, status, resp)
@@ -38,13 +38,13 @@ func TrainingCloneHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.CloneTrainingReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid json body")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求体格式错误，请检查提交的数据")
 			return
 		}
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
 		resp, status, err := l.Clone(&req)
 		if err != nil {
-			errcode.WriteError(w, mapHTTPStatusToErrCode(status), err.Error())
+			writeLocalizedError(w, mapHTTPStatusToErrCode(status), err, "克隆训练作业失败，请检查参数后重试")
 			return
 		}
 		errcode.WriteOK(w, status, resp)
@@ -70,7 +70,7 @@ func TrainingGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.GetReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
@@ -88,7 +88,7 @@ func TrainingCancelHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.GetReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
@@ -106,7 +106,7 @@ func TrainingRetryHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.GetReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
@@ -124,7 +124,7 @@ func TrainingLogsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.GetReq
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		rank, _ := strconv.Atoi(r.URL.Query().Get("rank"))
@@ -137,9 +137,9 @@ func TrainingLogsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		if err != nil {
 			switch {
 			case errors.Is(err, logic.ErrK8sUnavailable):
-				errcode.WriteError(w, errcode.ErrServiceUnavailable, "k8s not connected")
+				errcode.WriteError(w, errcode.ErrServiceUnavailable, "容器调度服务暂时不可用，请稍后重试")
 			case errors.Is(err, logic.ErrRankOutOfRange):
-				errcode.WriteError(w, errcode.ErrInvalidRequest, "rank out of range")
+				errcode.WriteError(w, errcode.ErrInvalidRequest, "工作进程序号超出范围，请检查后重试")
 			default:
 				WriteLogicError(w, err, "get training job failed", "ml platform")
 			}
@@ -150,7 +150,7 @@ func TrainingLogsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		w.Header().Set("Connection", "keep-alive")
 		if err := l.StreamLogs(workerJob, w); err != nil {
 			log.Printf("training logs %s rank=%d: %v", req.ID, rank, err)
-			errcode.WriteError(w, errcode.ErrInternal, "logs unavailable")
+			errcode.WriteError(w, errcode.ErrInternal, "任务日志暂时无法获取，请确认任务已开始运行后重试")
 			return
 		}
 	}
@@ -176,7 +176,7 @@ func ExperimentRunsHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.ExperimentPath
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
@@ -194,7 +194,7 @@ func ExperimentCompareHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.ExperimentPath
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)
@@ -212,7 +212,7 @@ func RunGetHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.RunPath
 		if err := httpx.Parse(r, &req); err != nil {
-			errcode.WriteError(w, errcode.ErrInvalidRequest, "invalid path")
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "请求路径参数无效，请检查访问地址")
 			return
 		}
 		l := logic.NewTrainingLogic(r.Context(), svcCtx)

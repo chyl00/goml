@@ -15,7 +15,7 @@ import (
 )
 
 func writeAuthRateLimit(w http.ResponseWriter) {
-	errcode.WriteError(w, errcode.ErrRateLimited, "too many requests, please retry later")
+	errcode.WriteError(w, errcode.ErrRateLimited, "请求过于频繁，请稍后再试")
 }
 
 // authBucket 固定窗口计数桶：用于免鉴权认证接口的防暴力破解限流。

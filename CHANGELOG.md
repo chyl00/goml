@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased] — 2026-12-30 产品化审计第三轮：错误文案、列表契约与可找性
+
+### 后端错误反馈中文化与契约一致性
+- `internal/handler` 面向用户的错误提示统一改为清晰中文：认证失败、权限不足、资源不存在、参数校验、K8s/MLflow/对象存储/AI 服务不可用等不再直接暴露英文或基础设施术语；`errcode.defaultMsg` 同步中文化。
+- `WriteLogicError` 与 `writeLocalizedError` 增加错误文案清洗与中文回退：保留中文业务细节，英文/内部细节自动回退到对应错误类型的中文提示；Playground 流式错误按参数、模型、限流、服务不可用分类映射中文提示。
+- 补齐列表接口空值契约：仪表盘、收藏、导出、Webhook 模板、实验数据、模型版本消融组、数据集与数据集版本、项目与项目成员、用户/角色/权限等列表在空结果时固定返回 `[]` 而非 `null`。
+- 项目更新接口以路径 ID 为唯一事实源，请求体中的 `id` 仅作兼容保留，不再因路径与请求体 ID 不一致报错。
+
+### 前端高危确认与列表可找性
+- 吊销 API Key、取消任务、删除项目、取消训练作业、重试流水线、回滚/删除推理服务等确认弹窗改为展示「对象名称（短 ID）」，避免用户对着内部 ID 确认。
+- 任务、训练作业、推理服务、API Key、审计日志、训练流水线列表新增关键字搜索框；审计日志支持客户端关键字与既有服务端条件组合过滤。
+- 上述列表默认拉取上限提升至 200 条，并增加「当前仅展示最近 N 条」提示；列表分页统一显示总数，API Key 列表启用分页。
+- 搜索/筛选无结果时展示区分于「暂无数据」的空态文案与操作建议。
+
+### 验证
+- 后端 `gofmt`、`go vet -tags embed_web ./...`、`go build -tags embed_web ./services/... ./cmd/openapi-gen`、`go test -tags embed_web ./internal/types ./internal/logic ./internal/handler ./internal/config ./internal/store -count=1`、OpenAPI 漂移检查与架构依赖检查均通过。
+- 前端 `npm run type-check` 通过；`npx vitest run` 31 个测试文件 / 145 个用例通过；`npx vite build` 通过。
+
 ## [Unreleased] — 2026-12-30 产品化审计第二轮：信息架构、入口闭环与结构化表单
 
 ### 信息架构与导航
