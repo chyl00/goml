@@ -1345,6 +1345,21 @@ type AIProviderListResp struct {
 
 // FormOptionsResp GET /api/v1/form-options
 // 静态枚举、镜像默认值来自后端配置/校验常量；动态候选仅汇总当前用户有权访问的资源。
+// ClusterGPUCapacityResp GET /api/v1/cluster/gpu-capacity —— 实时 GPU 算力概览
+type ClusterGPUCapacityResp struct {
+	Supported              bool   `json:"supported"`
+	Reason                 string `json:"reason,omitempty"`
+	Namespace              string `json:"namespace"`
+	TotalGPUs              int    `json:"totalGpus"`
+	UsedGPUs               int    `json:"usedGpus"`
+	AvailableGPUs          int    `json:"availableGpus"`
+	NamespaceQuotaGPUs     int    `json:"namespaceQuotaGpus"`
+	NamespaceUsedGPUs      int    `json:"namespaceUsedGpus"`
+	NamespaceAvailableGPUs int    `json:"namespaceAvailableGpus"`
+	MyRemainingGPUs        int    `json:"myRemainingGpus"`
+	MaxGPUPerWorker        int    `json:"maxGpuPerWorker"`
+}
+
 type FormOptionsResp struct {
 	FinetuneTypes         []string `json:"finetuneTypes"`
 	APIKeyScopes          []string `json:"apiKeyScopes"`

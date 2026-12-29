@@ -274,6 +274,20 @@ export interface LLMModel {
 }
 
 // 对齐后端 provider.ProviderInfo：脱敏后的云厂商/本地 Provider 目录
+export interface ClusterGPUCapacity {
+  supported: boolean
+  reason?: string
+  namespace?: string
+  totalGpus: number
+  usedGpus: number
+  availableGpus: number
+  namespaceQuotaGpus: number
+  namespaceUsedGpus: number
+  namespaceAvailableGpus: number
+  myRemainingGpus: number
+  maxGpuPerWorker: number
+}
+
 export interface LLMProvider {
   name: string
   type: string

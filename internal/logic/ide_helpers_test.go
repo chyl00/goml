@@ -504,3 +504,142 @@ func TestMapTrainingPhaseToRunStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildExperimentLaunchMergesRepoEnvAndRejectsReservedKeys(t *testing.T) {
+	er := &model.ExperimentRun{
+		ID: "run-env", RepoID: "repo-1", Type: "training",
+		Params: map[string]any{"command": "python train.py"},
+		EnvConfig: map[string]any{"env": map[string]any{
+			"SHARED": "from-run", "RUN_ONLY": "1", "API_TOKEN": "secret-token",
+		}},
+	}
+	repo := &model.Repository{
+		Name: "demo", Language: "python",
+		Config: map[string]any{"env": map[string]any{
+			"SHARED": "from-repo", "REPO_ONLY": "yes",
+		}},
+	}
+	launch, err := buildExperimentLaunch(er, repo, map[string]string{"train.py": "print(1)\n"}, "alice")
+	if err != nil {
+		t.Fatalf("buildExperimentLaunch error: %v", err)
+	}
+	script := launch.Req.Command[2]
+	for _, want := range []string{
+		"export SHARED='from-run'",
+		"export REPO_ONLY='yes'",
+		"export RUN_ONLY='1'",
+		"export API_TOKEN='secret-token'",
+		"export IDE_RUN_ID='run-env'",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("script missing %q:\n%s", want, script)
+		}
+	}
+	if strings.Index(script, "export SHARED='from-run'") > strings.Index(script, "export IDE_RUN_ID='run-env'") {
+		t.Errorf("platform reserved vars must be injected after user env:\n%s", script)
+	}
+
+	for _, key := range []string{"PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "HOME", "MODEL_WEIGHT", "IDE_RUN_ID", "IDE_CUSTOM"} {
+		t.Run("reserved-"+key, func(t *testing.T) {
+			er := &model.ExperimentRun{
+				ID: "run-env", RepoID: "repo-1", Type: "training",
+				Params:    map[string]any{"command": "python train.py"},
+				EnvConfig: map[string]any{"env": map[string]any{key: "bad"}},
+			}
+			if _, err := buildExperimentLaunch(er, &model.Repository{Name: "demo", Language: "python"}, map[string]string{"train.py": ""}, "alice"); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("reserved key %q should be rejected, got %v", key, err)
+			}
+		})
+	}
+	// 仓库配置中的保留变量同样拒绝
+	er2 := &model.ExperimentRun{
+		ID: "run-env", RepoID: "repo-1", Type: "training",
+		Params: map[string]any{"command": "python train.py"}, EnvConfig: map[string]any{},
+	}
+	repo2 := &model.Repository{Name: "demo", Language: "python", Config: map[string]any{"env": map[string]any{"PATH": "/bad"}}}
+	if _, err := buildExperimentLaunch(er2, repo2, map[string]string{"train.py": ""}, "alice"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("repo reserved env key should be rejected, got %v", err)
+	}
+}
+
+func TestBuildExperimentLaunchDependencies(t *testing.T) {
+	er := &model.ExperimentRun{
+		ID: "run-deps", RepoID: "repo-1", Type: "training",
+		Params: map[string]any{"command": "python train.py"}, EnvConfig: map[string]any{},
+	}
+	t.Run("config dependencies only", func(t *testing.T) {
+		repo := &model.Repository{Name: "demo", Language: "python", Config: map[string]any{
+			"dependencies": []any{"torch>=2.0", "numpy", "torch>=2.0", "# comment", ""},
+		}}
+		launch, err := buildExperimentLaunch(er, repo, map[string]string{"train.py": ""}, "alice")
+		if err != nil {
+			t.Fatalf("buildExperimentLaunch error: %v", err)
+		}
+		script := launch.Req.Command[2]
+		if !strings.Contains(script, "pip install --no-cache-dir -r '.ide-requirements.txt'") {
+			t.Fatalf("expected pip install of generated requirements:\n%s", script)
+		}
+		encoded := base64.StdEncoding.EncodeToString([]byte("torch>=2.0\nnumpy\n"))
+		if !strings.Contains(script, encoded) {
+			t.Fatalf("script missing encoded combined requirements:\n%s", script)
+		}
+	})
+	t.Run("snapshot requirements only", func(t *testing.T) {
+		repo := &model.Repository{Name: "demo", Language: "python"}
+		launch, err := buildExperimentLaunch(er, repo, map[string]string{"train.py": "", "requirements.txt": "pandas\n"}, "alice")
+		if err != nil {
+			t.Fatalf("buildExperimentLaunch error: %v", err)
+		}
+		script := launch.Req.Command[2]
+		if !strings.Contains(script, "pip install --no-cache-dir -r 'requirements.txt'") {
+			t.Fatalf("expected pip install requirements.txt:\n%s", script)
+		}
+		if strings.Contains(script, ".ide-requirements.txt") {
+			t.Fatalf("should not generate .ide-requirements.txt when snapshot is authoritative:\n%s", script)
+		}
+	})
+	t.Run("merge snapshot and config deps", func(t *testing.T) {
+		repo := &model.Repository{Name: "demo", Language: "python", Config: map[string]any{
+			"dependencies": []string{"pandas", "torch"},
+		}}
+		launch, err := buildExperimentLaunch(er, repo, map[string]string{"train.py": "", "requirements.txt": "numpy\npandas\n"}, "alice")
+		if err != nil {
+			t.Fatalf("buildExperimentLaunch error: %v", err)
+		}
+		script := launch.Req.Command[2]
+		encoded := base64.StdEncoding.EncodeToString([]byte("numpy\npandas\ntorch\n"))
+		if !strings.Contains(script, "pip install --no-cache-dir -r '.ide-requirements.txt'") || !strings.Contains(script, encoded) {
+			t.Fatalf("expected merged requirements install:\n%s", script)
+		}
+	})
+	t.Run("non-python repo skips requirements", func(t *testing.T) {
+		repo := &model.Repository{Name: "demo", Language: "go"}
+		launch, err := buildExperimentLaunch(er, repo, map[string]string{"main.go": "package main\n", "requirements.txt": "pandas\n"}, "alice")
+		if err != nil {
+			t.Fatalf("buildExperimentLaunch error: %v", err)
+		}
+		if strings.Contains(launch.Req.Command[2], "pip install") {
+			t.Fatalf("non-python repo should not run pip:\n%s", launch.Req.Command[2])
+		}
+	})
+}
+
+func TestRedactExperimentRunEnv(t *testing.T) {
+	er := &model.ExperimentRun{EnvConfig: map[string]any{
+		"image": "img:1",
+		"env": map[string]any{
+			"API_TOKEN": "abc", "DB_PASSWORD": "p@ss", "MY_SECRET": "s", "SAFE": "ok",
+		},
+	}}
+	redactExperimentRunEnv(er)
+	cfg := asStringMap(er.EnvConfig)
+	env := asStringMap(cfg["env"])
+	for _, k := range []string{"API_TOKEN", "DB_PASSWORD", "MY_SECRET"} {
+		if env[k] != "******" {
+			t.Fatalf("sensitive key %s not redacted: %#v", k, env)
+		}
+	}
+	if env["SAFE"] != "ok" || cfg["image"] != "img:1" {
+		t.Fatalf("non-sensitive config should remain intact: %#v", cfg)
+	}
+}

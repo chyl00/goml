@@ -8,6 +8,7 @@ func TestClassifyPathCoreRoutes(t *testing.T) {
 		"/api/v1/users":                          RoleIdentity,
 		"/api/v1/tasks/:id/logs":                 RoleTask,
 		"/api/v1/form-options":                   RoleTask,
+		"/api/v1/cluster/gpu-capacity":           RoleTask,
 		"/api/v1/training-jobs/:id/cancel":       RoleTraining,
 		"/api/v1/pipelines/:id/retry":            RoleTraining,
 		"/api/v1/models/register":                RoleModelAsset,

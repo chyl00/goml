@@ -34,9 +34,10 @@ var RoutePermissions = map[string][]string{
 	"GET /api/v1/tasks/:id/dag":      {"tasks:view"},
 	"GET /api/v1/tasks/:id/progress": {"tasks:view"},
 	// ---- 多集群 ----
-	"POST /api/v1/clusters":       {"clusters:manage"},
-	"GET /api/v1/clusters":        {"clusters:view"},
-	"DELETE /api/v1/clusters/:id": {"clusters:manage"},
+	"POST /api/v1/clusters":            {"clusters:manage"},
+	"GET /api/v1/clusters":             {"clusters:view"},
+	"DELETE /api/v1/clusters/:id":      {"clusters:manage"},
+	"GET /api/v1/cluster/gpu-capacity": {"*"},
 	// ---- 训练作业 ----
 	"POST /api/v1/training-jobs":            {"training:write"},
 	"POST /api/v1/training-jobs/clone":      {"training:write"},

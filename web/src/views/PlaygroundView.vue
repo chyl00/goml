@@ -203,14 +203,52 @@ function stopGeneration() {
   sse.close()
 }
 
+const LOCAL_ENGINE_PROVIDERS = new Set(['vllm', 'sglang', 'tgi'])
+
+function isLocallyDeployedModel(model: LLMModel, runningModels: Set<string>): boolean {
+  return (model.routes ?? []).some((r) => {
+    const providerType = (r.providerType || '').toLowerCase()
+    if (LOCAL_ENGINE_PROVIDERS.has(providerType)) return true
+    if (providerType !== 'local_vllm') return false
+    return [model.id, r.upstreamModel, r.provider]
+      .map((v) => String(v || '').toLowerCase())
+      .filter(Boolean)
+      .some((name) => runningModels.has(name))
+  })
+}
+
 async function loadModels() {
   loadingModels.value = true
   modelsError.value = ''
   try {
-    const res = await apiGet.llmModels()
-    const list = Array.isArray(res) ? (res as LLMModel[]) : []
-    modelsState.models = list.filter((m) => (m.routes ?? []).length > 0)
-    modelsState.warning = list.length && !modelsState.models.length ? '当前没有已配置可用路由的模型，请先在网关配置中完善模型路由。' : ''
+    const [modelRes, serviceRes] = await Promise.allSettled([
+      apiGet.llmModels(),
+      apiGet.inferenceServices(100),
+    ])
+    if (modelRes.status !== 'fulfilled') throw modelRes.reason
+    const list = Array.isArray(modelRes.value) ? (modelRes.value as LLMModel[]) : []
+    const runningModels = new Set<string>()
+    if (serviceRes.status === 'fulfilled' && Array.isArray(serviceRes.value)) {
+      for (const svc of serviceRes.value) {
+        if (String(svc.phase || '').toLowerCase() !== 'running') continue
+        for (const name of [svc.modelName, svc.id, svc.name]) {
+          if (name) runningModels.add(String(name).toLowerCase())
+        }
+      }
+    }
+    const withRoutes = list.filter((m) => (m.routes ?? []).length > 0)
+    modelsState.models = withRoutes.filter((m) => isLocallyDeployedModel(m, runningModels))
+    if (!modelsState.models.length) {
+      if (withRoutes.length) {
+        modelsState.warning = '体验中心仅展示本地已部署模型，当前没有可用的本地模型。请先启动 vLLM 服务或在推理服务中部署模型。'
+      } else if (list.length) {
+        modelsState.warning = '当前没有已配置可用路由的模型，请先在网关配置中完善模型路由。'
+      } else {
+        modelsState.warning = ''
+      }
+    } else {
+      modelsState.warning = ''
+    }
     if (!selectedModelId.value || !modelsState.models.some((m) => m.id === selectedModelId.value)) {
       const queryModel = typeof route.query.model === 'string' ? route.query.model : ''
       const match = modelsState.models.find((m) => m.id === queryModel)

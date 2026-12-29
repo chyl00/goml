@@ -20,6 +20,8 @@ type Cluster struct {
 	mu         sync.Mutex
 	namespaces map[string]*corev1.Namespace
 	quotas     map[string]map[string]*corev1.ResourceQuota
+	nodes      []*corev1.Node
+	pods       []*corev1.Pod
 }
 
 // NewCluster 创建内存集群，可预置 Namespace 对象（带标签）。
@@ -50,6 +52,37 @@ func (c *Cluster) Namespace(name string) (*corev1.Namespace, bool) {
 		return nil, false
 	}
 	return ns.DeepCopy(), true
+}
+
+// SeedNode 预置 Node 对象（供 GPU 容量/调度相关测试使用）。
+func (c *Cluster) SeedNode(node *corev1.Node) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if node != nil {
+		c.nodes = append(c.nodes, node.DeepCopy())
+	}
+}
+
+// SeedPod 预置 Pod 对象（供 GPU 容量/调度相关测试使用）。
+func (c *Cluster) SeedPod(pod *corev1.Pod) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if pod != nil {
+		c.pods = append(c.pods, pod.DeepCopy())
+	}
+}
+
+// SeedResourceQuota 预置 ResourceQuota（供 GPU 容量测试使用）。
+func (c *Cluster) SeedResourceQuota(rq *corev1.ResourceQuota) {
+	if rq == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.quotas[rq.Namespace] == nil {
+		c.quotas[rq.Namespace] = map[string]*corev1.ResourceQuota{}
+	}
+	c.quotas[rq.Namespace][rq.Name] = rq.DeepCopy()
 }
 
 func (c *Cluster) ResourceQuota(namespace, name string) (*corev1.ResourceQuota, bool) {
@@ -84,6 +117,50 @@ func (f *fakeCoreV1) Namespaces() corev1client.NamespaceInterface {
 
 func (f *fakeCoreV1) ResourceQuotas(namespace string) corev1client.ResourceQuotaInterface {
 	return &fakeResourceQuotas{cluster: f.cluster, namespace: namespace}
+}
+
+func (f *fakeCoreV1) Nodes() corev1client.NodeInterface {
+	return &fakeNodes{cluster: f.cluster}
+}
+
+func (f *fakeCoreV1) Pods(namespace string) corev1client.PodInterface {
+	return &fakePods{cluster: f.cluster, namespace: namespace}
+}
+
+type fakeNodes struct {
+	corev1client.NodeInterface
+	cluster *Cluster
+}
+
+func (f *fakeNodes) List(_ context.Context, _ metav1.ListOptions) (*corev1.NodeList, error) {
+	c := f.cluster
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	list := &corev1.NodeList{}
+	for _, n := range c.nodes {
+		list.Items = append(list.Items, *n.DeepCopy())
+	}
+	return list, nil
+}
+
+type fakePods struct {
+	corev1client.PodInterface
+	cluster   *Cluster
+	namespace string
+}
+
+func (f *fakePods) List(_ context.Context, _ metav1.ListOptions) (*corev1.PodList, error) {
+	c := f.cluster
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	list := &corev1.PodList{}
+	for _, p := range c.pods {
+		if f.namespace != "" && p.Namespace != f.namespace {
+			continue
+		}
+		list.Items = append(list.Items, *p.DeepCopy())
+	}
+	return list, nil
 }
 
 type fakeNamespaces struct {
@@ -142,6 +219,17 @@ type fakeResourceQuotas struct {
 	corev1client.ResourceQuotaInterface
 	cluster   *Cluster
 	namespace string
+}
+
+func (f *fakeResourceQuotas) List(_ context.Context, _ metav1.ListOptions) (*corev1.ResourceQuotaList, error) {
+	c := f.cluster
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	list := &corev1.ResourceQuotaList{}
+	for _, rq := range c.quotas[f.namespace] {
+		list.Items = append(list.Items, *rq.DeepCopy())
+	}
+	return list, nil
 }
 
 func (f *fakeResourceQuotas) Get(_ context.Context, name string, _ metav1.GetOptions) (*corev1.ResourceQuota, error) {

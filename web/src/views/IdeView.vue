@@ -10,7 +10,7 @@ import {
 } from '@ant-design/icons-vue'
 import { apiDel, apiGet, apiPost, apiPut } from '@/shared/api/endpoints'
 import type {
-  AiAssistResp, Commit, CreateExperimentRunReq, DiffResp, ExperimentRun, ModelVersion,
+  AiAssistResp, ClusterGPUCapacity, Commit, CreateExperimentRunReq, DiffResp, ExperimentRun, ModelVersion,
   Repo, RepoFile, TrainingJob, Workspace,
 } from '@/shared/types'
 import { useConfirm } from '@/shared/composables/useCrud'
@@ -102,10 +102,17 @@ async function loadRepoCatalog() {
   try {
     const wsList = (await apiGet.workspaces(100)) || []
     workspaces.value = wsList
+    const repoFailures: string[] = []
     const repoGroups = await Promise.all(
-      wsList.map((w) => apiGet.repos(String(w.id)).catch(() => [] as Repo[])),
+      wsList.map((w) => apiGet.repos(String(w.id)).catch((e) => {
+        repoFailures.push(`${w.name || w.id}：${getErrorMessage(e, '加载失败')}`)
+        return [] as Repo[]
+      })),
     )
     allRepos.value = repoGroups.flat()
+    if (repoFailures.length) {
+      message.warning(`部分工作空间的仓库列表加载失败：${repoFailures.join('；')}`)
+    }
     if (repoId.value) {
       const current = allRepos.value.find((r) => String(r.id) === repoId.value)
       if (current) selectedWs.value = String(current.workspaceId || '')
@@ -224,7 +231,6 @@ const repoConfigChips = computed(() => {
   const o = parseObject(repo.value?.config)
   const chips: string[] = []
   if (o.pythonVersion) chips.push(`Python ${String(o.pythonVersion)}`)
-  if (o.gpu) chips.push(`GPU ${String(o.gpu)}`)
   const deps = Array.isArray(o.dependencies) ? o.dependencies : Array.isArray(o.packages) ? o.packages : []
   if (deps.length) chips.push(`${deps.length} 个依赖`)
   const env = parseObject(o.env)
@@ -275,7 +281,7 @@ async function loadModelVersions() {
 async function loadAll() {
   if (!repoId.value) {
     loading.value = false
-    loadError.value = '未指定仓库，请从仓库列表进入在线 IDE。'
+    loadError.value = ''
     return
   }
   loading.value = true
@@ -804,6 +810,27 @@ function togglePanel(tab?: 'commits' | 'runs') {
 const activeRunCount = computed(() => runs.value.filter((r) => !isTerminalRun(r.status)).length)
 
 // ---------- 实验运行 ----------
+const gpuCapacity = ref<ClusterGPUCapacity | null>(null)
+const gpuCapacityLoading = ref(false)
+const gpuCapacityError = ref('')
+const gpuCapacitySupported = computed(() => !!gpuCapacity.value?.supported)
+const myRemainingGpus = computed(() => (
+  gpuCapacitySupported.value ? Math.max(0, Math.floor(gpuCapacity.value?.myRemainingGpus ?? 0)) : 8
+))
+
+async function loadGpuCapacity() {
+  gpuCapacityLoading.value = true
+  gpuCapacityError.value = ''
+  try {
+    gpuCapacity.value = await apiGet.gpuCapacity()
+  } catch (e) {
+    gpuCapacity.value = null
+    gpuCapacityError.value = getErrorMessage(e, '读取集群 GPU 算力失败')
+  } finally {
+    gpuCapacityLoading.value = false
+  }
+}
+
 const runForm = reactive({
   open: false,
   submitting: false,
@@ -824,6 +851,30 @@ const runForm = reactive({
   experimentName: '',
   envText: '{}',
 })
+
+const runGpuMaxPerWorker = computed(() => {
+  const cap = gpuCapacitySupported.value ? Math.floor(gpuCapacity.value?.maxGpuPerWorker ?? 8) : 8
+  return Math.max(0, Math.min(8, cap))
+})
+
+const runGpuOptions = computed(() => {
+  const remaining = gpuCapacitySupported.value ? myRemainingGpus.value : 8
+  const perWorkerByRemaining = remaining > 0 ? Math.floor(remaining / Math.max(1, runForm.workers)) : 0
+  const limit = gpuCapacitySupported.value
+    ? Math.max(0, Math.min(runGpuMaxPerWorker.value, remaining, perWorkerByRemaining))
+    : 8
+  const options = [{ value: 0, label: '0 卡（仅 CPU）' }]
+  for (let i = 1; i <= limit; i += 1) options.push({ value: i, label: `${i} 卡` })
+  return options
+})
+
+watch(
+  () => [runForm.workers, runForm.open, gpuCapacity.value] as const,
+  () => {
+    const maxAllowed = runGpuOptions.value[runGpuOptions.value.length - 1]?.value ?? 0
+    if (runForm.gpuPerWorker > maxAllowed) runForm.gpuPerWorker = maxAllowed
+  },
+)
 
 function guessCommand(type: string): string {
   const paths = filesOnly.value.map((f) => f.path)
@@ -909,8 +960,10 @@ async function openRunModal() {
   if (!repoId.value) return
   runForm.type = 'training'
   freshRunForm()
+  gpuCapacity.value = null
   runForm.open = true
   loadModelVersions()
+  void loadGpuCapacity()
 }
 
 function parseObjectField(text: string, label: string): Record<string, unknown> {
@@ -946,6 +999,18 @@ async function submitRun() {
   if (runForm.gpuPerWorker < 0 || runForm.gpuPerWorker > 8) {
     runForm.error = '每 Worker GPU 数必须在 0-8 之间'
     return
+  }
+  if (gpuCapacitySupported.value) {
+    const remaining = myRemainingGpus.value
+    const requested = runForm.workers * runForm.gpuPerWorker
+    if (runForm.gpuPerWorker > runGpuMaxPerWorker.value) {
+      runForm.error = `每 Worker GPU 数不能超过单 Worker 上限 ${runGpuMaxPerWorker.value} 卡`
+      return
+    }
+    if (requested > remaining) {
+      runForm.error = `当前剩余配额 ${remaining} 卡，本次申请 ${requested} 卡，请减少 Worker 数或每 Worker GPU 数`
+      return
+    }
   }
   if (runForm.timeoutSeconds < 0 || runForm.timeoutSeconds > 86400) {
     runForm.error = '超时时间必须在 0-86400 秒之间'
@@ -1097,8 +1162,10 @@ function cloneRun(run: ExperimentRun) {
   runForm.experimentName = typeof envCfg.experimentName === 'string' ? envCfg.experimentName : runForm.name
   runForm.envText = JSON.stringify(parseObject(envCfg.env), null, 2)
   runForm.error = ''
+  gpuCapacity.value = null
   runForm.open = true
   loadModelVersions()
+  void loadGpuCapacity()
 }
 
 // ---------- 运行日志 ----------
@@ -1210,7 +1277,7 @@ function beforeUnloadHandler(e: BeforeUnloadEvent) {
 onMounted(() => {
   window.addEventListener('keydown', globalKeydown)
   window.addEventListener('beforeunload', beforeUnloadHandler)
-  loadAll()
+  if (repoId.value) loadAll()
   loadRepoCatalog()
   loadModelVersions()
   // 空闲时预取编辑器代码块，打开文件时无需等待下载
@@ -1238,7 +1305,7 @@ function goRepos() {
         <h2>选择代码仓库开始编辑</h2>
         <p class="picker-desc">先选择工作空间与代码仓库，进入在线 IDE 后即可浏览目录、编辑文件、提交代码，并在右侧展开可折叠的 AI 编程助手。</p>
         <div class="picker-fields">
-          <label class="picker-field">
+          <div class="picker-field">
             <span>工作空间</span>
             <a-select
               v-model:value="selectedWs"
@@ -1248,8 +1315,8 @@ function goRepos() {
               aria-label="选择工作空间"
               @change="onPickerWorkspaceChange"
             />
-          </label>
-          <label class="picker-field">
+          </div>
+          <div class="picker-field">
             <span>代码仓库 / 目录</span>
             <a-select
               v-model:value="selectedRepo"
@@ -1260,7 +1327,7 @@ function goRepos() {
               placeholder="选择代码仓库"
               aria-label="选择代码仓库"
             />
-          </label>
+          </div>
         </div>
         <a-alert v-if="catalogError" type="error" show-icon :message="catalogError" class="picker-alert" />
         <div v-if="!catalogLoading && !catalogError && workspaces.length === 0" class="picker-empty">
@@ -1279,7 +1346,7 @@ function goRepos() {
       </div>
     </div>
 
-    <div v-else-if="loadError" class="ide-terror">
+    <div v-else-if="loadError" class="ide-error">
       <a-result status="error" title="加载仓库失败" :sub-title="loadError">
         <template #extra>
           <a-button type="primary" @click="loadAll">重试</a-button>
@@ -1632,6 +1699,34 @@ function goRepos() {
       @ok="submitRun"
     >
       <a-form layout="vertical" class="run-form">
+        <div class="gpu-overview" :class="{ 'is-unavailable': !gpuCapacitySupported }">
+          <div class="gpu-overview-head">
+            <span class="gpu-overview-title">集群 GPU 算力与配额</span>
+            <a-button type="link" size="small" :loading="gpuCapacityLoading" @click="loadGpuCapacity">刷新</a-button>
+          </div>
+          <a-spin v-if="gpuCapacityLoading && !gpuCapacity" size="small" />
+          <div v-else-if="gpuCapacitySupported && gpuCapacity" class="gpu-stats">
+            <div class="gpu-stat">
+              <label>集群总 GPU</label>
+              <strong>{{ gpuCapacity.totalGpus }}</strong>
+            </div>
+            <div class="gpu-stat">
+              <label>当前可用</label>
+              <strong>{{ gpuCapacity.availableGpus }}</strong>
+            </div>
+            <div class="gpu-stat is-highlight">
+              <label>我的剩余配额</label>
+              <strong>{{ gpuCapacity.myRemainingGpus }}</strong>
+            </div>
+            <div v-if="gpuCapacity.namespaceQuotaGpus > 0" class="gpu-stat">
+              <label>命名空间配额</label>
+              <strong>{{ gpuCapacity.namespaceUsedGpus }} / {{ gpuCapacity.namespaceQuotaGpus }}</strong>
+            </div>
+          </div>
+          <div v-else class="gpu-overview-hint">
+            {{ gpuCapacityError || (gpuCapacity?.reason ? `当前环境暂不可查询集群算力：${gpuCapacity.reason}` : '当前环境未启用 Kubernetes，GPU 仍按 0-8 卡校验，提交时由平台侧兜底检查。') }}
+          </div>
+        </div>
         <div class="form-grid">
           <a-form-item label="实验名称" required>
             <a-input v-model:value="runForm.name" placeholder="例如 gprnet-train-001" />
@@ -1702,7 +1797,17 @@ function goRepos() {
             <a-input-number v-model:value="runForm.workers" :min="1" :max="100" style="width: 100%" />
           </a-form-item>
           <a-form-item label="每 Worker GPU">
-            <a-input-number v-model:value="runForm.gpuPerWorker" :min="0" :max="8" style="width: 100%" />
+            <a-select
+              v-model:value="runForm.gpuPerWorker"
+              :options="runGpuOptions"
+              :loading="gpuCapacityLoading"
+              aria-label="每 Worker GPU 数"
+            />
+            <div class="field-hint">
+              {{ gpuCapacitySupported
+                ? `总计可申请 ${myRemainingGpus} 卡，当前 Worker 数 ${runForm.workers} 下每 Worker 最多 ${runGpuOptions[runGpuOptions.length - 1]?.value ?? 0} 卡。`
+                : '算力概览不可用，保留 0-8 卡兜底范围。' }}
+            </div>
           </a-form-item>
         </div>
         <div class="form-grid two">
@@ -1822,7 +1927,7 @@ function goRepos() {
         <a-form-item label="环境配置（JSON）">
           <a-textarea v-model:value="repoModal.configText" :rows="7" class="mono-input" />
           <div class="field-hint">
-            每个仓库独立保存自己的环境配置（文件目录、依赖环境、运行参数互不影响）。常见字段：<code>pythonVersion</code>、<code>dependencies</code>（数组）、<code>env</code>（对象）、<code>gpu</code>、<code>image</code>。运行实验时会在这里的独立环境中执行。
+            每个仓库独立保存自己的环境配置（文件目录、依赖环境、运行参数互不影响）。常见字段：<code>pythonVersion</code>、<code>dependencies</code>（数组）、<code>env</code>（对象）、<code>image</code>。GPU 规格在发起实验运行时按集群实时可用算力选择；仓库环境变量与运行配置合并生效，保留变量禁止覆盖。
           </div>
         </a-form-item>
         <a-alert v-if="repoModal.error" type="error" show-icon :message="repoModal.error" />
@@ -1851,7 +1956,9 @@ function goRepos() {
 
 <style scoped>
 .ide-page { height: 100%; min-height: 520px; display: flex; flex-direction: column; background: var(--mcp-surface-muted); overflow: hidden; }
-.ide-terror { flex: 1; display: flex; align-items: center; justify-content: center; background: var(--mcp-white); }
+.ide-page :deep(.ant-spin-nested-loading),
+.ide-page :deep(.ant-spin-container) { flex: 1; min-height: 0; height: 100%; display: flex; flex-direction: column; }
+.ide-error { flex: 1; display: flex; align-items: center; justify-content: center; background: var(--mcp-white); }
 .ide-picker { flex: 1; overflow-y: auto; display: flex; align-items: center; justify-content: center; padding: var(--space-5); background: var(--mcp-surface-muted); }
 .picker-card {
   width: min(620px, 100%); background: var(--mcp-white); border: 1px solid var(--mcp-border);
@@ -1874,7 +1981,7 @@ function goRepos() {
   .picker-card { padding: var(--space-4); }
   .picker-fields { grid-template-columns: 1fr; }
 }
-.ide-shell { height: 100%; display: flex; flex-direction: column; overflow: hidden; }
+.ide-shell { flex: 1; min-height: 0; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
 
 .ide-top {
   height: 46px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
@@ -2010,6 +2117,17 @@ function goRepos() {
 .link-btn { border: none; background: transparent; color: var(--mcp-primary-hover); cursor: pointer; padding: 0 var(--space-0-5); font-size: var(--font-size-xs); text-decoration: underline; }
 .section-title { margin: var(--space-2) 0 var(--space-2); padding-left: var(--space-2); border-left: 3px solid var(--mcp-primary); font-size: var(--font-size-12-5); font-weight: 700; color: var(--mcp-code-bg); }
 .mono-input :deep(textarea), textarea.mono-input { font-family: 'JetBrains Mono', Consolas, monospace; font-size: var(--font-size-xs); }
+.gpu-overview { padding: var(--space-2-25) var(--space-2-5); margin-bottom: var(--space-2-5); border-radius: 8px; border: 1px solid var(--mcp-primary-bg); background: var(--mcp-primary-soft); }
+.gpu-overview.is-unavailable { border-color: var(--mcp-border-soft); background: var(--mcp-surface-muted); }
+.gpu-overview-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.gpu-overview-title { font-size: var(--font-size-xs); font-weight: 700; color: var(--mcp-text-strong); }
+.gpu-overview-hint { margin-top: var(--space-1); font-size: var(--font-size-xs); color: var(--mcp-text-muted); line-height: 1.5; }
+.gpu-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: var(--space-2); margin-top: var(--space-1-5); }
+.gpu-stat { display: flex; flex-direction: column; gap: 2px; padding: var(--space-1-5) var(--space-2); border-radius: 6px; background: var(--mcp-white); border: 1px solid var(--mcp-border-soft); }
+.gpu-stat label { font-size: var(--font-size-2xs); color: var(--mcp-text-muted); }
+.gpu-stat strong { font-size: var(--font-size-lg); color: var(--mcp-text-strong); line-height: 1.2; }
+.gpu-stat.is-highlight { border-color: var(--mcp-primary-border-soft); background: var(--mcp-white); }
+.gpu-stat.is-highlight strong { color: var(--mcp-primary-hover); }
 .run-tip { margin-top: var(--space-1-5); padding: var(--space-1-75) var(--space-2-25); background: var(--mcp-primary-soft); border: 1px solid var(--mcp-primary-bg); border-radius: 6px; font-size: var(--font-size-11-5); color: var(--mcp-primary-strong); line-height: 1.5; display: flex; gap: var(--space-1-25); align-items: flex-start; }
 
 .detail-head { display: flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-md); color: var(--mcp-text-strong); margin-bottom: var(--space-2); flex-wrap: wrap; }

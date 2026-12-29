@@ -75,7 +75,7 @@ func ClassifyPath(rawPath string) string {
 	switch resource {
 	case "auth", "users", "roles", "permissions":
 		return RoleIdentity
-	case "tasks", "cron", "templates", "clusters", "stats", "form-options", "quickstart":
+	case "tasks", "cron", "templates", "clusters", "cluster", "stats", "form-options", "quickstart":
 		return RoleTask
 	case "training", "training-jobs", "pipelines":
 		return RoleTraining

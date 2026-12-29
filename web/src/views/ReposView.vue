@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import message from '@/shared/utils/message'
 import {
   AppstoreOutlined, CodeOutlined, DeleteOutlined, EditOutlined, EnvironmentOutlined,
-  PlusOutlined, ReloadOutlined, RocketOutlined, SettingOutlined,
+  PlusOutlined, ReloadOutlined, RocketOutlined, SettingOutlined, UploadOutlined,
 } from '@ant-design/icons-vue'
 import { apiDel, apiGet, apiPost, apiPut } from '@/shared/api/endpoints'
 import type { Repo, Workspace } from '@/shared/types'
@@ -43,15 +43,7 @@ const repoLanguageOptions = [
 ]
 
 const { options: formOptions } = useFormOptions()
-// GPU / 镜像候选：平台默认镜像 + 已有工作空间/仓库环境配置，同时保留输入能力支持新规格。
-const repoGpuOptions = computed(() => stringOptions([
-  '0',
-  '1x RTX 5090',
-  '1x A100 40G',
-  '1x H100',
-  ...workspaces.value.map((w) => String(parseObject(w.config).gpu || '')),
-  ...repos.value.map((r) => String(parseObject(r.config).gpu || '')),
-]).map((o) => ({ value: o.value })))
+// 镜像候选：平台默认镜像 + 已有仓库环境配置；GPU 规格统一在发起实验运行时选择。
 const repoImageOptions = computed(() => mergeOptions(
   stringOptions([formOptions.defaultTrainingImage, formOptions.defaultInferenceImage]),
   stringOptions([...formOptions.trainingImages, ...formOptions.inferenceImages]),
@@ -137,7 +129,6 @@ function repoEnvSummary(repo: Repo): string[] {
   const o = parseObject(repo.config)
   const chips: string[] = []
   if (o.pythonVersion) chips.push(`Python ${String(o.pythonVersion)}`)
-  if (o.gpu) chips.push(`GPU ${String(o.gpu)}`)
   const deps = Array.isArray(o.dependencies) ? o.dependencies : Array.isArray(o.packages) ? o.packages : []
   if (deps.length) chips.push(`${deps.length} 个依赖`)
   const env = parseObject(o.env)
@@ -357,8 +348,10 @@ const repoModal = reactive({
   template: 'pytorch' as string,
   pythonVersion: '3.11',
   depsText: '',
+  depsFileName: '',
+  depsReplace: false,
+  saveRequirements: false,
   envRows: [] as EnvRow[],
-  gpu: '',
   image: '',
   otherConfig: '{}',
 })
@@ -374,8 +367,10 @@ function resetRepoForm() {
   repoModal.template = 'pytorch'
   repoModal.pythonVersion = '3.11'
   repoModal.depsText = ''
+  repoModal.depsFileName = ''
+  repoModal.depsReplace = false
+  repoModal.saveRequirements = false
   repoModal.envRows = []
-  repoModal.gpu = ''
   repoModal.image = ''
   repoModal.otherConfig = '{}'
 }
@@ -401,10 +396,12 @@ function openEditRepo(repo: Repo) {
   repoModal.id = String(repo.id)
   const o = parseObject(repo.config)
   repoModal.pythonVersion = o.pythonVersion ? String(o.pythonVersion) : ''
-  repoModal.gpu = o.gpu ? String(o.gpu) : ''
   repoModal.image = o.image ? String(o.image) : ''
   const deps = Array.isArray(o.dependencies) ? o.dependencies : Array.isArray(o.packages) ? o.packages : []
   repoModal.depsText = deps.map(String).join('\n')
+  repoModal.depsFileName = ''
+  repoModal.depsReplace = false
+  repoModal.saveRequirements = false
   const env = parseObject(o.env)
   repoModal.envRows = Object.entries(env).map(([key, value]) => ({ key, value: String(value) }))
   const rest: Record<string, unknown> = { ...o }
@@ -419,6 +416,71 @@ function addEnvRow() {
 
 function removeEnvRow(index: number) {
   repoModal.envRows.splice(index, 1)
+}
+
+function parseDependencyLines(text: string): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const rawLine of text.replace(/\r\n/g, '\n').split('\n')) {
+    let line = rawLine.trim()
+    if (!line || line.startsWith('#')) continue
+    line = line.replace(/\s+#.*$/, '').trim()
+    if (!line || seen.has(line)) continue
+    seen.add(line)
+    out.push(line)
+  }
+  return out
+}
+
+function parseDependencyFile(fileName: string, text: string): string[] {
+  const lower = fileName.toLowerCase()
+  if (lower.endsWith('.toml')) {
+    const block = text.match(/dependencies\s*=\s*\[([\s\S]*?)\]/i)
+    if (block) {
+      const items = Array.from(block[1].matchAll(/["']([^"']+)["']/g))
+        .map((m) => m[1].trim())
+        .filter(Boolean)
+      if (items.length) return Array.from(new Set(items))
+    }
+  }
+  if (lower.endsWith('.yml') || lower.endsWith('.yaml')) {
+    const out: string[] = []
+    let inDeps = false
+    for (const rawLine of text.replace(/\r\n/g, '\n').split('\n')) {
+      if (/^[A-Za-z0-9_-]+\s*:/.test(rawLine)) {
+        inDeps = /^dependencies\s*:/i.test(rawLine)
+        continue
+      }
+      if (!inDeps) continue
+      const m = rawLine.match(/^\s*-\s*(?:name\s*:\s*)?["']?([^"'#\s]+)["']?/)
+      if (m?.[1]) out.push(m[1].trim())
+    }
+    if (out.length) return Array.from(new Set(out))
+  }
+  return parseDependencyLines(text)
+}
+
+async function handleDepsUpload(file: File): Promise<boolean> {
+  if (file.size > 256 * 1024) {
+    message.warning('依赖文件不能超过 256 KB')
+    return false
+  }
+  try {
+    const text = await file.text()
+    const incoming = parseDependencyFile(file.name || 'requirements.txt', text)
+    if (!incoming.length) {
+      message.warning('未从文件中解析出有效依赖，请检查文件内容')
+      return false
+    }
+    const existing = parseDependencyLines(repoModal.depsText)
+    const next = repoModal.depsReplace ? incoming : Array.from(new Set([...existing, ...incoming]))
+    repoModal.depsText = next.join('\n')
+    repoModal.depsFileName = file.name
+    message.success(`已导入 ${incoming.length} 个依赖，当前共 ${next.length} 个`)
+  } catch (e) {
+    message.error(getErrorMessage(e, '读取依赖文件失败'))
+  }
+  return false
 }
 
 function buildRepoConfig(): Record<string, unknown> {
@@ -438,11 +500,8 @@ function buildRepoConfig(): Record<string, unknown> {
   }
   const config: Record<string, unknown> = { ...rest }
   if (repoModal.pythonVersion.trim()) config.pythonVersion = repoModal.pythonVersion.trim()
-  const deps = repoModal.depsText
-    .split(/[\n,]/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-  if (deps.length) config.dependencies = Array.from(new Set(deps))
+  const deps = parseDependencyLines(repoModal.depsText)
+  if (deps.length) config.dependencies = deps
   const env: Record<string, string> = {}
   for (const row of repoModal.envRows) {
     const key = row.key.trim()
@@ -451,7 +510,6 @@ function buildRepoConfig(): Record<string, unknown> {
     env[key] = row.value
   }
   if (Object.keys(env).length) config.env = env
-  if (repoModal.gpu.trim()) config.gpu = repoModal.gpu.trim()
   if (repoModal.image.trim()) config.image = repoModal.image.trim()
   return config
 }
@@ -472,6 +530,9 @@ async function submitRepo() {
   }
   repoModal.submitting = true
   repoModal.error = ''
+  const deps = parseDependencyLines(repoModal.depsText)
+  const shouldSaveRequirements = repoModal.saveRequirements && deps.length > 0
+  const requirementsContent = deps.length ? `${deps.join('\n')}\n` : ''
   try {
     if (repoModal.editing) {
       await apiPut.updateRepo(editingRepoId.value, {
@@ -480,8 +541,17 @@ async function submitRepo() {
         language: repoModal.language,
         config,
       })
+      let requirementError = ''
+      if (shouldSaveRequirements) {
+        try {
+          await apiPut.saveRepoFile(editingRepoId.value, 'requirements.txt', requirementsContent)
+        } catch (e) {
+          requirementError = getErrorMessage(e, 'requirements.txt 保存失败')
+        }
+      }
       repoModal.open = false
-      message.success('仓库配置已更新')
+      if (requirementError) message.warning(`仓库配置已更新，但${requirementError}`)
+      else message.success('仓库配置已更新')
       await loadRepos()
       return
     }
@@ -503,6 +573,14 @@ async function submitRepo() {
         }
       } catch (e) {
         templateError = getErrorMessage(e, '模板文件写入失败')
+      }
+    }
+    if (shouldSaveRequirements) {
+      try {
+        await apiPut.saveRepoFile(repoId, 'requirements.txt', requirementsContent)
+      } catch (e) {
+        const msg = getErrorMessage(e, 'requirements.txt 保存失败')
+        templateError = templateError ? `${templateError}；${msg}` : msg
       }
     }
     repoModal.open = false
@@ -722,18 +800,9 @@ async function submitWorkspace() {
         </template>
 
         <div class="section-title"><SettingOutlined /> 独立运行环境配置</div>
-        <div class="form-grid three">
+        <div class="form-grid two">
           <a-form-item label="Python 版本">
             <a-select v-model:value="repoModal.pythonVersion" allow-clear placeholder="默认" :options="wsLanguageOptions.map((v) => ({ value: v, label: `Python ${v}` }))" />
-          </a-form-item>
-          <a-form-item label="GPU 需求（可选择常用规格或输入）">
-            <a-auto-complete
-              v-model:value="repoModal.gpu"
-              :options="repoGpuOptions"
-              :filter-option="filterLabelOption"
-              placeholder="如 1x RTX 5090 或 0"
-              style="width: 100%"
-            />
           </a-form-item>
           <a-form-item label="默认镜像（可选择已有镜像或输入）">
             <a-auto-complete
@@ -745,12 +814,27 @@ async function submitWorkspace() {
             />
           </a-form-item>
         </div>
-        <a-form-item label="依赖包（每行一个，写入 requirements）">
+        <div class="modal-hint repo-gpu-hint">GPU 规格不在建仓时固定，统一在在线 IDE 发起实验运行时按集群实时可用算力选择。</div>
+        <a-form-item label="依赖包（每行一个，写入 config.dependencies 并在运行实验时安装）">
+          <div class="deps-toolbar">
+            <a-upload
+              :before-upload="handleDepsUpload"
+              :show-upload-list="false"
+              accept=".txt,.in,.toml,.yml,.yaml"
+            >
+              <a-button size="small"><UploadOutlined /> 导入依赖文件</a-button>
+            </a-upload>
+            <a-checkbox v-model:checked="repoModal.depsReplace">覆盖现有依赖（默认合并去重）</a-checkbox>
+            <a-checkbox v-model:checked="repoModal.saveRequirements">保存为仓库内 requirements.txt</a-checkbox>
+            <span v-if="repoModal.depsFileName" class="deps-file">已导入：{{ repoModal.depsFileName }}</span>
+          </div>
           <a-textarea v-model:value="repoModal.depsText" :rows="3" class="mono-input" placeholder="torch>=2.0&#10;numpy&#10;mlflow" />
+          <div class="modal-hint">支持导入 requirements.txt / .in 等依赖清单（忽略空行与 # 注释，自动去重）；也可直接手改。运行实验时会自动执行依赖安装。</div>
         </a-form-item>
         <a-form-item label="环境变量">
           <div class="env-rows">
-            <div v-if="repoModal.envRows.length === 0" class="env-empty">暂未配置环境变量（运行实验时也会合并运行配置中的环境变量）</div>
+            <div v-if="repoModal.envRows.length === 0" class="env-empty">暂未配置环境变量（运行实验时合并运行弹窗中的环境变量，冲突时运行弹窗覆盖仓库配置）</div>
+            <div class="modal-hint">平台保留变量（PATH、HOME、LD_PRELOAD、LD_LIBRARY_PATH、MODEL_WEIGHT、IDE_* 等）禁止覆盖。</div>
             <div v-for="(row, idx) in repoModal.envRows" :key="idx" class="env-row">
               <a-input v-model:value="row.key" placeholder="变量名，如 CUDA_VISIBLE_DEVICES" />
               <a-input v-model:value="row.value" placeholder="变量值" />
@@ -853,6 +937,9 @@ async function submitWorkspace() {
 .env-empty { font-size: var(--font-size-xs); color: var(--mcp-text-muted); }
 .mono-input :deep(textarea) { font-family: 'JetBrains Mono', Consolas, monospace; font-size: var(--font-size-xs); }
 .modal-hint { font-size: var(--font-size-xs); color: var(--mcp-text-muted); line-height: 1.55; }
+.repo-gpu-hint { margin: -4px 0 var(--space-2); }
+.deps-toolbar { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-1-5); }
+.deps-file { font-size: var(--font-size-xs); color: var(--mcp-primary-dark); }
 @media (max-width: 1024px) {
   .template-grid { grid-template-columns: 1fr; }
 }

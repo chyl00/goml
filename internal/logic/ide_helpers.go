@@ -293,6 +293,182 @@ func isValidEnvKey(key string) bool {
 	return true
 }
 
+// reservedExperimentEnvKeys 平台保留环境变量，禁止用户在仓库配置或运行配置中覆盖。
+var reservedExperimentEnvKeys = map[string]struct{}{
+	"PATH": {}, "HOME": {}, "SHELL": {}, "USER": {}, "PWD": {}, "OLDPWD": {},
+	"LD_PRELOAD": {}, "LD_LIBRARY_PATH": {}, "DYLD_INSERT_LIBRARIES": {}, "DYLD_LIBRARY_PATH": {},
+	"MODEL_WEIGHT": {}, "IDE_RUN_ID": {}, "IDE_REPO_ID": {},
+}
+
+func isReservedExperimentEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if _, ok := reservedExperimentEnvKeys[upper]; ok {
+		return true
+	}
+	return strings.HasPrefix(upper, "IDE_")
+}
+
+// normalizeExperimentEnv 校验并归一化仓库/运行环境变量映射。
+func normalizeExperimentEnv(raw any) (map[string]string, error) {
+	out := map[string]string{}
+	if raw == nil {
+		return out, nil
+	}
+	m := asStringMap(raw)
+	for k, v := range m {
+		if !isValidEnvKey(k) {
+			return nil, fmt.Errorf("%w: invalid env key %q", ErrInvalidArgument, k)
+		}
+		if isReservedExperimentEnvKey(k) {
+			return nil, fmt.Errorf("%w: reserved env key %q cannot be overridden", ErrInvalidArgument, k)
+		}
+		switch v.(type) {
+		case map[string]any, []any:
+			return nil, fmt.Errorf("%w: env key %q value must be scalar", ErrInvalidArgument, k)
+		}
+		out[k] = fmt.Sprint(v)
+	}
+	return out, nil
+}
+
+func isSensitiveEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	for _, token := range []string{"TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY", "ACCESS_KEY", "PRIVATE_KEY", "CREDENTIAL"} {
+		if strings.Contains(upper, token) {
+			return true
+		}
+	}
+	return false
+}
+
+// redactExperimentRunEnv 在运行详情返回前对敏感环境变量值脱敏（不修改存储内容）。
+func redactExperimentRunEnv(er *model.ExperimentRun) {
+	if er == nil || er.EnvConfig == nil {
+		return
+	}
+	envCfg := asStringMap(er.EnvConfig)
+	envMap := asStringMap(envCfg["env"])
+	changed := false
+	for k := range envMap {
+		if isSensitiveEnvKey(k) {
+			envMap[k] = "******"
+			changed = true
+		}
+	}
+	if changed {
+		envCfg["env"] = envMap
+		er.EnvConfig = envCfg
+	}
+}
+
+// configMap 兼容仓库配置以 JSON 对象或 JSON 字符串形态存储。
+func configMap(v any) map[string]any {
+	if raw, ok := v.(string); ok {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return map[string]any{}
+		}
+		var out map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &out); err == nil && out != nil {
+			return out
+		}
+		return map[string]any{}
+	}
+	return asStringMap(v)
+}
+
+// repoDependencies 读取仓库 config.dependencies / config.packages，统一为去重后的依赖行。
+func repoDependencies(cfg map[string]any) []string {
+	raw := cfg["dependencies"]
+	if raw == nil {
+		raw = cfg["packages"]
+	}
+	out := make([]string, 0)
+	seen := map[string]struct{}{}
+	add := func(s string) {
+		for _, line := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if _, ok := seen[line]; ok {
+				continue
+			}
+			seen[line] = struct{}{}
+			out = append(out, line)
+		}
+	}
+	switch list := raw.(type) {
+	case []string:
+		for _, item := range list {
+			add(item)
+		}
+	case []any:
+		for _, item := range list {
+			if sum, ok := item.(string); ok {
+				add(sum)
+			}
+		}
+	case string:
+		for _, item := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == '\n' }) {
+			add(item)
+		}
+	}
+	return out
+}
+
+func pythonLikeLanguage(language string) bool {
+	switch strings.ToLower(strings.TrimSpace(language)) {
+	case "", "python", "py":
+		return true
+	default:
+		return false
+	}
+}
+
+// preparePythonRequirements 决定实验运行时安装的依赖文件：
+//   - 仅仓库快照有 requirements.txt：直接安装 requirements.txt；
+//   - 仅 config.dependencies 有值：生成 .ide-requirements.txt；
+//   - 两者都有：合并去重生成 .ide-requirements.txt。
+func preparePythonRequirements(repoCfg map[string]any, snapshot map[string]string, language string) (path, content string, generated bool, err error) {
+	deps := repoDependencies(repoCfg)
+	reqSnap, hasSnapshotReq := snapshot["requirements.txt"]
+	if len(deps) == 0 && !hasSnapshotReq {
+		return "", "", false, nil
+	}
+	if !pythonLikeLanguage(language) && len(deps) == 0 {
+		return "", "", false, nil
+	}
+	if hasSnapshotReq && len(deps) == 0 {
+		return "requirements.txt", "", false, nil
+	}
+	lines := make([]string, 0, len(deps)+8)
+	seen := map[string]struct{}{}
+	addLine := func(line string) {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			return
+		}
+		if _, ok := seen[trimmed]; ok {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		lines = append(lines, trimmed)
+	}
+	if hasSnapshotReq {
+		for _, line := range strings.Split(strings.ReplaceAll(reqSnap, "\r\n", "\n"), "\n") {
+			addLine(line)
+		}
+	}
+	for _, dep := range deps {
+		addLine(dep)
+	}
+	if len(lines) == 0 {
+		return "", "", false, nil
+	}
+	return ".ide-requirements.txt", strings.Join(lines, "\n") + "\n", true, nil
+}
+
 // experimentJobID 由实验运行 ID 派生稳定的训练任务 ID（满足 K8s 名称 <=63 字符约束）。
 func experimentJobID(runID string) string {
 	var b strings.Builder
@@ -454,25 +630,58 @@ func buildExperimentLaunch(er *model.ExperimentRun, repo *model.Repository, snap
 		script.WriteString("printf '%s' " + shellQuote(encoded) + " | base64 -d > " + shellQuote(clean) + "\n")
 	}
 
-	// 注入环境变量（模型权重 / 运行标识 / 用户自定义 env）
+	// 依赖安装：仓库 config.dependencies 与仓库 requirements.txt 统一接入执行链路
+	repoCfg := configMap(repo.Config)
+	reqPath, reqContent, reqGenerated, err := preparePythonRequirements(repoCfg, snapshot, repo.Language)
+	if err != nil {
+		return nil, err
+	}
+	if reqGenerated && reqContent != "" {
+		encoded := base64.StdEncoding.EncodeToString([]byte(reqContent))
+		script.WriteString("printf '%s' " + shellQuote(encoded) + " | base64 -d > " + shellQuote(reqPath) + "\n")
+	}
+	if reqPath != "" {
+		script.WriteString("echo " + shellQuote("[platform] installing Python dependencies: "+reqPath) + "\n")
+		script.WriteString("if command -v pip >/dev/null 2>&1; then\n")
+		script.WriteString("  pip install --no-cache-dir -r " + shellQuote(reqPath) + " || { echo " + shellQuote("[platform] Python dependency installation failed: "+reqPath) + " >&2; exit 1; }\n")
+		script.WriteString("elif command -v python3 >/dev/null 2>&1; then\n")
+		script.WriteString("  python3 -m pip install --no-cache-dir -r " + shellQuote(reqPath) + " || { echo " + shellQuote("[platform] Python dependency installation failed: "+reqPath) + " >&2; exit 1; }\n")
+		script.WriteString("elif command -v python >/dev/null 2>&1; then\n")
+		script.WriteString("  python -m pip install --no-cache-dir -r " + shellQuote(reqPath) + " || { echo " + shellQuote("[platform] Python dependency installation failed: "+reqPath) + " >&2; exit 1; }\n")
+		script.WriteString("else\n")
+		script.WriteString("  echo " + shellQuote("[platform] pip not found; cannot install Python dependencies: "+reqPath) + " >&2; exit 1\n")
+		script.WriteString("fi\n")
+	}
+
+	// 注入环境变量：仓库 config.env 为基础，运行弹窗 env 覆盖；平台保留变量最后注入。
+	repoEnv, err := normalizeExperimentEnv(repoCfg["env"])
+	if err != nil {
+		return nil, err
+	}
+	runEnv, err := normalizeExperimentEnv(envCfg["env"])
+	if err != nil {
+		return nil, err
+	}
+	mergedEnv := make(map[string]string, len(repoEnv)+len(runEnv))
+	for k, v := range repoEnv {
+		mergedEnv[k] = v
+	}
+	for k, v := range runEnv {
+		mergedEnv[k] = v
+	}
+	envKeys := make([]string, 0, len(mergedEnv))
+	for k := range mergedEnv {
+		envKeys = append(envKeys, k)
+	}
+	sort.Strings(envKeys)
+	for _, k := range envKeys {
+		script.WriteString("export " + k + "=" + shellQuote(mergedEnv[k]) + "\n")
+	}
 	if er.ModelWeight != "" {
 		script.WriteString("export MODEL_WEIGHT=" + shellQuote(er.ModelWeight) + "\n")
 	}
 	script.WriteString("export IDE_RUN_ID=" + shellQuote(er.ID) + "\n")
 	script.WriteString("export IDE_REPO_ID=" + shellQuote(er.RepoID) + "\n")
-	if envMap, ok := envCfg["env"].(map[string]any); ok {
-		keys := make([]string, 0, len(envMap))
-		for k := range envMap {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			if !isValidEnvKey(k) {
-				return nil, fmt.Errorf("%w: invalid env key %q", ErrInvalidArgument, k)
-			}
-			script.WriteString("export " + k + "=" + shellQuote(fmt.Sprint(envMap[k])) + "\n")
-		}
-	}
 	if rawShell != "" {
 		script.WriteString(rawShell + "\n")
 	} else {

@@ -1,7 +1,7 @@
 import { api, downloadFile, uploadFile } from './client'
 import type {
   Task, TrainingJob, InferenceService, Workspace, Repo, Project,
-  ApiKey, AuditLog, UsageRecord, StatsResp, PlaygroundResp, LLMModel, LLMProvider,
+  ApiKey, AuditLog, UsageRecord, StatsResp, PlaygroundResp, LLMModel, LLMProvider, ClusterGPUCapacity,
   Pipeline, ModelVersion, ExperimentData, ExportJob, RepoFile, Commit, DiffResp, ExperimentRun,
   User, RoleDef, PermissionDef, MeInfo, QuickStartStep, InferenceModelSnapshot,
   AblationGroupSummary, AblationCompareResp, ExperimentLineageResp,
@@ -38,6 +38,7 @@ export const apiGet = {
   inferenceStats: () => api.get<{ models: Record<string, InferenceModelSnapshot> }>('/inference/stats'),
   llmModels: () => api.get<LLMModel[]>('/llm/models'),
   llmProviders: () => api.get<LLMProvider[]>('/llm/providers'),
+  gpuCapacity: () => api.get<ClusterGPUCapacity>('/cluster/gpu-capacity'),
   evaluations: (filters: { model?: string; limit?: number } = {}) =>
     api.get<InferenceEvaluationResp[]>(`/inference/evaluations${buildQuery({ limit: filters.limit ?? 50, model: filters.model })}`),
   evaluation: (id: string) => api.get<InferenceEvaluationResp>(`/inference/evaluations/${encodeURIComponent(id)}`),

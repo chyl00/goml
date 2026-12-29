@@ -58,9 +58,10 @@ var RoleTable = auth.RoleTable{
 	// 第三梯队-14：DAG 可视化
 	"GET /api/v1/tasks/:id/dag": {"viewer"},
 	// 第三梯队-11：多集群
-	"POST /api/v1/clusters":       {"admin"},
-	"GET /api/v1/clusters":        {"viewer"},
-	"DELETE /api/v1/clusters/:id": {"admin"},
+	"POST /api/v1/clusters":            {"admin"},
+	"GET /api/v1/clusters":             {"viewer"},
+	"DELETE /api/v1/clusters/:id":      {"admin"},
+	"GET /api/v1/cluster/gpu-capacity": {"viewer"},
 	// ---- 阶段 B：训练任务 ----
 	"POST /api/v1/training-jobs":            {"submit"},
 	"POST /api/v1/training-jobs/clone":      {"submit"},
