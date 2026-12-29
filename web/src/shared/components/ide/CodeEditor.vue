@@ -16,6 +16,7 @@ import { css } from '@codemirror/lang-css'
 import { markdown } from '@codemirror/lang-markdown'
 import { yaml } from '@codemirror/lang-yaml'
 import { sql } from '@codemirror/lang-sql'
+import { apiPost } from '@/shared/api/endpoints'
 import { detectLanguage, formatSource, type CodeLanguageId, type FormatResult } from '@/shared/utils/codeFormat'
 
 interface CursorInfo {
@@ -23,6 +24,8 @@ interface CursorInfo {
   column: number
   selected: number
   selectionText?: string
+  selectionStartLine?: number
+  selectionEndLine?: number
 }
 
 const props = withDefaults(defineProps<{
@@ -160,6 +163,57 @@ function completionSource(context: CompletionContext): CompletionResult | null {
   }
 }
 
+function normalizeAICompletion(text: string): string {
+  let out = (text || '').replace(/\r\n/g, '\n').trim()
+  if (!out) return ''
+  const fenced = /^```[\w-]*\n([\s\S]*?)\n```$/.exec(out)
+  if (fenced) out = fenced[1]
+  out = out.replace(/^\n+/, '')
+  return out.slice(0, 4000)
+}
+
+async function requestAICompletion(context: CompletionContext): Promise<CompletionResult | null> {
+  const doc = context.state.doc.toString()
+  const before = doc.slice(0, context.pos)
+  if (!before.trim()) return null
+  const line = context.state.doc.lineAt(context.pos)
+  const lang = detectLanguage(props.path || '')
+  const tail = before.slice(-12000)
+  try {
+    const resp = await apiPost.aiAssist({
+      action: 'complete',
+      code: tail,
+      language: lang === 'text' ? undefined : lang,
+      context: `当前文件：${props.path || '未命名'}。光标位于第 ${line.number} 行第 ${context.pos - line.from + 1} 列，请只返回光标处应继续输入的代码片段，不要重复已有代码，也不要使用 Markdown 代码块。`,
+      fileName: props.path ? props.path.slice(0, 256) : undefined,
+      temperature: 0.1,
+      maxTokens: 384,
+    })
+    const suggestion = normalizeAICompletion(resp.suggestion || '')
+    if (!suggestion) return null
+    const firstLine = suggestion.split('\n')[0].trim() || suggestion
+    return {
+      from: context.pos,
+      filter: false,
+      options: [{
+        label: firstLine.slice(0, 48),
+        displayLabel: `AI 补全：${firstLine.slice(0, 64)}`,
+        detail: suggestion.includes('\n') ? `${suggestion.split('\n').length} 行 · 回车采纳` : '回车采纳',
+        type: 'text',
+        apply: suggestion,
+        boost: 9,
+      }],
+    }
+  } catch {
+    return null
+  }
+}
+
+function aiCompletionSource(context: CompletionContext): CompletionResult | null | Promise<CompletionResult | null> {
+  if (!context.explicit || props.readOnly) return null
+  return requestAICompletion(context)
+}
+
 function jsonLinter(viewRef: EditorView): Diagnostic[] {
   if (detectLanguage(props.path || '') !== 'json') return []
   const text = viewRef.state.doc.toString()
@@ -221,6 +275,8 @@ function currentCursorInfo(state: EditorState): CursorInfo {
     column: range.head - line.from + 1,
     selected: Math.abs(range.to - range.from),
     selectionText: range.empty ? '' : state.sliceDoc(range.from, range.to).slice(0, 16000),
+    selectionStartLine: range.empty ? line.number : state.doc.lineAt(range.from).number,
+    selectionEndLine: range.empty ? line.number : state.doc.lineAt(range.to).number,
   }
 }
 
@@ -236,7 +292,7 @@ function createState(doc: string): EditorState {
       readOnlyCompartment.of(EditorState.readOnly.of(props.readOnly)),
       indentUnit.of(' '.repeat(detectLanguage(props.path) === 'python' ? 4 : 2)),
       autocompletion({
-        override: [completionSource],
+        override: [completionSource, aiCompletionSource],
         activateOnTyping: true,
         maxRenderedOptions: 40,
         icons: false,

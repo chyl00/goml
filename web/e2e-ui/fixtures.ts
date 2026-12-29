@@ -94,10 +94,18 @@ const aiConfig = {
   providers: [
     { name: 'dashscope', type: 'openai-compatible', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', hasKey: true, disabled: false, configured: true },
   ],
+  skills: [
+    { id: 'explain', name: '解释代码', description: '逐段讲解代码逻辑', action: 'explain', builtin: true },
+    { id: 'review', name: '审查代码', description: '检查缺陷与风险', action: 'review', builtin: true },
+    { id: 'fix', name: '修复错误', description: '定位错误并输出修正代码', action: 'fix', builtin: true },
+    { id: 'generate', name: '生成代码', description: '按需求生成代码', action: 'generate', needsPrompt: true, builtin: true },
+  ],
   webSearchEnabled: true,
   webSearchEndpoint: 'https://cn.bing.com/search',
   maxCodeBytes: 65536,
   maxContextBytes: 8192,
+  maxReferenceFiles: 8,
+  maxReferenceBytes: 49152,
 }
 
 function dataFor(method: string, path: string, search: URLSearchParams): unknown {

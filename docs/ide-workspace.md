@@ -1,8 +1,8 @@
 # 在线 IDE 代码工作空间模块使用说明
 
-> 版本：v0.8.0（2026-12-29） · 适用读者：研究生 / 算法工程师 / 开发 / 测试 / 运维
+> 版本：v0.8.1（2026-12-30） · 适用读者：研究生 / 算法工程师 / 开发 / 测试 / 运维
 >
-> 本版更新：AI 助手已融合到 IDE 右侧面板（`/ai-assist` 重定向到 `/ide`，不再提供独立 AI 辅助页面），支持在面板内配置用户自定义 API 模型（迁移 `046_user_ai_provider.sql`）；补充最新权限码、测试规模与部署说明。基础能力：CodeMirror 6 编辑器、内容级 diff 与快照回溯、仓库独立依赖/环境配置、多工作空间切换、真实 TrainingJob 实验运行链路、AI 助手 7 种动作与联网检索（迁移 `migrations/040_ide_workspace_enhancements.sql`）。
+> 本版更新：IDE AI 助手交互重构——输入框支持选取代码片段、引用代码文件；解释/审查/修复/生成改为后端下发的内置技能；代码补全内置于编辑器（自动补全 + `Ctrl+Space` 触发 AI 补全，不作为技能动作）；联网检索改为输入框开关（开启时检索结果注入模型输入，关闭时仅发送聊天框内容与代码上下文）。基础能力：CodeMirror 6 编辑器、内容级 diff 与快照回溯、仓库独立依赖/环境配置、多工作空间切换、真实 TrainingJob 实验运行链路（迁移 `migrations/040_ide_workspace_enhancements.sql`）。
 
 ---
 
@@ -17,7 +17,7 @@
 | 在线 IDE | 多标签代码编辑、语法高亮、补全、格式化、搜索、文件树管理 | `/ide?repo=<repoId>` | VS Code |
 | 版本控制 | 文件快照 commit、历史查看、内容级差异对比、回滚生成新 commit | IDE 内「版本」面板 | Git |
 | 实验运行 | 选择权重与参数，一键创建真实训练任务并查看日志/状态/取消 | IDE 内「运行」面板 | SageMaker Studio |
-| AI 辅助 | 解释/审查/修复/补全/生成/对话/联网检索，接入平台推理网关与用户自定义 API 模型 | IDE 右侧 AI 助手面板（`/ai-assist` 重定向 `/ide`） | Copilot / Cursor |
+| AI 辅助 | 内置技能（解释/审查/修复/生成）、对话、输入框引用代码片段与仓库文件、编辑器内置代码补全（含 AI 补全）、联网检索开关，接入平台推理网关与用户自定义 API 模型 | IDE 右侧 AI 助手面板（`/ai-assist` 重定向 `/ide`） | Copilot / Cursor |
 
 ### 1.1 整体架构（逻辑视图）
 
@@ -57,7 +57,7 @@
 1. **文件保存**：`IdeView` → `PUT /api/v1/repos/:id/file?path=...` → `IDERepositoryLogic.SaveFileAt`（归属校验 + `normalizeRepoPath` + 1MB 限制）→ `store.SaveRepoFile`（UPSERT）。
 2. **提交与差异**：`POST .../commits` → 读取仓库全部文件生成 `snapshot`（path → content）→ `CreateCommitSnapshot`（sha256 前 12 位 hash、parent 链、自动计算 added/modified/deleted，无变化返回 `ErrNoChanges`）。`GET .../commits/:hash/diff` 对比父快照，`buildFileDiff` 产出逐行 `equal/add/del`。回滚 = 恢复工作区文件 + 追加一条新 commit，不改写历史。
 3. **实验运行**：`POST .../experiment-runs` → 校验 repo 归属与运行 ID 幂等 → 取指定 commit 快照（或工作区）→ `buildExperimentLaunch` 将代码 base64 内联到 `sh -c`，在 `/workspace` 还原并注入 `MODEL_WEIGHT` / `IDE_RUN_ID` / `IDE_REPO_ID` / 自定义 env，超参写入训练配置 YAML → 调用 `TrainingLogic.Submit` 创建真实训练任务并回填 `trainingJobId` → 之后读取/列表时从训练任务同步状态与诊断信息。
-4. **AI 辅助**：`POST /api/v1/ai/assist` → 校验动作与长度限制 → 可选联网检索（默认 Bing RSS，失败仅写 warning 不阻塞）→ 组装 system/user/history 消息 → 通过推理网关真实调用 LLM → 返回代码建议、解释、模型、token/成本、来源与警告。
+4. **AI 辅助**：`POST /api/v1/ai/assist` → 校验动作、代码/引用文件与长度限制 → `webSearch=true` 时联网检索（默认 Bing RSS，结果注入 system prompt，失败仅写 warning 不阻塞；关闭时不检索）→ 组装 system/user/history 消息（`references` 引用文件内容拼接进 user prompt）→ 通过推理网关真实调用 LLM → 返回代码建议、解释、模型、token/成本、来源与警告。
 
 ---
 
@@ -72,10 +72,10 @@
    - 推理脚本模板：生成 `infer.py`、`requirements.txt`、`README.md`，使用 `MODEL_WEIGHT` 执行推理。
    仓库拥有独立环境配置（Python 版本、依赖列表、环境变量、GPU、镜像），并附带 `framework` 等扩展 JSON。
 3. **进入 IDE**：在仓库卡片点击「打开 IDE」，进入 `/ide?repo=<repoId>`。
-4. **编写代码**：左侧文件树新建/建目录/重命名/移动/删除/上传；编辑器支持多标签、语法高亮、自动补全、搜索、格式化（`Shift+Alt+F`）、保存（`Ctrl+S`）；`Ctrl/Cmd+P` 快速打开文件。
+4. **编写代码**：左侧文件树新建/建目录/重命名/移动/删除/上传；编辑器支持多标签、语法高亮、内置代码补全（输入时弹出本地片段/文档词补全，`Ctrl+Space` 可触发 AI 补全建议，回车采纳）、搜索、格式化（`Shift+Alt+F`）、保存（`Ctrl+S`）；`Ctrl/Cmd+P` 快速打开文件。
 5. **提交版本**：点击「提交」，填写说明后生成快照 commit；在「版本」面板查看历史、打开差异抽屉、对任意历史版本执行回滚（会追加新 commit）。
 6. **一键运行实验**：点击「运行」，选择训练/推理、实验名称、commit、模型权重、启动命令、lr/epochs/batch_size 等参数、镜像/worker/GPU/超时/环境变量，提交后生成真实 TrainingJob，可查看运行状态、阶段诊断、日志流（SSE）并支持取消与克隆。
-7. **AI 辅助**：在 IDE 右侧打开 AI 助手，选择平台模型或自己接入的 API 模型与快捷动作（解释代码/审查代码/修复错误/补全代码/生成代码/联网检索/多轮对话），生成结果中的代码块可一键插入或替换选区；原 `/ai-assist` 路径重定向到 `/ide`，不再有独立页面。
+7. **AI 辅助**：在 IDE 右侧打开 AI 助手，选择平台模型或自己接入的 API 模型；在输入框中选取代码片段（编辑器选区自动附加，或点「选取片段」按行范围选择）并点「引用文件」选择仓库文件；点击「内置技能」（解释代码/审查代码/修复错误/生成代码）或直接对话；输入框底部「联网检索」开关控制是否把实时检索结果加入模型输入；生成结果中的代码块可一键插入或替换选区；原 `/ai-assist` 路径重定向到 `/ide`，不再有独立页面。
 
 ---
 
@@ -138,11 +138,12 @@
 
 ### 3.6 AI 助手
 
-- **7 种动作**：`explain` 解释代码、`review` 审查代码、`fix` 修复错误、`complete` 补全代码、`generate` 生成代码、`search` 联网检索、`chat` 多轮对话。
+- **内置技能**：`GET /api/v1/ai/assist/config` 返回 `skills` 目录，前端在输入框上方展示「内置技能」按钮：`explain` 解释代码、`review` 审查代码、`fix` 修复错误、`generate` 生成代码。补全不再作为可选快捷动作：`complete` 仅供编辑器内置补全调用（`Ctrl+Space` 触发 AI 补全建议，普通输入时保留本地片段补全）。
+- **上下文引用**：编辑器选中代码后自动在输入框显示代码片段胶囊（可移除）；也可点「选取片段」在弹窗中按行范围选取当前文件片段；点「引用文件」可多选仓库文件（最多 8 个、内容总字节 ≤ 48KB，超出自动截断）。发送时片段放入 `code`，引用文件放入 `references`，后端将引用文件内容拼入模型 user prompt。
 - **模型与供应商**：模型列表合并平台推理网关 `gateway.models` 与当前用户在「AI 设置」中配置的自定义 API 模型（`POST /api/v1/ai/providers`，迁移 `046_user_ai_provider`）；供应商菜单展示类型、BaseURL、是否配置（`configured`）与是否禁用；平台供应商密钥由服务端环境变量注入，用户 API Key 仅保存在服务端且不回显明文。
-- **联网检索**：当 `ai.webSearchEnabled=true` 时前端可开启开关；检索结果作为上下文注入并在回复下方标注来源；检索失败会附带 warning 降级，不影响主回答。
+- **联网检索开关**：输入框底部提供「联网检索」开关（不再是快捷动作）。开启且服务端 `ai.webSearchEnabled=true` 时，聊天与技能请求都会以 `webSearch=true` 发起，检索结果注入模型输入并在回复下方标注来源；关闭时 `webSearch=false`，不执行检索，仅发送聊天框输入与代码上下文。检索失败会附带 warning 降级，不影响主回答。
 - **代码块操作**：回复中的代码块支持复制；在 IDE 侧栏中可一键插入光标处或替换当前选区。
-- **输入限制**：代码 ≤ 64KB、上下文/提示词各 ≤ 8KB、历史最多 12 条且总计 ≤ 32KB、`maxTokens` 0–8192（0 使用默认值）、`temperature` 0–2。
+- **输入限制**：代码 ≤ 64KB、上下文/提示词各 ≤ 8KB、引用文件最多 8 个且总字节 ≤ 48KB、单文件路径 ≤ 512 字节、历史最多 12 条且总计 ≤ 32KB、`maxTokens` 0–8192（0 使用默认值）、`temperature` 0–2。
 
 ---
 
@@ -153,7 +154,7 @@
 | 项 | 内容 |
 |---|---|
 | 职责边界 | 前端组件/工具/API 封装与后端 handler/logic/store/model 分层；不跨层直接访问数据库 |
-| 核心能力 | CodeMirror 6 编辑、LCS 行级 diff、快照提交/回滚、实验启动脚本生成、TrainingJob 集成、AI 提示词与联网检索 |
+| 核心能力 | CodeMirror 6 编辑与内置补全（本地片段 + AI 补全）、LCS 行级 diff、快照提交/回滚、实验启动脚本生成、TrainingJob 集成、AI 内置技能、代码片段/文件引用与联网检索开关 |
 | 依赖关系 | `views → shared/components|utils|api → shared/types`；后端 `handler → logic → store → model`，`logic` 不反向依赖 `handler`（`make arch-check` 校验） |
 | 交互逻辑 | 所有请求统一走 `/api/v1` JSON Envelope；写操作 `submit`，读操作 `viewer`；SSE 日志流复用任务日志通道 |
 
@@ -162,7 +163,7 @@
 - `shared/components/ide/CodeEditor.vue`：CodeMirror 6 封装，暴露 `format/applyText/openSearch/focus/getCursorInfo/getSelection`。
 - `shared/components/ide/IdeFileTree.vue`：目录树展示与操作菜单。
 - `shared/components/ide/DiffViewer.vue`：逐行差异着色渲染。
-- `shared/components/ide/AiAssistantPanel.vue`：模型配置、快捷动作、代码块插入/替换、来源与警告。
+- `shared/components/ide/AiAssistantPanel.vue`：模型配置、内置技能、代码片段/文件引用、联网检索开关、代码块插入/替换、来源与警告。
 - `shared/utils/fileTree.ts`、`codeFormat.ts`、`markdownCode.ts`：纯函数工具并配有单元测试。
 
 ### 4.2 业务层面
@@ -472,8 +473,8 @@ ai:
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| POST | `/api/v1/ai/assist` | ai:use | AI 代码辅助（7 种动作） |
-| GET | `/api/v1/ai/assist/config` | `ai:view` / `ide:view` | 平台模型/用户自定义模型/供应商/联网检索配置（密钥脱敏） |
+| POST | `/api/v1/ai/assist` | ai:use | AI 代码辅助（内置技能/对话/补全动作 + 可选联网检索开关） |
+| GET | `/api/v1/ai/assist/config` | `ai:view` / `ide:view` | 平台模型/用户自定义模型/供应商/内置技能/联网检索/引用限制配置（密钥脱敏） |
 | GET | `/api/v1/ai/providers` | `ai:view` / `ide:view` | 当前用户的自定义 AI Provider 列表 |
 | POST | `/api/v1/ai/providers` | `ai:use` / `ide:write` | 新增用户自定义 AI Provider |
 | PUT | `/api/v1/ai/providers/:id` | `ai:use` / `ide:write` | 更新用户自定义 AI Provider |
@@ -485,22 +486,24 @@ ai:
 
 ```json
 {
-  "action": "complete | fix | generate | explain | chat | review | search",
-  "code": "当前代码（complete/fix/explain/review 必填）",
+  "action": "complete | fix | generate | explain | chat | review（search 为兼容旧客户端保留）",
+  "code": "当前代码或用户选取的代码片段（complete/fix/explain/review 与 references 至少提供其一）",
   "language": "python",
   "context": "报错信息或文件路径（≤8KB）",
-  "prompt": "生成/问答/检索提示（≤8KB）",
+  "prompt": "生成/问答/补充说明（≤8KB）",
   "fileName": "train.py（≤256 字符）",
   "model": "模型别名（≤64 字符，缺省 ai.assistModel）",
   "temperature": 0.2,
   "maxTokens": 2048,
   "webSearch": false,
+  "references": [ { "path": "utils.py", "content": "def helper(): ...", "language": "python" } ],
   "history": [ { "role": "user", "content": "…" }, { "role": "assistant", "content": "…" } ]
 }
 ```
 
-- 校验：动作须为 7 种之一；除 `generate/chat/search` 外 `code` 必填；`search` 需 `prompt` 或 `context`；`code` ≤64KB；`temperature` ∈ [0,2]；`maxTokens` ∈ [0,8192]（0 用默认值）；`history` 角色仅 `user/assistant`，最多 12 条且总字节 ≤32KB；`model` 必须在网关模型目录中解析成功，否则 `422`/对应错误。
-- 联网检索：`webSearch=true` 且服务端 `ai.webSearchEnabled=true` 时，在回答前检索网页（默认 Bing RSS，最多 5 条）；检索失败不报错，写入 `warnings` 并降级为普通回答；`search` 动作或显式联网时使用检索结果上下文。
+- 校验：`action` 须为允许动作之一（`complete/fix/generate/explain/chat/review`，兼容旧 `search`）；除 `generate/chat/search` 外需提供非空 `code` 或至少一个 `references`；`search` 需 `prompt` 或 `context`；`code` ≤64KB；`references` 最多 8 个、单路径 ≤512 字节、总内容 ≤48KB；`temperature` ∈ [0,2]；`maxTokens` ∈ [0,8192]（0 用默认值）；`history` 角色仅 `user/assistant`，最多 12 条且总字节 ≤32KB；`model` 必须在网关模型目录中解析成功，否则 `422`/对应错误。
+- 上下文注入：`references` 中每个文件以“文件: path + 代码围栏”追加到 user prompt，供模型结合回答。
+- 联网检索：输入框「联网检索」开关控制 `webSearch`；`webSearch=true` 且服务端 `ai.webSearchEnabled=true` 时，在回答前检索网页（默认 Bing RSS，最多 5 条），检索结果追加到 system prompt 并返回 `sources`；`webSearch=false` 时不检索，仅发送聊天框输入与代码上下文；检索失败不报错，写入 `warnings` 并降级为普通回答。旧 `search` 动作仍兼容处理为联网检索。
 - 响应 `200`：
 
 ```json
@@ -561,7 +564,7 @@ go test ./tests/...
 make arch-check
 ```
 
-新增逻辑测试：`internal/logic/ide_helpers_test.go`、`internal/logic/ai_websearch_test.go`、`internal/logic/aiassistlogic_test.go`，覆盖路径规范化（含绝对路径拒绝）、LCS diff 统计、入口探测与启动脚本约束、env key 校验、联网检索解析与降级、AI 历史/提示词/配置等。
+新增逻辑测试：`internal/logic/ide_helpers_test.go`、`internal/logic/ai_websearch_test.go`、`internal/logic/aiassistlogic_test.go`，覆盖路径规范化（含绝对路径拒绝）、LCS diff 统计、入口探测与启动脚本约束、env key 校验、联网检索解析与降级、AI 历史/提示词/配置、内置技能目录、引用文件校验与提示词注入、联网检索关闭不注入等。
 
 ---
 
@@ -594,6 +597,7 @@ make arch-check
 
 ## 9. 变更记录
 
+- **v0.8.1（2026-12-30）**：IDE AI 助手交互整改：输入框支持代码片段选取与仓库文件引用（`references` 注入提示词）；解释/审查/修复/生成改由后端 `skills` 目录下发为内置技能；补全改为编辑器内置能力（`Ctrl+Space` 触发 AI 补全建议）；联网检索改为输入框开关（开启注入检索结果，关闭仅发聊天内容）；新增后端引用校验与相关测试。
 - **v0.8.0（2026-12-29）**：AI 助手融合到 IDE 右侧面板（`/ai-assist` 重定向 `/ide`），支持用户自定义 API 模型（`/api/v1/ai/providers`、迁移 046）；权限说明更新为 RBAC 权限码；补充空列表响应归一化（前端 `asArray` / 后端 `nonNullSlice`）修复空数据白屏；测试更新为 29 文件 / 133 用例。
 - **v0.7.0（2026-12-27）**：新增 CodeMirror 6 编辑器与多标签 IDE；文件目录移动/上传/重命名；快照 commit、真实 LCS diff、回滚追加提交；工作空间/仓库独立环境配置与模板；完整实验运行链路（真实 TrainingJob、幂等、状态同步、取消）；AI 助手 7 动作、模型/供应商目录、多轮历史、联网检索降级；迁移 040；补充单元测试与 API 文档。
 - **v0.6.0**：初版工作空间/仓库/文件/commit 基线接口与 AI 补全/修复/生成/解释占位实现。

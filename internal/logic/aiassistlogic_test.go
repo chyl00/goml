@@ -68,6 +68,26 @@ func TestConfigInfo(t *testing.T) {
 		if resp.MaxCodeBytes != maxAIAssistCodeBytes || resp.MaxContextBytes != maxAIAssistContextBytes {
 			t.Fatalf("unexpected limits: %#v", resp)
 		}
+		if resp.MaxReferenceFiles != maxAIAssistReferenceFiles || resp.MaxReferenceBytes != maxAIAssistReferenceBytes {
+			t.Fatalf("unexpected reference limits: %#v", resp)
+		}
+		if len(resp.Skills) != 4 {
+			t.Fatalf("unexpected skills: %#v", resp.Skills)
+		}
+		skillActions := make([]string, 0, len(resp.Skills))
+		for _, skill := range resp.Skills {
+			if !skill.Builtin || skill.ID == "" || skill.Name == "" || skill.Action == "" {
+				t.Fatalf("builtin skill incomplete: %#v", skill)
+			}
+			if skill.Action == "complete" || skill.Action == "search" {
+				t.Fatalf("complete/search must not be exposed as skills: %#v", skill)
+			}
+			skillActions = append(skillActions, skill.Action)
+		}
+		wantSkills := []string{"explain", "review", "fix", "generate"}
+		if strings.Join(skillActions, ",") != strings.Join(wantSkills, ",") {
+			t.Fatalf("skill actions = %v, want %v", skillActions, wantSkills)
+		}
 		if len(resp.Providers) != 0 {
 			t.Fatalf("expected no providers, got %#v", resp.Providers)
 		}
@@ -136,6 +156,17 @@ func TestAssistValidation(t *testing.T) {
 		{"max tokens too high", types.AIAssistReq{Action: "chat", Prompt: "hi", MaxTokens: maxAIAssistTokens + 1}},
 		{"max tokens negative", types.AIAssistReq{Action: "chat", Prompt: "hi", MaxTokens: -1}},
 		{"history invalid role", types.AIAssistReq{Action: "chat", Prompt: "hi", History: []types.ChatMessage{{Role: "system", Content: "x"}}}},
+		{"too many references", types.AIAssistReq{Action: "chat", Prompt: "hi", References: func() []types.AIReference {
+			out := make([]types.AIReference, 0, maxAIAssistReferenceFiles+1)
+			for i := 0; i <= maxAIAssistReferenceFiles; i++ {
+				out = append(out, types.AIReference{Path: fmt.Sprintf("f%d.py", i), Content: "x"})
+			}
+			return out
+		}()}},
+		{"reference missing path", types.AIAssistReq{Action: "chat", Prompt: "hi", References: []types.AIReference{{Content: "x"}}}},
+		{"reference path too long", types.AIAssistReq{Action: "chat", Prompt: "hi", References: []types.AIReference{{Path: strings.Repeat("p", maxAIAssistReferencePath+1), Content: "x"}}}},
+		{"reference language too long", types.AIAssistReq{Action: "chat", Prompt: "hi", References: []types.AIReference{{Path: "a.py", Content: "x", Language: strings.Repeat("l", 33)}}}},
+		{"references too large", types.AIAssistReq{Action: "chat", Prompt: "hi", References: []types.AIReference{{Path: "a.py", Content: strings.Repeat("a", maxAIAssistReferenceBytes/2+1)}, {Path: "b.py", Content: strings.Repeat("b", maxAIAssistReferenceBytes/2+1)}}}},
 		{"history too large", types.AIAssistReq{Action: "chat", Prompt: "hi", History: func() []types.ChatMessage {
 			out := make([]types.ChatMessage, 9)
 			for i := range out {
@@ -163,6 +194,7 @@ func TestAssistValidation(t *testing.T) {
 		{Action: "chat", Prompt: "hi", Temperature: &temp},
 		{Action: "generate", Prompt: "write a function"},
 		{Action: "search", Prompt: "latest docs"},
+		{Action: "explain", References: []types.AIReference{{Path: "a.py", Content: "print(1)", Language: "python"}}},
 	} {
 		gw := &fakeAIGateway{resp: &types.PlaygroundResp{Content: "ok", Model: "qwen-plus", Provider: "p"}}
 		l := NewAIAssistLogic(context.Background(), newAISvc(gw, defaultAIConfig()))
@@ -257,7 +289,7 @@ func TestAssistSuccessBuildsMessagesAndUsesConfig(t *testing.T) {
 	if len(call.Messages) != 4 {
 		t.Fatalf("messages len = %d, want system+2 history+user: %#v", len(call.Messages), call.Messages)
 	}
-	if call.Messages[0].Role != "system" || !strings.Contains(call.Messages[0].Content, "complete the code") {
+	if call.Messages[0].Role != "system" || !strings.Contains(call.Messages[0].Content, "补全接下来的代码") {
 		t.Fatalf("system prompt mismatch: %#v", call.Messages[0])
 	}
 	if call.Messages[1].Role != "user" || call.Messages[1].Content != "hi" {
@@ -267,8 +299,8 @@ func TestAssistSuccessBuildsMessagesAndUsesConfig(t *testing.T) {
 		t.Fatalf("history[1] mismatch: %#v", call.Messages[2])
 	}
 	last := call.Messages[3]
-	if last.Role != "user" || !strings.Contains(last.Content, "File: train.py") || !strings.Contains(last.Content, "Language: python") ||
-		!strings.Contains(last.Content, "Context: missing return") || !strings.Contains(last.Content, "def f():") {
+	if last.Role != "user" || !strings.Contains(last.Content, "文件: train.py") || !strings.Contains(last.Content, "语言: python") ||
+		!strings.Contains(last.Content, "上下文: missing return") || !strings.Contains(last.Content, "def f():") {
 		t.Fatalf("user prompt mismatch: %#v", last)
 	}
 }
@@ -304,7 +336,7 @@ func TestAssistGenerateAndExplicitOptions(t *testing.T) {
 		t.Fatalf("temperature not propagated: %#v", call.Temperature)
 	}
 	prompt := call.Messages[len(call.Messages)-1].Content
-	for _, want := range []string{"Requirement: make a script", "Context: keep it short", "Existing code:", "print(1)"} {
+	for _, want := range []string{"需求: make a script", "上下文: keep it short", "已有代码:", "print(1)"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("generate prompt missing %q:\n%s", want, prompt)
 		}
@@ -392,10 +424,12 @@ func TestAssistWebSearchInjectionAndDegrade(t *testing.T) {
 		}
 	})
 
-	t.Run("webSearch flag on non-search action triggers search", func(t *testing.T) {
+	t.Run("webSearch flag on chat triggers search and injects sources into model input", func(t *testing.T) {
 		called := 0
-		webSearchFunc = func(_ context.Context, _, _ string, _ int) ([]types.AISource, error) {
+		var gotQuery string
+		webSearchFunc = func(_ context.Context, _, query string, _ int) ([]types.AISource, error) {
 			called++
+			gotQuery = query
 			return []types.AISource{{Title: "T", URL: "https://e.com", Snippet: "s"}}, nil
 		}
 		gw := &fakeAIGateway{resp: &types.PlaygroundResp{Content: "ok", Model: "qwen-plus", Provider: "p"}}
@@ -406,6 +440,40 @@ func TestAssistWebSearchInjectionAndDegrade(t *testing.T) {
 		}
 		if called != 1 || len(resp.Sources) != 1 {
 			t.Fatalf("expected web search called once with sources: called=%d sources=%#v", called, resp.Sources)
+		}
+		if gotQuery != "what is new" {
+			t.Fatalf("search query = %q, want chat prompt", gotQuery)
+		}
+		system := gw.calls[0].Messages[0].Content
+		for _, want := range []string{"参考资料", "[1] T", "URL: https://e.com"} {
+			if !strings.Contains(system, want) {
+				t.Errorf("system prompt missing %q:\n%s", want, system)
+			}
+		}
+	})
+
+	t.Run("webSearch off sends chat input without search or reference sources", func(t *testing.T) {
+		called := 0
+		webSearchFunc = func(_ context.Context, _, _ string, _ int) ([]types.AISource, error) {
+			called++
+			return []types.AISource{{Title: "SHOULD_NOT_APPEAR", URL: "https://e.com", Snippet: "s"}}, nil
+		}
+		gw := &fakeAIGateway{resp: &types.PlaygroundResp{Content: "ok", Model: "qwen-plus", Provider: "p"}}
+		l := NewAIAssistLogic(context.Background(), newAISvc(gw, defaultAIConfig()))
+		resp, err := l.Assist(types.AIAssistReq{Action: "chat", Prompt: "直接使用聊天框内容", WebSearch: false})
+		if err != nil {
+			t.Fatalf("Assist error: %v", err)
+		}
+		if called != 0 || len(resp.Sources) != 0 {
+			t.Fatalf("web search must be skipped when disabled: called=%d sources=%#v", called, resp.Sources)
+		}
+		system := gw.calls[0].Messages[0].Content
+		if strings.Contains(system, "参考资料") || strings.Contains(system, "SHOULD_NOT_APPEAR") {
+			t.Fatalf("sources must not be injected when webSearch is off: %s", system)
+		}
+		userPrompt := gw.calls[0].Messages[len(gw.calls[0].Messages)-1].Content
+		if !strings.Contains(userPrompt, "直接使用聊天框内容") {
+			t.Fatalf("chat input missing from user prompt: %s", userPrompt)
 		}
 	})
 
@@ -484,6 +552,39 @@ func TestAssistWebSearchInjectionAndDegrade(t *testing.T) {
 			t.Fatalf("query rune length = %d, want 300", n)
 		}
 	})
+}
+
+func TestAssistReferencesPromptInjection(t *testing.T) {
+	gw := &fakeAIGateway{resp: &types.PlaygroundResp{Content: "ok", Model: "qwen-plus", Provider: "p"}}
+	l := NewAIAssistLogic(context.Background(), newAISvc(gw, defaultAIConfig()))
+	_, err := l.Assist(types.AIAssistReq{
+		Action: "explain",
+		References: []types.AIReference{
+			{Path: "utils.py", Content: "def helper():\n    return 1", Language: "python"},
+			{Path: "config.yaml", Content: "lr: 0.001"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Assist error: %v", err)
+	}
+	if len(gw.calls) != 1 {
+		t.Fatalf("gateway calls = %d, want 1", len(gw.calls))
+	}
+	userPrompt := gw.calls[0].Messages[len(gw.calls[0].Messages)-1].Content
+	for _, want := range []string{
+		"以下是用户引用的代码文件",
+		"文件: utils.py",
+		"def helper():",
+		"文件: config.yaml",
+		"lr: 0.001",
+	} {
+		if !strings.Contains(userPrompt, want) {
+			t.Errorf("user prompt missing %q:\n%s", want, userPrompt)
+		}
+	}
+	if strings.Contains(userPrompt, "代码:\n```python\n\n```") {
+		t.Fatalf("empty code block should be omitted when only references are provided:\n%s", userPrompt)
+	}
 }
 
 func TestValidateAssistHistory(t *testing.T) {

@@ -10,6 +10,12 @@ components:
         maxContextBytes:
           format: int64
           type: integer
+        maxReferenceBytes:
+          format: int64
+          type: integer
+        maxReferenceFiles:
+          format: int64
+          type: integer
         models:
           items:
             $ref: '#/components/schemas/AIModelOption'
@@ -30,6 +36,10 @@ components:
         requestTimeoutSeconds:
           format: int64
           type: integer
+        skills:
+          items:
+            $ref: '#/components/schemas/AISkillOption'
+          type: array
         webSearchEnabled:
           type: boolean
         webSearchEndpoint:
@@ -38,12 +48,15 @@ components:
       - defaultModel
       - maxCodeBytes
       - maxContextBytes
+      - maxReferenceBytes
+      - maxReferenceFiles
       - models
       - perUserConcurrency
       - perUserDailyTokens
       - perUserRpm
       - providers
       - requestTimeoutSeconds
+      - skills
       - webSearchEnabled
       - webSearchEndpoint
       type: object
@@ -70,6 +83,10 @@ components:
           type: string
         prompt:
           type: string
+        references:
+          items:
+            $ref: '#/components/schemas/AIReference'
+          type: array
         temperature:
           type: number
         webSearch:
@@ -84,6 +101,7 @@ components:
       - maxTokens
       - model
       - prompt
+      - references
       - temperature
       - webSearch
       type: object
@@ -238,6 +256,41 @@ components:
       - model
       - name
       - updatedAt
+      type: object
+    AIReference:
+      properties:
+        content:
+          type: string
+        language:
+          type: string
+        path:
+          type: string
+      required:
+      - content
+      - language
+      - path
+      type: object
+    AISkillOption:
+      properties:
+        action:
+          type: string
+        builtin:
+          type: boolean
+        description:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        needsPrompt:
+          type: boolean
+      required:
+      - action
+      - builtin
+      - description
+      - id
+      - name
+      - needsPrompt
       type: object
     AISource:
       properties:

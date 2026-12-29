@@ -1244,17 +1244,35 @@ type ExperimentRunResp struct {
 
 // AIAssistReq POST /api/v1/ai/assist
 type AIAssistReq struct {
-	Action      string        `json:"action"`                // 必填：complete | fix | generate | explain | chat | review | search
-	Code        string        `json:"code,omitempty"`        // 当前代码（search 时可空）
+	Action      string        `json:"action"`                // 必填：complete | fix | generate | explain | chat | review（search 为兼容旧客户端保留）
+	Code        string        `json:"code,omitempty"`        // 当前代码或用户选取的代码片段
 	Language    string        `json:"language,omitempty"`    // 可选：代码语言
 	Context     string        `json:"context,omitempty"`     // 可选：上下文（如错误信息/文件路径）
-	Prompt      string        `json:"prompt,omitempty"`      // 可选：生成/问答/检索提示
+	Prompt      string        `json:"prompt,omitempty"`      // 可选：生成/问答提示
 	FileName    string        `json:"fileName,omitempty"`    // 可选：当前文件名
 	Model       string        `json:"model,omitempty"`       // 可选：指定模型别名（默认 ai.assistModel）
 	Temperature *float64      `json:"temperature,omitempty"` // 可选：采样温度
 	MaxTokens   int           `json:"maxTokens,omitempty"`   // 可选：最大输出 token
-	WebSearch   bool          `json:"webSearch,omitempty"`   // 可选：启用联网检索增强
+	WebSearch   bool          `json:"webSearch,omitempty"`   // 可选：联网检索开关，开启时将检索结果注入模型输入
 	History     []ChatMessage `json:"history,omitempty"`     // 可选：多轮对话上下文
+	References  []AIReference `json:"references,omitempty"`  // 可选：AI 输入框引用的代码文件
+}
+
+// AIReference AI 输入框引用的代码文件
+type AIReference struct {
+	Path     string `json:"path"`
+	Content  string `json:"content"`
+	Language string `json:"language,omitempty"`
+}
+
+// AISkillOption AI 助手内置技能目录项
+type AISkillOption struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Action      string `json:"action"` // 对应的 AIAssistReq.Action
+	NeedsPrompt bool   `json:"needsPrompt,omitempty"`
+	Builtin     bool   `json:"builtin"`
 }
 
 // AISource 联网检索来源
@@ -1305,10 +1323,13 @@ type AIAssistConfigResp struct {
 	DefaultModel       string             `json:"defaultModel"`
 	Models             []AIModelOption    `json:"models"`
 	Providers          []AIProviderOption `json:"providers"`
+	Skills             []AISkillOption    `json:"skills"`
 	WebSearchEnabled   bool               `json:"webSearchEnabled"`
 	WebSearchEndpoint  string             `json:"webSearchEndpoint,omitempty"`
 	MaxCodeBytes       int                `json:"maxCodeBytes"`
 	MaxContextBytes    int                `json:"maxContextBytes"`
+	MaxReferenceFiles  int                `json:"maxReferenceFiles"`
+	MaxReferenceBytes  int                `json:"maxReferenceBytes"`
 	PerUserRPM         int                `json:"perUserRpm,omitempty"`
 	PerUserConcurrency int                `json:"perUserConcurrency,omitempty"`
 	PerUserDailyTokens int                `json:"perUserDailyTokens,omitempty"`

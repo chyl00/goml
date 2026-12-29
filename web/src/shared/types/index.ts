@@ -785,6 +785,21 @@ export interface AiSource {
   snippet: string
 }
 
+export interface AiReference {
+  path: string
+  content: string
+  language?: string
+}
+
+export interface AiSkillOption {
+  id: string
+  name: string
+  description: string
+  action: string
+  needsPrompt?: boolean
+  builtin?: boolean
+}
+
 export interface AiAssistReq {
   action: string
   language?: string
@@ -797,6 +812,7 @@ export interface AiAssistReq {
   maxTokens?: number
   webSearch?: boolean
   history?: ChatMessage[]
+  references?: AiReference[]
 }
 
 export interface AiAssistResp {
@@ -855,10 +871,13 @@ export interface AiAssistConfig {
   defaultModel: string
   models: AiModelOption[]
   providers: AiProviderOption[]
+  skills?: AiSkillOption[]
   webSearchEnabled: boolean
   webSearchEndpoint?: string
   maxCodeBytes: number
   maxContextBytes: number
+  maxReferenceFiles?: number
+  maxReferenceBytes?: number
   perUserRpm?: number
   perUserConcurrency?: number
   perUserDailyTokens?: number

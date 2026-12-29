@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import message from '@/shared/utils/message'
 import {
-  ApiOutlined, BulbOutlined, ClearOutlined, CodeOutlined, CopyOutlined,
-  DeleteOutlined, EditOutlined, EnterOutlined, GlobalOutlined, PlusOutlined, RobotOutlined, SendOutlined,
+  ApiOutlined, BulbOutlined, ClearOutlined, CloseOutlined, CodeOutlined, CopyOutlined,
+  DeleteOutlined, EditOutlined, EnterOutlined, FileTextOutlined, GlobalOutlined, PlusOutlined, RobotOutlined, SearchOutlined, SendOutlined,
   SettingOutlined, ThunderboltOutlined, ToolOutlined,
 } from '@ant-design/icons-vue'
 import { apiDel, apiGet, apiPost, apiPut } from '@/shared/api/endpoints'
-import type { AiAssistConfig, AiAssistReq, AiAssistResp, AiCustomProvider, ChatMessage } from '@/shared/types'
+import type { AiAssistConfig, AiAssistReq, AiAssistResp, AiCustomProvider, AiReference, AiSkillOption, ChatMessage, RepoFile } from '@/shared/types'
 import { detectLanguage } from '@/shared/utils/codeFormat'
 import { splitCodeSegments, type AnswerSegment } from '@/shared/utils/markdownCode'
 import { getErrorMessage } from '@/shared/utils/error'
@@ -20,12 +20,22 @@ const props = withDefaults(defineProps<{
   activePath?: string
   code?: string
   selection?: string
+  selectionStartLine?: number
+  selectionEndLine?: number
+  cursorLine?: number
+  files?: RepoFile[]
+  openTabs?: Array<{ path: string; content: string }>
   disabled?: boolean
 }>(), {
   repoId: '',
   activePath: '',
   code: '',
   selection: '',
+  selectionStartLine: 0,
+  selectionEndLine: 0,
+  cursorLine: 1,
+  files: () => [],
+  openTabs: () => [],
   disabled: false,
 })
 
@@ -34,7 +44,7 @@ const emit = defineEmits<{
   (e: 'apply', payload: { text: string; mode: 'replace' | 'insert' }): void
 }>()
 
-type AiAction = 'explain' | 'review' | 'fix' | 'complete' | 'generate' | 'chat' | 'search'
+type AiAction = 'explain' | 'review' | 'fix' | 'generate' | 'chat'
 
 interface ChatUiMessage {
   id: string
@@ -46,14 +56,12 @@ interface ChatUiMessage {
   error?: string
 }
 
-const QUICK_ACTIONS: Array<{ key: AiAction; label: string; desc: string; needsPrompt: boolean }> = [
-  { key: 'explain', label: '解释代码', desc: '逐段讲解当前代码逻辑', needsPrompt: false },
-  { key: 'review', label: '审查代码', desc: '找缺陷/边界/安全风险', needsPrompt: false },
-  { key: 'fix', label: '修复错误', desc: '按报错或选中代码给修正版', needsPrompt: false },
-  { key: 'complete', label: '补全代码', desc: '补全当前逻辑或函数', needsPrompt: false },
-  { key: 'generate', label: '生成代码', desc: '按需求描述生成代码', needsPrompt: true },
-  { key: 'search', label: '联网检索', desc: '检索最新文档与用法', needsPrompt: true },
-]
+interface SnippetAttachment {
+  path: string
+  code: string
+  startLine?: number
+  endLine?: number
+}
 
 const STARTER_PROMPTS = [
   '用 PyTorch 写一个带验证集的训练循环，包含 checkpoint 保存与早停',
@@ -87,6 +95,16 @@ const sending = ref(false)
 const messages = ref<ChatUiMessage[]>([])
 const scrollHost = ref<HTMLDivElement | null>(null)
 let seq = 0
+const attachedSnippet = ref<SnippetAttachment | null>(null)
+const dismissedSnippetKey = ref('')
+const referencedFiles = ref<AiReference[]>([])
+const snippetModalOpen = ref(false)
+const snippetStart = ref(1)
+const snippetEnd = ref(1)
+const fileModalOpen = ref(false)
+const filePickerSelection = ref<string[]>([])
+const fileLoading = ref(false)
+const fileError = ref('')
 
 const platformModels = computed(() => (config.value?.models ?? []).filter((m) => m.source !== 'custom'))
 const customModels = computed(() => (config.value?.models ?? []).filter((m) => m.source === 'custom'))
@@ -99,10 +117,14 @@ function modelDisplayLabel(m: { id: string; label?: string }): string {
 const providers = computed(() => config.value?.providers ?? [])
 
 const webSearchAvailable = computed(() => config.value?.webSearchEnabled !== false)
+const builtinSkills = computed<AiSkillOption[]>(() => asArray(config.value?.skills))
+const maxReferenceFiles = computed(() => config.value?.maxReferenceFiles || 8)
+const maxReferenceBytes = computed(() => config.value?.maxReferenceBytes || 48 * 1024)
 
 const activeLanguage = computed(() => detectLanguage(props.activePath || ''))
 
 const hasCode = computed(() => Boolean((props.code ?? '').trim()))
+const hasInputCode = computed(() => Boolean(attachedSnippet.value?.code.trim() || hasCode.value || referencedFiles.value.length))
 
 async function loadConfig() {
   configLoading.value = true
@@ -110,7 +132,7 @@ async function loadConfig() {
   try {
     const cfg = await apiGet.aiAssistConfig()
     if (!cfg || typeof cfg !== 'object') throw new Error('AI 配置格式异常')
-    config.value = { ...cfg, models: asArray(cfg.models), providers: asArray(cfg.providers) }
+    config.value = { ...cfg, models: asArray(cfg.models), providers: asArray(cfg.providers), skills: asArray(cfg.skills) }
     const ids = config.value.models.map((m) => m.id)
     if (!ids.includes(model.value)) {
       model.value = ids.includes(cfg.defaultModel) ? cfg.defaultModel : (ids[0] || 'qwen-7b')
@@ -206,32 +228,179 @@ async function scrollToBottom() {
   if (scrollHost.value) scrollHost.value.scrollTop = scrollHost.value.scrollHeight
 }
 
-function currentCodeFor(action: AiAction): { code: string; context: string } {
-  const selection = (props.selection ?? '').trim()
-  const fullCode = props.code ?? ''
-  const chosen = selection || fullCode
-  switch (action) {
-    case 'generate':
-      return {
-        code: includeCode.value ? fullCode.slice(0, 60000) : '',
-        context: `Language: ${activeLanguage.value}; File: ${props.activePath || 'untitled'}`,
-      }
-    case 'search':
-      return {
-        code: '',
-        context: `Language: ${activeLanguage.value}; File: ${props.activePath || 'untitled'}`,
-      }
-    case 'chat':
-      return {
-        code: includeCode.value ? chosen.slice(0, 60000) : '',
-        context: selection ? `用户选中了 ${props.activePath || '当前文件'} 的片段` : `当前文件：${props.activePath || '未命名'}`,
-      }
-    default:
-      return {
-        code: chosen.slice(0, 60000),
-        context: selection ? `以下为 ${props.activePath || '当前文件'} 中选中的代码片段` : `当前文件：${props.activePath || '未命名'}`,
-      }
+function selectionKey(): string {
+  const sel = props.selection ?? ''
+  return `${props.activePath}|${props.selectionStartLine || 0}|${props.selectionEndLine || 0}|${sel.length}|${sel.slice(0, 64)}`
+}
+
+function syncSelectionSnippet() {
+  const sel = props.selection ?? ''
+  if (!sel.trim()) return
+  const key = selectionKey()
+  if (key === dismissedSnippetKey.value) return
+  if (attachedSnippet.value && attachedSnippet.value.code === sel && attachedSnippet.value.path === (props.activePath || '当前文件')) return
+  attachedSnippet.value = {
+    path: props.activePath || '当前文件',
+    code: sel,
+    startLine: props.selectionStartLine || undefined,
+    endLine: props.selectionEndLine || undefined,
   }
+}
+
+let lastActivePath = props.activePath
+watch(
+  () => [props.selection, props.activePath, props.selectionStartLine, props.selectionEndLine] as const,
+  () => {
+    if (props.activePath !== lastActivePath) {
+      lastActivePath = props.activePath
+      attachedSnippet.value = null
+      dismissedSnippetKey.value = ''
+      return
+    }
+    syncSelectionSnippet()
+  },
+  { immediate: true },
+)
+
+watch(() => props.repoId, (next, prev) => {
+  if (next !== prev) {
+    attachedSnippet.value = null
+    dismissedSnippetKey.value = ''
+    referencedFiles.value = []
+    messages.value = []
+  }
+})
+
+const snippetFileLines = computed(() => (props.code ?? '').replace(/\r\n/g, '\n').split('\n'))
+const snippetPreview = computed(() => {
+  const total = snippetFileLines.value.length
+  const start = Math.max(1, Math.min(snippetStart.value || 1, total))
+  const end = Math.max(start, Math.min(snippetEnd.value || start, total))
+  return snippetFileLines.value.slice(start - 1, end).join('\n')
+})
+
+function openSnippetModal() {
+  if (!hasCode.value) {
+    message.warning('请先打开一个代码文件')
+    return
+  }
+  const total = snippetFileLines.value.length
+  const start = props.selectionStartLine || props.cursorLine || 1
+  const end = props.selectionEndLine || start
+  snippetStart.value = Math.max(1, Math.min(start, total))
+  snippetEnd.value = Math.max(snippetStart.value, Math.min(end, total))
+  snippetModalOpen.value = true
+}
+
+function applySnippetSelection() {
+  const total = snippetFileLines.value.length
+  const start = Math.max(1, Math.min(snippetStart.value || 1, total))
+  const end = Math.max(start, Math.min(snippetEnd.value || start, total))
+  const code = snippetFileLines.value.slice(start - 1, end).join('\n')
+  if (!code.trim()) {
+    message.warning('所选行内容为空，请调整行范围')
+    return
+  }
+  attachedSnippet.value = { path: props.activePath || '当前文件', code, startLine: start, endLine: end }
+  dismissedSnippetKey.value = ''
+  snippetModalOpen.value = false
+  message.success(`已引用 ${start}-${end} 行代码片段`)
+}
+
+function removeSnippet() {
+  dismissedSnippetKey.value = selectionKey()
+  attachedSnippet.value = null
+}
+
+const referenceFileOptions = computed(() => {
+  const list = (props.files ?? []).filter((f) => !f.isDir).map((f) => ({ path: f.path }))
+  if (props.activePath && !list.some((f) => f.path === props.activePath)) list.unshift({ path: props.activePath })
+  return list.sort((a, b) => a.path.localeCompare(b.path))
+})
+
+function openFileModal() {
+  if (!props.repoId) {
+    message.warning('请先进入一个代码仓库')
+    return
+  }
+  fileError.value = ''
+  filePickerSelection.value = []
+  fileModalOpen.value = true
+}
+
+async function confirmReferencedFiles() {
+  if (fileLoading.value) return
+  const selected = [...new Set(filePickerSelection.value.map((p) => String(p).trim()).filter(Boolean))]
+  if (selected.length === 0) {
+    fileModalOpen.value = false
+    return
+  }
+  const existing = new Set(referencedFiles.value.map((f) => f.path))
+  const fresh = selected.filter((p) => !existing.has(p))
+  const slots = Math.max(0, maxReferenceFiles.value - referencedFiles.value.length)
+  if (slots <= 0) {
+    message.warning(`最多引用 ${maxReferenceFiles.value} 个文件`)
+    return
+  }
+  if (fresh.length > slots) {
+    message.warning(`最多引用 ${maxReferenceFiles.value} 个文件，已忽略多余选择`)
+    fresh.splice(slots)
+  }
+  fileLoading.value = true
+  fileError.value = ''
+  try {
+    for (const path of fresh) {
+      let content: string | undefined
+      const open = (props.openTabs ?? []).find((t) => t.path === path)
+      if (open) content = open.content
+      if (content === undefined && path === props.activePath) content = props.code ?? ''
+      if (content === undefined) {
+        const file = await apiGet.repoFile(props.repoId, path)
+        if (file.isDir) {
+          message.warning(`${path} 是目录，已跳过`)
+          continue
+        }
+        content = file.content ?? ''
+      }
+      referencedFiles.value.push({ path, content, language: detectLanguage(path) })
+    }
+    fileModalOpen.value = false
+    if (fresh.length) message.success(`已引用 ${fresh.length} 个文件`)
+  } catch (e) {
+    fileError.value = getErrorMessage(e, '读取引用文件失败')
+  } finally {
+    fileLoading.value = false
+  }
+}
+
+function removeReferencedFile(path: string) {
+  referencedFiles.value = referencedFiles.value.filter((f) => f.path !== path)
+}
+
+function currentCodeFor(action: AiAction): { code: string; context: string } {
+  const snippet = attachedSnippet.value
+  const fullCode = props.code ?? ''
+  const snippetCode = snippet?.code || ''
+  const pathLabel = props.activePath || '未命名'
+  let code = ''
+  if (action === 'generate' || action === 'chat') {
+    code = snippetCode || (includeCode.value ? fullCode : '')
+  } else {
+    code = snippetCode || fullCode
+  }
+  const contextParts: string[] = []
+  if (snippet) {
+    const range = snippet.startLine
+      ? `:${snippet.startLine}${snippet.endLine && snippet.endLine !== snippet.startLine ? `-${snippet.endLine}` : ''}`
+      : ''
+    contextParts.push(`用户引用了 ${snippet.path}${range} 的代码片段`)
+  } else {
+    contextParts.push(`当前文件：${pathLabel}`)
+  }
+  if (referencedFiles.value.length) {
+    contextParts.push(`引用文件：${referencedFiles.value.map((f) => f.path).join('、')}`)
+  }
+  return { code: code.slice(0, 60000), context: contextParts.join('；') }
 }
 
 function buildHistory(): ChatMessage[] {
@@ -250,16 +419,25 @@ function buildHistory(): ChatMessage[] {
 }
 
 function describeUserMessage(action: AiAction, promptText: string): string {
-  const selectionNote = (props.selection ?? '').trim() ? '（选中片段）' : ''
+  const source = attachedSnippet.value ? '选中片段' : hasCode.value ? '当前文件' : '引用文件'
   switch (action) {
-    case 'explain': return `解释${selectionNote || '当前文件'}的代码${promptText ? `：${promptText}` : ''}`
-    case 'review': return `审查${selectionNote || '当前文件'}的代码${promptText ? `：${promptText}` : ''}`
-    case 'fix': return `修复${selectionNote || '当前文件'}中的错误${promptText ? `：${promptText}` : ''}`
-    case 'complete': return `补全${selectionNote || '当前文件'}的代码${promptText ? `：${promptText}` : ''}`
+    case 'explain': return `解释${source}的代码${promptText ? `：${promptText}` : ''}`
+    case 'review': return `审查${source}的代码${promptText ? `：${promptText}` : ''}`
+    case 'fix': return `修复${source}中的错误${promptText ? `：${promptText}` : ''}`
     case 'generate': return `生成代码：${promptText}`
-    case 'search': return `联网检索：${promptText}`
     default: return promptText
   }
+}
+
+function attachmentSummary(refs: AiReference[]): string {
+  const parts: string[] = []
+  if (attachedSnippet.value) {
+    const s = attachedSnippet.value
+    const range = s.startLine ? `:${s.startLine}${s.endLine && s.endLine !== s.startLine ? `-${s.endLine}` : ''}` : ''
+    parts.push(`代码片段 ${s.path}${range}`)
+  }
+  if (refs.length) parts.push(`引用文件 ${refs.map((r) => r.path).join('、')}`)
+  return parts.length ? `\n上下文附件：${parts.join('；')}` : ''
 }
 
 const utf8 = new TextEncoder()
@@ -270,6 +448,37 @@ function truncateBytes(text: string, maxBytes: number): string {
   const bytes = utf8.encode(text)
   if (bytes.length <= maxBytes) return text
   return new TextDecoder().decode(bytes.slice(0, maxBytes))
+}
+
+function collectReferences(): { refs: AiReference[]; truncated: boolean } {
+  const refs: AiReference[] = []
+  let remaining = maxReferenceBytes.value
+  let truncated = false
+  for (const item of referencedFiles.value.slice(0, maxReferenceFiles.value)) {
+    if (remaining <= 0) {
+      truncated = true
+      break
+    }
+    let content = item.content ?? ''
+    if (byteLen(content) > remaining) {
+      truncated = true
+      const suffix = '\n…（已截断）'
+      const budget = remaining - byteLen(suffix)
+      content = budget > 0 ? truncateBytes(content, budget) + suffix : truncateBytes(content, remaining)
+    }
+    remaining -= byteLen(content)
+    refs.push({ path: item.path, content, language: item.language || detectLanguage(item.path) })
+  }
+  return { refs, truncated }
+}
+
+function runSkill(skill: AiSkillOption) {
+  const action = skill.action as AiAction
+  if (!['explain', 'review', 'fix', 'generate', 'chat'].includes(action)) {
+    message.warning('该内置技能暂不支持')
+    return
+  }
+  void runAction(action)
 }
 
 async function runAction(action: AiAction) {
@@ -284,25 +493,27 @@ async function runAction(action: AiAction) {
     message.warning(`输入内容超过 ${Math.floor(maxContextBytes / 1024)}KB 上限，请精简后重试`)
     return
   }
-  const meta = QUICK_ACTIONS.find((a) => a.key === action)
+  const skill = builtinSkills.value.find((s) => s.action === action)
   if (action === 'chat' && !promptText) {
     message.warning('请输入你的问题或修改要求')
     return
   }
-  if (meta?.needsPrompt && !promptText) {
-    message.warning(`请先输入${action === 'search' ? '检索问题' : '需求描述'}`)
+  if (skill?.needsPrompt && !promptText) {
+    message.warning('请先输入需求描述')
     return
   }
-  if (action !== 'generate' && action !== 'search' && action !== 'chat' && !hasCode.value) {
-    message.warning('请先打开一个代码文件')
+  if ((action === 'explain' || action === 'review' || action === 'fix') && !hasInputCode.value) {
+    message.warning('请先打开代码文件、选取代码片段或引用代码文件')
     return
   }
   const history = action === 'chat' ? buildHistory() : undefined
   const raw = currentCodeFor(action)
   const maxCodeBytes = config.value?.maxCodeBytes || 65536
   const code = truncateBytes(raw.code, maxCodeBytes)
+  const { refs, truncated } = collectReferences()
+  if (truncated) message.info('引用文件内容超出长度上限，已自动截断')
   const context = truncateBytes(raw.context, maxContextBytes)
-  const userVisible = describeUserMessage(action, promptText)
+  const userVisible = describeUserMessage(action, promptText) + attachmentSummary(refs)
 
   messages.value.push({ id: nextId(), role: 'user', content: userVisible })
   const assistant: ChatUiMessage = { id: nextId(), role: 'assistant', content: '', action, pending: true }
@@ -312,7 +523,7 @@ async function runAction(action: AiAction) {
 
   const contextParts = [context]
   if (activeLanguage.value) contextParts.push(`Language: ${activeLanguage.value}`)
-  if (action !== 'generate' && action !== 'search' && action !== 'chat' && promptText) {
+  if (action !== 'generate' && action !== 'chat' && promptText) {
     contextParts.push(`用户补充/报错信息：${promptText}`)
   }
   const req: AiAssistReq = {
@@ -325,8 +536,9 @@ async function runAction(action: AiAction) {
     model: model.value.trim().slice(0, 64) || undefined,
     temperature: temperature.value,
     maxTokens: maxTokens.value || undefined,
-    webSearch: action === 'search' ? true : webSearch.value,
+    webSearch: webSearchAvailable.value && webSearch.value,
     history,
+    references: refs.length ? refs : undefined,
   }
   try {
     const resp = await apiPost.aiAssist(req)
@@ -339,7 +551,7 @@ async function runAction(action: AiAction) {
         pending: false,
       }
     }
-    if (action === 'chat' || action === 'generate' || action === 'search') prompt.value = ''
+    prompt.value = ''
   } catch (e) {
     const idx = messages.value.findIndex((m) => m.id === assistant.id)
     if (idx >= 0) {
@@ -387,7 +599,7 @@ function dismissMessage(id: string) {
 
 function segmentsFor(msg: ChatUiMessage): AnswerSegment[] {
   if (!msg.content) return []
-  if (msg.action === 'complete' || msg.action === 'fix' || msg.action === 'generate') {
+  if (msg.action === 'fix' || msg.action === 'generate') {
     return [{ type: 'code', lang: activeLanguage.value, content: msg.content }]
   }
   return splitCodeSegments(msg.content)
@@ -493,11 +705,6 @@ function explainLine(msg: ChatUiMessage): string {
       </div>
       <div class="setting-row switch-row">
         <label class="setting-inline"><a-switch v-model:checked="includeCode" size="small" aria-label="携带当前文件代码" /> 携带当前文件代码</label>
-        <a-tooltip :title="webSearchAvailable ? '回答前检索网络最新资料并标注来源' : '服务端已禁用联网检索'">
-          <label class="setting-inline">
-            <a-switch v-model:checked="webSearch" size="small" :disabled="!webSearchAvailable" aria-label="联网检索" /> 联网检索
-          </label>
-        </a-tooltip>
       </div>
       <div v-if="configError" class="config-error">{{ configError }} <button type="button" class="link-btn" @click="loadConfig">重试</button></div>
     </div>
@@ -506,7 +713,7 @@ function explainLine(msg: ChatUiMessage): string {
       <div v-if="messages.length === 0" class="ai-empty">
         <div class="empty-icon"><ThunderboltOutlined /></div>
         <div class="empty-title">让 AI 帮你写代码、查问题、解释逻辑</div>
-        <div class="empty-sub">会自动携带当前文件内容（可在设置中关闭）。可选择平台内置 Qwen-7B，或接入你自己的 OpenAI 兼容 API 模型。</div>
+        <div class="empty-sub">默认携带当前文件内容（可在设置中关闭）；可在输入框选取代码片段、引用代码文件，并点击「内置技能」快速处理。补全由编辑器内置，联网检索为输入框开关。</div>
         <div class="starter-list">
           <button v-for="s in STARTER_PROMPTS" :key="s" type="button" class="starter-btn" @click="applyStarter(s)">
             <BulbOutlined /> {{ s }}
@@ -566,31 +773,67 @@ function explainLine(msg: ChatUiMessage): string {
       </div>
     </div>
 
-    <div class="ai-quick">
-      <a-tooltip v-for="a in QUICK_ACTIONS" :key="a.key" :title="a.desc">
-        <button type="button" class="quick-btn" :aria-label="a.label" :disabled="sending || disabled" @click="runAction(a.key)">
-          <ToolOutlined v-if="a.key === 'fix'" />
-          <GlobalOutlined v-else-if="a.key === 'search'" />
-          <ThunderboltOutlined v-else-if="a.key === 'generate'" />
-          <BulbOutlined v-else />
-          <span>{{ a.label }}</span>
-        </button>
-      </a-tooltip>
+    <div class="ai-skills">
+      <div class="ai-skills-title"><ToolOutlined aria-hidden="true" /> 内置技能</div>
+      <div class="ai-skills-list">
+        <a-tooltip v-for="skill in builtinSkills" :key="skill.id" :title="skill.description">
+          <button type="button" class="quick-btn" :aria-label="skill.name" :disabled="sending || disabled" @click="runSkill(skill)">
+            <SearchOutlined v-if="skill.action === 'review'" />
+            <ToolOutlined v-else-if="skill.action === 'fix'" />
+            <ThunderboltOutlined v-else-if="skill.action === 'generate'" />
+            <BulbOutlined v-else />
+            <span>{{ skill.name }}</span>
+          </button>
+        </a-tooltip>
+        <span v-if="builtinSkills.length === 0" class="skills-empty">暂未加载到内置技能</span>
+      </div>
     </div>
 
     <div class="ai-input">
+      <div class="context-attachments">
+        <div class="attachment-list">
+          <span v-if="attachedSnippet" class="context-chip snippet-chip">
+            <CodeOutlined aria-hidden="true" />
+            <span class="chip-text">
+              {{ attachedSnippet.path }}<template v-if="attachedSnippet.startLine">:{{ attachedSnippet.startLine }}<template v-if="attachedSnippet.endLine && attachedSnippet.endLine !== attachedSnippet.startLine">-{{ attachedSnippet.endLine }}</template></template>
+            </span>
+            <button type="button" class="chip-remove" aria-label="移除代码片段" @click="removeSnippet"><CloseOutlined aria-hidden="true" /></button>
+          </span>
+          <span v-for="file in referencedFiles" :key="file.path" class="context-chip file-chip">
+            <FileTextOutlined aria-hidden="true" />
+            <span class="chip-text">{{ file.path }}</span>
+            <button type="button" class="chip-remove" :aria-label="`移除引用文件 ${file.path}`" @click="removeReferencedFile(file.path)"><CloseOutlined aria-hidden="true" /></button>
+          </span>
+        </div>
+        <div class="context-actions">
+          <a-button size="small" type="text" :disabled="disabled || sending || !hasCode" @click="openSnippetModal">
+            <CodeOutlined aria-hidden="true" /> 选取片段
+          </a-button>
+          <a-button size="small" type="text" :disabled="disabled || sending || !repoId" @click="openFileModal">
+            <FileTextOutlined aria-hidden="true" /> 引用文件
+          </a-button>
+        </div>
+      </div>
       <a-textarea
         v-model:value="prompt"
         :rows="3"
         :disabled="disabled"
-        placeholder="描述问题、粘贴报错，或输入需求（Ctrl/Cmd+Enter 发送对话）"
+        placeholder="描述问题、粘贴报错，或输入需求；可用上方按钮选取代码片段 / 引用文件（Ctrl/Cmd+Enter 发送）"
         aria-label="输入对话内容"
         @keydown="onInputKeydown"
       />
       <div class="input-footer">
-        <span class="input-hint">
-          {{ config?.webSearchEnabled ? '联网检索已启用开关，可在设置中切换' : '当前服务端未启用联网检索' }}
-        </span>
+        <div class="input-footer-left">
+          <a-tooltip :title="webSearchAvailable ? (webSearch ? '已开启：模型输入会加入实时网络检索结果' : '已关闭：仅使用聊天框输入和代码上下文') : '服务端已禁用联网检索'">
+            <label class="web-search-toggle">
+              <a-switch v-model:checked="webSearch" size="small" :disabled="!webSearchAvailable || sending || disabled" aria-label="联网检索开关" />
+              <GlobalOutlined aria-hidden="true" /> 联网检索
+            </label>
+          </a-tooltip>
+          <span class="input-hint">
+            {{ webSearchAvailable ? (webSearch ? '已开启，回答会结合检索结果' : '已关闭，仅使用输入内容') : '服务端未启用联网检索' }}
+          </span>
+        </div>
         <a-button type="primary" size="small" :loading="sending" :disabled="disabled || !model" @click="runAction('chat')">
           <SendOutlined /> 发送
         </a-button>
@@ -639,6 +882,55 @@ function explainLine(msg: ChatUiMessage): string {
           <a-button type="primary" :loading="providerSaving" @click="saveProvider"><EditOutlined /> 保存</a-button>
         </div>
       </template>
+    </a-modal>
+
+    <a-modal
+      v-model:open="snippetModalOpen"
+      title="选取代码片段"
+      ok-text="引用片段"
+      cancel-text="取消"
+      width="640px"
+      @ok="applySnippetSelection"
+    >
+      <div class="snippet-modal">
+        <div class="modal-hint">从当前文件 {{ activePath || '未命名' }} 选择行范围（共 {{ snippetFileLines.length }} 行），作为本次提问的代码片段上下文。</div>
+        <div class="snippet-range-row">
+          <label>起始行 <a-input-number v-model:value="snippetStart" size="small" :min="1" :max="snippetFileLines.length" /></label>
+          <label>结束行 <a-input-number v-model:value="snippetEnd" size="small" :min="1" :max="snippetFileLines.length" /></label>
+          <span class="snippet-count">{{ snippetPreview.length }} 字符</span>
+        </div>
+        <pre class="snippet-preview">{{ snippetPreview || '（空）' }}</pre>
+      </div>
+    </a-modal>
+
+    <a-modal
+      v-model:open="fileModalOpen"
+      title="引用代码文件"
+      :confirm-loading="fileLoading"
+      ok-text="引用所选文件"
+      cancel-text="取消"
+      width="560px"
+      @ok="confirmReferencedFiles"
+    >
+      <div class="file-modal">
+        <div class="modal-hint">选择仓库中的代码文件作为模型上下文（可多选，最多 {{ maxReferenceFiles }} 个）。</div>
+        <a-select
+          v-model:value="filePickerSelection"
+          mode="multiple"
+          show-search
+          option-filter-prop="label"
+          placeholder="搜索并选择要引用的文件"
+          style="width: 100%"
+          :max-tag-count="3"
+          aria-label="选择要引用的代码文件"
+        >
+          <a-select-option v-for="f in referenceFileOptions" :key="f.path" :value="f.path">
+            {{ f.path }}
+          </a-select-option>
+        </a-select>
+        <div v-if="referenceFileOptions.length === 0" class="modal-hint">当前仓库没有可引用的文件</div>
+        <a-alert v-if="fileError" type="error" show-icon :message="fileError" />
+      </div>
     </a-modal>
   </div>
 </template>
@@ -722,7 +1014,10 @@ function explainLine(msg: ChatUiMessage): string {
 .source-title { font-weight: 500; word-break: break-word; }
 .source-snippet { color: var(--mcp-text-muted); font-size: var(--font-size-2xs); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .meta-line { margin-top: var(--space-1-25); font-size: var(--font-size-2xs); color: var(--mcp-text-muted); font-family: monospace; }
-.ai-quick { display: flex; flex-wrap: wrap; gap: var(--space-1); padding: var(--space-1-5) var(--space-2); border-top: 1px solid var(--mcp-border-soft); background: var(--mcp-surface-cool); }
+.ai-skills { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-1-5) var(--space-2); border-top: 1px solid var(--mcp-border-soft); background: var(--mcp-surface-cool); }
+.ai-skills-title { display: flex; align-items: center; gap: var(--space-1); font-size: var(--font-size-2xs); font-weight: 600; color: var(--mcp-text-muted); }
+.ai-skills-list { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.skills-empty { font-size: var(--font-size-2xs); color: var(--mcp-text-muted); }
 .quick-btn {
   display: inline-flex; align-items: center; gap: var(--space-0-75); border: 1px solid var(--mcp-border-subtle); background: var(--mcp-white); color: var(--mcp-text-secondary);
   border-radius: 12px; padding: var(--space-0-5) var(--space-1-75); font-size: var(--font-size-2xs); cursor: pointer;
@@ -731,6 +1026,28 @@ function explainLine(msg: ChatUiMessage): string {
 .quick-btn:disabled { opacity: .5; cursor: not-allowed; }
 .ai-input { border-top: 1px solid var(--mcp-border); padding: var(--space-2); background: var(--mcp-white); }
 .ai-input :deep(textarea) { font-size: var(--font-size-12-5); resize: none; }
+.context-attachments { display: flex; flex-direction: column; gap: var(--space-1); margin-bottom: var(--space-1-5); }
+.attachment-list { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.context-chip {
+  display: inline-flex; align-items: center; gap: var(--space-0-75); max-width: 100%; padding: 2px 4px 2px var(--space-1-25);
+  border: 1px solid var(--mcp-primary-border); border-radius: 5px; background: var(--mcp-primary-soft); color: var(--mcp-primary-hover);
+  font-size: var(--font-size-2xs); line-height: 1.4;
+}
+.context-chip.file-chip { border-color: var(--mcp-border-subtle); background: var(--mcp-surface-muted); color: var(--mcp-text-secondary); }
+.chip-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
+.chip-remove { display: inline-flex; align-items: center; justify-content: center; border: none; background: transparent; color: inherit; cursor: pointer; padding: 2px; min-width: 16px; min-height: 16px; opacity: .7; }
+.chip-remove:hover { opacity: 1; }
+.context-actions { display: flex; align-items: center; gap: var(--space-1); }
+.context-actions :deep(.ant-btn) { height: 22px; padding: 0 var(--space-1); font-size: var(--font-size-2xs); color: var(--mcp-text-muted); }
+.context-actions :deep(.ant-btn:hover:not(:disabled)) { color: var(--mcp-primary-hover); }
 .input-footer { display: flex; align-items: center; justify-content: space-between; margin-top: var(--space-1-25); gap: var(--space-1-5); }
+.input-footer-left { display: flex; align-items: center; gap: var(--space-1-25); min-width: 0; flex-wrap: wrap; }
+.web-search-toggle { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--font-size-xs); color: var(--mcp-text-secondary); cursor: pointer; white-space: nowrap; }
 .input-hint { font-size: var(--font-size-2xs); color: var(--mcp-text-muted); }
+.snippet-modal, .file-modal { display: flex; flex-direction: column; gap: var(--space-2); }
+.modal-hint { font-size: var(--font-size-xs); color: var(--mcp-text-muted); line-height: 1.5; }
+.snippet-range-row { display: flex; align-items: center; gap: var(--space-2-5); flex-wrap: wrap; font-size: var(--font-size-xs); color: var(--mcp-text-secondary); }
+.snippet-range-row label { display: inline-flex; align-items: center; gap: var(--space-1); }
+.snippet-count { margin-left: auto; color: var(--mcp-text-muted); font-size: var(--font-size-2xs); }
+.snippet-preview { margin: 0; padding: var(--space-2); max-height: 260px; overflow: auto; border: 1px solid var(--mcp-border-subtle); border-radius: 6px; background: var(--mcp-surface-muted); font-family: 'JetBrains Mono', Consolas, monospace; font-size: var(--font-size-xs); line-height: 1.55; white-space: pre; color: var(--mcp-text); }
 </style>

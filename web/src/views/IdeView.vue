@@ -45,6 +45,8 @@ interface CursorState {
   column: number
   selected: number
   selectionText: string
+  selectionStartLine?: number
+  selectionEndLine?: number
 }
 
 interface EditorExpose {
@@ -52,7 +54,7 @@ interface EditorExpose {
   applyText: (text: string, mode?: 'replace' | 'insert' | 'selection') => void
   openSearch: () => void
   focus: () => void
-  getCursorInfo: () => { line: number; column: number; selected: number; selectionText?: string }
+  getCursorInfo: () => { line: number; column: number; selected: number; selectionText?: string; selectionStartLine?: number; selectionEndLine?: number }
 }
 
 const route = useRoute()
@@ -493,12 +495,14 @@ function downloadActive() {
   URL.revokeObjectURL(url)
 }
 
-function onCursor(info: { line: number; column: number; selected: number; selectionText?: string }) {
+function onCursor(info: { line: number; column: number; selected: number; selectionText?: string; selectionStartLine?: number; selectionEndLine?: number }) {
   cursor.value = {
     line: info.line,
     column: info.column,
     selected: info.selected,
     selectionText: info.selectionText || '',
+    selectionStartLine: info.selectionStartLine,
+    selectionEndLine: info.selectionEndLine,
   }
 }
 
@@ -1492,7 +1496,7 @@ function goRepos() {
               <div v-else class="editor-empty">
                 <div class="empty-logo"><CodeOutlined /></div>
                 <div class="empty-title">开始编码</div>
-                <div class="empty-desc">从左侧选择文件，或新建文件 / 上传代码。编辑器内置语法高亮、智能补全、JSON 语法校验、格式化与查找替换。</div>
+                <div class="empty-desc">从左侧选择文件，或新建文件 / 上传代码。编辑器内置语法高亮、代码补全（Ctrl+Space 可触发 AI 补全）、JSON 语法校验、格式化与查找替换。</div>
                 <div class="empty-actions">
                   <a-button v-if="canWrite" type="primary" @click="openNewFile('')"><FileAddOutlined /> 新建文件</a-button>
                   <a-button @click="openQuickOpen"><SearchOutlined /> 快速打开 (Ctrl+P)</a-button>
@@ -1502,6 +1506,7 @@ function goRepos() {
                   <span><kbd>Ctrl+P</kbd> 快速打开</span>
                   <span><kbd>Shift+Alt+F</kbd> 格式化</span>
                   <span><kbd>Ctrl+F</kbd> 查找替换</span>
+                  <span><kbd>Ctrl+Space</kbd> 代码补全</span>
                 </div>
               </div>
             </div>
@@ -1517,6 +1522,7 @@ function goRepos() {
               </div>
               <div class="status-right">
                 <span v-if="commits[0]">最新提交 {{ shortHash(commits[0].hash) }}</span>
+                <span>Ctrl+Space 补全</span>
                 <span>{{ filesOnly.length }} 个文件</span>
                 <span>main</span>
               </div>
@@ -1614,6 +1620,11 @@ function goRepos() {
               :active-path="activePath"
               :code="activeTab?.content || ''"
               :selection="cursor.selectionText"
+              :selection-start-line="cursor.selectionStartLine"
+              :selection-end-line="cursor.selectionEndLine"
+              :cursor-line="cursor.line"
+              :files="filesOnly"
+              :open-tabs="tabs"
               @apply="onAiApply"
             />
             <div v-else class="ai-collapsed" title="展开 AI 助手" @click="aiOpen = true">

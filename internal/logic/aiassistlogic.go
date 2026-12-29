@@ -18,6 +18,9 @@ import (
 const (
 	maxAIAssistCodeBytes       = 64 * 1024 // 单次代码片段上限 64KB
 	maxAIAssistContextBytes    = 8 * 1024  // 上下文/提示词上限 8KB
+	maxAIAssistReferenceFiles  = 8         // 单次请求最多引用文件数
+	maxAIAssistReferenceBytes  = 48 * 1024 // 引用文件内容总字节上限
+	maxAIAssistReferencePath   = 512       // 单个引用文件路径字节上限
 	maxAIAssistHistoryMessages = 12        // 多轮对话最多携带 12 条历史
 	maxAIAssistHistoryBytes    = 32 * 1024 // 历史消息总字节上限
 	maxAIAssistTokens          = 8192      // 单次输出 token 硬上限
@@ -47,10 +50,13 @@ func NewAIAssistLogic(ctx context.Context, svcCtx *svc.ServiceContext) *AIAssist
 func (l *AIAssistLogic) ConfigInfo() *types.AIAssistConfigResp {
 	resp := &types.AIAssistConfigResp{
 		DefaultModel:       l.assistModel(),
+		Skills:             builtinAISkills(),
 		WebSearchEnabled:   l.svcCtx.Config.AI.WebSearchEnabled,
 		WebSearchEndpoint:  strings.TrimSpace(l.svcCtx.Config.AI.WebSearchEndpoint),
 		MaxCodeBytes:       maxAIAssistCodeBytes,
 		MaxContextBytes:    maxAIAssistContextBytes,
+		MaxReferenceFiles:  maxAIAssistReferenceFiles,
+		MaxReferenceBytes:  maxAIAssistReferenceBytes,
 		PerUserRPM:         l.svcCtx.Config.AI.PerUserRPM,
 		PerUserConcurrency: l.svcCtx.Config.AI.PerUserConcurrency,
 		PerUserDailyTokens: l.svcCtx.Config.AI.PerUserDailyTokens,
@@ -176,7 +182,7 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 	default:
 		return nil, fmt.Errorf("%w: unsupported action %q", ErrInvalidArgument, req.Action)
 	}
-	if action != "generate" && action != "chat" && action != "search" && strings.TrimSpace(req.Code) == "" {
+	if action != "generate" && action != "chat" && action != "search" && strings.TrimSpace(req.Code) == "" && len(req.References) == 0 {
 		return nil, fmt.Errorf("%w: code is required for action %q", ErrInvalidArgument, action)
 	}
 	if action == "search" && strings.TrimSpace(req.Prompt) == "" && strings.TrimSpace(req.Context) == "" {
@@ -184,6 +190,9 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 	}
 	if len(req.Code) > maxAIAssistCodeBytes {
 		return nil, fmt.Errorf("%w: code exceeds %d bytes", ErrInvalidArgument, maxAIAssistCodeBytes)
+	}
+	if refErr := validateAssistReferences(req.References); refErr != nil {
+		return nil, refErr
 	}
 	if len(req.Context) > maxAIAssistContextBytes {
 		return nil, fmt.Errorf("%w: context exceeds %d bytes", ErrInvalidArgument, maxAIAssistContextBytes)
@@ -375,6 +384,30 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 	}, nil
 }
 
+func validateAssistReferences(refs []types.AIReference) error {
+	if len(refs) > maxAIAssistReferenceFiles {
+		return fmt.Errorf("%w: references exceeds %d files", ErrInvalidArgument, maxAIAssistReferenceFiles)
+	}
+	total := 0
+	for _, ref := range refs {
+		path := strings.TrimSpace(ref.Path)
+		if path == "" {
+			return fmt.Errorf("%w: reference path is required", ErrInvalidArgument)
+		}
+		if len(path) > maxAIAssistReferencePath {
+			return fmt.Errorf("%w: reference path too long", ErrInvalidArgument)
+		}
+		if len(ref.Language) > 32 {
+			return fmt.Errorf("%w: reference language too long", ErrInvalidArgument)
+		}
+		total += len(ref.Content)
+		if total > maxAIAssistReferenceBytes {
+			return fmt.Errorf("%w: references exceed %d bytes", ErrInvalidArgument, maxAIAssistReferenceBytes)
+		}
+	}
+	return nil
+}
+
 func validateAssistHistory(history []types.ChatMessage) ([]types.ChatMessage, error) {
 	if len(history) == 0 {
 		return nil, nil
@@ -459,71 +492,102 @@ func (l *AIAssistLogic) buildMessages(action string, req types.AIAssistReq, hist
 	return messages
 }
 
-// buildSystemPrompt 按 action 构建 system prompt
+// buildSystemPrompt 按 action 构建 system prompt（默认使用简体中文，避免本地模型被英文提示词带偏）
 func (l *AIAssistLogic) buildSystemPrompt(action, language string) string {
-	base := "You are an expert AI programming assistant embedded in an online IDE. Be precise and production-ready. Respond in the user's language unless the task explicitly asks for code only."
+	base := "你是内嵌在在线 IDE 中的资深 AI 编程助手，回答需准确、简洁且达到生产可用标准。除非用户明确要求使用其他语言，否则请始终使用简体中文回答；代码、命令和专有名词可保留英文。"
 	switch action {
 	case "complete":
-		return base + " Your task: complete the code by suggesting what comes next (imports, function signatures, missing logic). Output ONLY the suggested code, no markdown fences, no explanation."
+		return base + " 你的任务：根据上下文补全接下来的代码（如 import、函数签名、缺失逻辑）。只输出补全的代码本身，不要加 markdown 代码块围栏，也不要写解释。"
 	case "fix":
-		return base + " Your task: identify errors in the code and provide the corrected version. Output ONLY the corrected code, no markdown fences, no explanation."
+		return base + " 你的任务：定位代码中的错误并给出修正后的完整版本。只输出修正后的代码本身，不要加 markdown 代码块围栏，也不要写解释。"
 	case "generate":
-		return base + " Your task: generate code based on the user's requirement. Output ONLY the generated code, no markdown fences, no explanation."
+		return base + " 你的任务：根据用户需求生成代码。只输出生成的代码本身，不要加 markdown 代码块围栏，也不要写解释。"
 	case "explain":
-		return base + " Your task: explain the code's functionality, logic flow, and potential issues in clear, concise markdown."
+		return base + " 你的任务：用清晰简洁的中文 Markdown 解释代码的功能、逻辑流程以及潜在问题。"
 	case "review":
-		return base + " Your task: perform a strict code review. List concrete defects/risks (correctness, edge cases, performance, security) and actionable fixes. Use concise markdown."
+		return base + " 你的任务：进行严格的代码审查，用简洁的中文 Markdown 列出具体缺陷或风险（正确性、边界条件、性能、安全）及可执行的修复建议。"
 	case "search":
-		return base + " Your task: answer the user's technical question using the provided web search results when available, with [n] citations; if results are insufficient, say so explicitly and give best-effort guidance."
+		return base + " 你的任务：结合提供的联网检索结果用简体中文回答技术问题，并用 [n] 标注引用来源；若检索结果不足，请明确说明并给出尽量可靠的中文建议。"
 	case "chat":
-		return base + " You are an agentic coding assistant. Help the user understand, modify, debug and extend the current file. Prefer concrete code and short explanations in markdown."
+		return base + " 你是一个擅长协作的编程助手，帮助用户理解、修改、调试和扩展当前文件。请优先给出具体代码和简短的中文 Markdown 说明。"
 	}
 	return base
 }
 
-// buildUserPrompt 按 action 构建 user prompt
+// buildUserPrompt 按 action 构建 user prompt，并附加 AI 输入框引用的代码文件作为模型输入。
 func (l *AIAssistLogic) buildUserPrompt(action string, req types.AIAssistReq) string {
+	return l.buildActionUserPrompt(action, req) + formatAssistReferences(req.References)
+}
+
+func formatAssistReferences(refs []types.AIReference) string {
+	if len(refs) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n以下是用户引用的代码文件，请结合这些文件内容回答：\n")
+	for _, ref := range refs {
+		lang := strings.TrimSpace(ref.Language)
+		if lang == "" {
+			lang = "text"
+		}
+		b.WriteString(fmt.Sprintf("文件: %s\n```%s\n%s\n```\n", strings.TrimSpace(ref.Path), lang, ref.Content))
+	}
+	return b.String()
+}
+
+func (l *AIAssistLogic) buildActionUserPrompt(action string, req types.AIAssistReq) string {
 	lang := req.Language
 	if lang == "" {
 		lang = "text"
 	}
 	header := ""
 	if req.FileName != "" {
-		header += fmt.Sprintf("File: %s\n", req.FileName)
+		header += fmt.Sprintf("文件: %s\n", req.FileName)
 	}
 	switch action {
 	case "complete":
-		return fmt.Sprintf("%sLanguage: %s\nContext: %s\n\nCode:\n```%s\n%s\n```\n\nSuggest the next logical code to complete this snippet.",
+		return fmt.Sprintf("%s语言: %s\n上下文: %s\n\n代码:\n```%s\n%s\n```\n\n请根据上下文补全接下来的合理代码。",
 			header, lang, req.Context, lang, req.Code)
 	case "fix":
-		return fmt.Sprintf("%sLanguage: %s\nError context: %s\n\nCode:\n```%s\n%s\n```\n\nFix all errors and provide the corrected code.",
+		if strings.TrimSpace(req.Code) == "" {
+			return fmt.Sprintf("%s语言: %s\n报错/上下文: %s\n\n请修复下面引用代码中的错误并输出修正后的代码。",
+				header, lang, req.Context)
+		}
+		return fmt.Sprintf("%s语言: %s\n报错/上下文: %s\n\n代码:\n```%s\n%s\n```\n\n请修复所有错误并输出修正后的代码。",
 			header, lang, req.Context, lang, req.Code)
 	case "generate":
-		b := fmt.Sprintf("%sLanguage: %s\nRequirement: %s\n", header, lang, req.Prompt)
+		b := fmt.Sprintf("%s语言: %s\n需求: %s\n", header, lang, req.Prompt)
 		if req.Context != "" {
-			b += fmt.Sprintf("Context: %s\n", req.Context)
+			b += fmt.Sprintf("上下文: %s\n", req.Context)
 		}
 		if strings.TrimSpace(req.Code) != "" {
-			b += fmt.Sprintf("Existing code:\n```%s\n%s\n```\n", lang, req.Code)
+			b += fmt.Sprintf("已有代码:\n```%s\n%s\n```\n", lang, req.Code)
 		}
-		return b + "\nGenerate production-ready code for this requirement."
+		return b + "\n请按以上需求生成生产可用的代码。"
 	case "explain":
-		return fmt.Sprintf("%sLanguage: %s\n\nCode:\n```%s\n%s\n```\n\nExplain what this code does, its logic flow, and any potential issues.",
+		if strings.TrimSpace(req.Code) == "" {
+			return fmt.Sprintf("%s语言: %s\n\n请用简体中文解释下面引用代码的功能、逻辑流程及潜在问题。", header, lang)
+		}
+		return fmt.Sprintf("%s语言: %s\n\n代码:\n```%s\n%s\n```\n\n请用简体中文解释这段代码的功能、逻辑流程及潜在问题。",
 			header, lang, lang, req.Code)
 	case "review":
-		return fmt.Sprintf("%sLanguage: %s\nFocus: %s\n\nCode:\n```%s\n%s\n```\n\nReview this code and list concrete issues with fixes.",
+		if strings.TrimSpace(req.Code) == "" {
+			return fmt.Sprintf("%s语言: %s\n关注点: %s\n\n请用简体中文审查下面引用的代码，列出具体问题及修复建议。",
+				header, lang, req.Context)
+		}
+		return fmt.Sprintf("%s语言: %s\n关注点: %s\n\n代码:\n```%s\n%s\n```\n\n请用简体中文审查这段代码，列出具体问题及修复建议。",
 			header, lang, req.Context, lang, req.Code)
 	case "search":
-		return fmt.Sprintf("%sQuestion: %s\nContext: %s\n%s", header, req.Prompt, req.Context, req.Code)
+		return fmt.Sprintf("%s问题: %s\n上下文: %s\n%s\n\n请使用简体中文回答。", header, req.Prompt, req.Context, req.Code)
 	case "chat":
-		b := fmt.Sprintf("%sUser request: %s\n", header, req.Prompt)
+		b := fmt.Sprintf("%s用户请求: %s\n", header, req.Prompt)
 		if req.Context != "" {
-			b += fmt.Sprintf("Context: %s\n", req.Context)
+			b += fmt.Sprintf("上下文: %s\n", req.Context)
 		}
 		if req.Code != "" {
-			b += fmt.Sprintf("Current code (%s):\n```%s\n%s\n```\n", lang, lang, req.Code)
+			b += fmt.Sprintf("当前代码 (%s):\n```%s\n%s\n```\n", lang, lang, req.Code)
 		}
-		return b
+		return b + "\n请使用简体中文回答。"
 	}
 	return req.Code
 }
