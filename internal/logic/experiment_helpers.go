@@ -160,29 +160,73 @@ func copyFileAndHash(src, dst string) (string, int64, error) {
 	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
+// modelArchiveRootAbs 返回归档根目录的绝对路径，用于归档路径边界校验。
+func modelArchiveRootAbs() (string, error) {
+	return filepath.Abs(strings.TrimSpace(modelArchiveRootDir()))
+}
+
+// isInsideModelArchiveRoot 判断路径是否位于归档根目录内（拒绝 .. 与根目录自身）。
+func isInsideModelArchiveRoot(path string) bool {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return false
+	}
+	rootAbs, err := modelArchiveRootAbs()
+	if err != nil {
+		return false
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(rootAbs, abs)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
+// sha256File 计算本地文件 SHA-256 与大小（用于校验已归档权重的完整性/不可变性）。
+func sha256File(path string) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
 // removeArchivedModelWeight 只删除归档根目录内的物理权重文件，拒绝清理外部 s3/http 引用或任意路径。
 func removeArchivedModelWeight(path string) error {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil
 	}
-	rootAbs, err := filepath.Abs(strings.TrimSpace(modelArchiveRootDir()))
-	if err != nil {
-		return err
+	if !isInsideModelArchiveRoot(path) {
+		return fmt.Errorf("weight path outside archive root: %s", path)
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return err
-	}
-	rel, err := filepath.Rel(rootAbs, abs)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return fmt.Errorf("weight path outside archive root: %s", path)
 	}
 	if err := os.Remove(abs); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove archived weight: %w", err)
 	}
 	_ = os.Remove(filepath.Dir(abs))
 	return nil
+}
+
+// modelArchiveVersionDir 归档版本目录：在清洗后的模型名/版本号后附加模型名+版本哈希后缀，
+// 避免非法字符替换/截断导致不同模型或版本清洗后碰撞到同一路径而互相覆盖。
+func modelArchiveVersionDir(modelName, version string) string {
+	sum := sha256.Sum256([]byte(modelName + "\x00" + version))
+	digest := hex.EncodeToString(sum[:6])
+	return filepath.Join(modelArchiveRootDir(), sanitizePathSegment(modelName), sanitizePathSegment(version)+"-"+digest)
 }
 
 // archiveModelWeight 统一归档模型权重：
@@ -205,13 +249,24 @@ func archiveModelWeight(modelName, version, weightPath string) (archivePath, sha
 	if err != nil {
 		return "", "", "missing", 0
 	}
-	dstDir := filepath.Join(modelArchiveRootDir(), sanitizePathSegment(modelName), sanitizePathSegment(version))
+	dstDir := modelArchiveVersionDir(modelName, version)
 	name := filepath.Base(absLocal)
 	if name == "" || name == "." || name == string(filepath.Separator) {
 		name = "weight.bin"
 	}
 	dst := filepath.Join(dstDir, name)
-	tmp := dst + ".tmp"
+	if err := os.MkdirAll(dstDir, 0750); err != nil {
+		return "", "", "missing", 0
+	}
+	tmpFile, err := os.CreateTemp(dstDir, ".weight-*.tmp")
+	if err != nil {
+		return "", "", "missing", 0
+	}
+	tmp := tmpFile.Name()
+	if closeErr := tmpFile.Close(); closeErr != nil {
+		_ = os.Remove(tmp)
+		return "", "", "missing", 0
+	}
 	sha, n, err := copyFileAndHash(absLocal, tmp)
 	if err != nil {
 		_ = os.Remove(tmp)

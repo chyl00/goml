@@ -39,17 +39,44 @@ type fakeExperimentStore struct {
 	evalOrder   []string
 	projects    map[string]*model.Project
 	members     map[string]map[string]bool
+	// 数据集版本管理：实验数据来源校验测试支撑
+	datasets        map[string]*model.Dataset
+	datasetVersions map[string]map[string]*model.DatasetVersion
 }
 
 func newFakeExperimentStore() *fakeExperimentStore {
 	return &fakeExperimentStore{
-		models:      map[string]*model.ModelVersion{},
-		edata:       map[string]*model.ExperimentData{},
-		exports:     map[string]*model.ExportJob{},
-		evaluations: map[string]*model.InferenceEvaluation{},
-		projects:    map[string]*model.Project{},
-		members:     map[string]map[string]bool{},
+		models:          map[string]*model.ModelVersion{},
+		edata:           map[string]*model.ExperimentData{},
+		exports:         map[string]*model.ExportJob{},
+		evaluations:     map[string]*model.InferenceEvaluation{},
+		projects:        map[string]*model.Project{},
+		members:         map[string]map[string]bool{},
+		datasets:        map[string]*model.Dataset{},
+		datasetVersions: map[string]map[string]*model.DatasetVersion{},
 	}
+}
+
+func (f *fakeExperimentStore) GetDataset(_ context.Context, id string) (*model.Dataset, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d, ok := f.datasets[id]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	c := *d
+	return &c, nil
+}
+
+func (f *fakeExperimentStore) GetDatasetVersion(_ context.Context, datasetID, version string) (*model.DatasetVersion, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.datasetVersions[datasetID][version]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	c := *v
+	return &c, nil
 }
 
 // canAccessLocked 模拟 SQL resourceAccessSQL 的可见性判断（调用方需持有 f.mu）。
@@ -412,6 +439,11 @@ func (f *fakeExperimentStore) CreateExperimentData(_ context.Context, ed *model.
 	if _, ok := f.edata[ed.ID]; ok {
 		return nil
 	}
+	for _, existing := range f.edata {
+		if existing.DataVersion == ed.DataVersion {
+			return fmt.Errorf("duplicate key value violates unique constraint %q", "uq_experiment_data_version")
+		}
+	}
 	c := copyED(ed)
 	if c.CreatedAt.IsZero() {
 		c.CreatedAt = f.nextTimeLocked()
@@ -728,13 +760,35 @@ func TestExperimentManagementFullFlow(t *testing.T) {
 		t.Fatalf("expected missing archive: %+v %v", missing, err)
 	}
 
-	// 重新归档（修正路径后）
+	// 缺失权重补归档：文件补齐后可归档，并记录 SHA256
+	if err := os.WriteFile(filepath.Join(srcDir, "nope.pt"), []byte("weights-missing-backfilled"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	backfilled, err := mvLogic.Archive(missing.ID)
+	if err != nil || backfilled.ArchiveStatus != "archived" || backfilled.WeightArchivePath == "" || backfilled.WeightSHA256 == "" {
+		t.Fatalf("missing weight backfill archive failed: %+v %v", backfilled, err)
+	}
+	if got, err := os.ReadFile(backfilled.WeightArchivePath); err != nil || string(got) != "weights-missing-backfilled" {
+		t.Fatalf("backfilled archive content wrong: %q %v", got, err)
+	}
+
+	// 已归档版本不可变：源文件内容变化后重新归档被拒绝，归档文件与版本元数据保持原快照
 	if err := os.WriteFile(w1, []byte("weights-v1-refreshed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	rearchived, err := mvLogic.Archive(base.ID)
-	if err != nil || rearchived.WeightSize != int64(len("weights-v1-refreshed")) {
-		t.Fatalf("re-archive failed: %+v %v", rearchived, err)
+	if _, err := mvLogic.Archive(base.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("re-archive changed source err = %v, want ErrConflict", err)
+	}
+	stillBase, err := mvLogic.Get(base.ID)
+	if err != nil || stillBase.WeightSize != int64(len("weights-v1")) || stillBase.WeightSHA256 != base.WeightSHA256 {
+		t.Fatalf("archived version mutated after rejected re-archive: %+v %v", stillBase, err)
+	}
+	if got, err := os.ReadFile(stillBase.WeightArchivePath); err != nil || string(got) != "weights-v1" {
+		t.Fatalf("archived weight file mutated: %q %v", got, err)
+	}
+	// 源内容一致的重复归档是幂等操作
+	if same, err := mvLogic.Archive(second.ID); err != nil || same.WeightSHA256 != second.WeightSHA256 {
+		t.Fatalf("idempotent archive failed: %+v %v", same, err)
 	}
 
 	// 筛选 + 消融组 + 对比
@@ -890,7 +944,7 @@ func TestExperimentManagementFullFlow(t *testing.T) {
 		t.Fatalf("relation_map.json missing or incomplete")
 	}
 	// 注意 base 重新归档后归档内容为 refreshed
-	if got := entries["weights/models/gpr-net/v1/model.pt"]; got != "weights-v1-refreshed" {
+	if got := entries["weights/models/gpr-net/v1/model.pt"]; got != "weights-v1" {
 		t.Fatalf("v1 weight missing/wrong in archive: %q", got)
 	}
 	if got := entries["weights/models/gpr-net/v2/model.pt"]; got != "weights-v2" {
@@ -966,6 +1020,47 @@ func TestExperimentManagementFullFlow(t *testing.T) {
 	}
 	if _, _, err := expLogic.DownloadPath(failedJob.ID); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected download rejected for failed job, got %v", err)
+	}
+}
+
+func TestExperimentDataSourceDatasetVersionValidation(t *testing.T) {
+	fs := newFakeExperimentStore()
+	fs.datasets["ds-1"] = &model.Dataset{ID: "ds-1", Name: "gpr-degraded", LatestVersion: "v2"}
+	fs.datasetVersions["ds-1"] = map[string]*model.DatasetVersion{
+		"v1": {ID: "dsv-1", DatasetID: "ds-1", Version: "v1", Status: "failed"},
+		"v2": {ID: "dsv-2", DatasetID: "ds-1", Version: "v2", Status: "ready"},
+	}
+	l := NewExperimentDataLogic(auth.WithInternal(context.Background()), &svc.ServiceContext{Store: fs})
+
+	// 未填版本时回填数据集最新版本；平台数据集引用校验版本存在且 ready
+	ed, err := l.Create(types.CreateExperimentDataReq{SourceDataset: "ds-1"})
+	if err != nil || ed.SourceDatasetVersion != "v2" {
+		t.Fatalf("source dataset latest version not resolved: %+v %v", ed, err)
+	}
+	if _, err := l.Create(types.CreateExperimentDataReq{SourceDataset: "ds-1", SourceDatasetVersion: "v9"}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("missing dataset version err = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := l.Create(types.CreateExperimentDataReq{SourceDataset: "ds-1", SourceDatasetVersion: "v1"}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("failed dataset version err = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := l.Create(types.CreateExperimentDataReq{SourceDatasetVersion: "v2"}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("version without dataset err = %v, want ErrInvalidArgument", err)
+	}
+
+	// 显式 dataVersion 必须全局唯一；显式高位 dv-N 不影响后续自动版本分配
+	custom, err := l.Create(types.CreateExperimentDataReq{DataVersion: "custom-v1", SourceDataset: "ds-1", SourceDatasetVersion: "v2"})
+	if err != nil || custom.DataVersion != "custom-v1" {
+		t.Fatalf("create custom dataVersion failed: %+v %v", custom, err)
+	}
+	if _, err := l.Create(types.CreateExperimentDataReq{DataVersion: "custom-v1"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("duplicate dataVersion err = %v, want ErrConflict", err)
+	}
+	if _, err := l.Create(types.CreateExperimentDataReq{DataVersion: "dv-100"}); err != nil {
+		t.Fatalf("create explicit dv-100 failed: %v", err)
+	}
+	auto, err := l.Create(types.CreateExperimentDataReq{SourceDataset: "ds-1"})
+	if err != nil || auto.DataVersion != "dv-101" {
+		t.Fatalf("auto dataVersion after explicit dv-100 = %+v %v, want dv-101", auto, err)
 	}
 }
 

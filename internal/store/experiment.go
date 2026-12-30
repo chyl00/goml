@@ -284,31 +284,54 @@ func (s *pgStore) GetAblationBaseline(ctx context.Context, group string) (*model
 	return mv, err
 }
 
-// NextModelVersionNumber 返回模型下一个 vN 版本序号（忽略非 vN 格式版本）。
+// NextModelVersionNumber 原子分配模型下一个 vN 版本序号（忽略非 vN 格式版本）。
+// 通过 model_version_counter 行级 upsert 串行化同一模型名的并发创建，并兼容存量 vN 版本。
 func (s *pgStore) NextModelVersionNumber(ctx context.Context, modelName string) (int, error) {
-	var max int
+	var next int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT COALESCE(MAX(CAST(substring(version from '^[vV]([0-9]+)$') AS INTEGER)), 0)
-		FROM model_version WHERE model_name = $1`, modelName).Scan(&max)
+		INSERT INTO model_version_counter (model_name, last_number)
+		VALUES (
+			$1,
+			GREATEST(
+				COALESCE((
+					SELECT MAX(CAST(substring(version from '^[vV]([0-9]+)$') AS INTEGER))
+					FROM model_version WHERE model_name = $1 AND version ~ '^[vV][0-9]+$'
+				), 0),
+				COALESCE((SELECT last_number FROM model_version_counter WHERE model_name = $1), 0)
+			) + 1
+		)
+		ON CONFLICT (model_name) DO UPDATE
+		SET last_number = GREATEST(
+			model_version_counter.last_number,
+			COALESCE((
+				SELECT MAX(CAST(substring(version from '^[vV]([0-9]+)$') AS INTEGER))
+				FROM model_version WHERE model_name = $1 AND version ~ '^[vV][0-9]+$'
+			), 0)
+		) + 1
+		RETURNING last_number`, modelName).Scan(&next)
 	if err != nil {
 		return 0, fmt.Errorf("next model version number: %w", err)
 	}
-	return max + 1, nil
+	return next, nil
 }
 
-// DeleteModelVersion 删除平台模型版本索引，并联动清理消融基线引用、谱系边与实验数据上的版本引用。
-// 物理权重由调用方在删除前按归档根目录安全清理；外部对象存储引用不在事务内删除。
+// DeleteModelVersion 删除平台模型版本索引（事务内再次校验实验数据引用，防止并发产生悬空血缘）。
+// 被实验数据引用时返回 ErrResourceInUse，不清空实验数据关联/血缘；物理权重由调用方在 DB 删除成功后清理。
 func (s *pgStore) DeleteModelVersion(ctx context.Context, id string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	var expRefs int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM experiment_data WHERE model_version_id = $1`, id).Scan(&expRefs); err != nil {
+		return fmt.Errorf("count experiment data references of model version %s: %w", id, err)
+	}
+	if expRefs > 0 {
+		return ErrResourceInUse
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE model_version SET baseline_version_id = '' WHERE baseline_version_id = $1`, id); err != nil {
 		return fmt.Errorf("clear model version baseline refs: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE experiment_data SET model_version_id = '' WHERE model_version_id = $1`, id); err != nil {
-		return fmt.Errorf("clear experiment data model version refs: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM experiment_lineage WHERE source_type = 'model_version' AND source_id = $1`, id); err != nil {
 		return fmt.Errorf("delete model version lineage: %w", err)
@@ -544,30 +567,61 @@ func (s *pgStore) FindExperimentDataByModelVersion(ctx context.Context, modelVer
 	return s.ListExperimentDataFiltered(ctx, model.ExperimentDataFilter{ModelVersionID: modelVersionID, Limit: limit})
 }
 
-// NextExperimentDataNumber 返回下一个自动数据版本序号（dv-N）。
+// NextExperimentDataNumber 原子分配下一个自动数据版本序号（dv-N）。
+// experiment_data_counter 单行计数器串行化并发创建，并兼容显式填写的高位 dv-N 与存量数据。
 func (s *pgStore) NextExperimentDataNumber(ctx context.Context) (int, error) {
-	var max int
+	var next int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT COALESCE(MAX(CAST(substring(data_version from '^dv-([0-9]+)$') AS INTEGER)), 0)
-		FROM experiment_data`).Scan(&max)
+		INSERT INTO experiment_data_counter (id, last_number)
+		VALUES (
+			1,
+			GREATEST(
+				COALESCE((
+					SELECT MAX(CAST(substring(data_version from '^dv-([0-9]+)$') AS INTEGER))
+					FROM experiment_data WHERE data_version ~ '^dv-[0-9]+$'
+				), 0),
+				COALESCE((SELECT last_number FROM experiment_data_counter WHERE id = 1), 0)
+			) + 1
+		)
+		ON CONFLICT (id) DO UPDATE
+		SET last_number = GREATEST(
+			experiment_data_counter.last_number,
+			COALESCE((
+				SELECT MAX(CAST(substring(data_version from '^dv-([0-9]+)$') AS INTEGER))
+				FROM experiment_data WHERE data_version ~ '^dv-[0-9]+$'
+			), 0)
+		) + 1
+		RETURNING last_number`).Scan(&next)
 	if err != nil {
 		return 0, fmt.Errorf("next experiment data number: %w", err)
 	}
-	return max + 1, nil
+	return next, nil
 }
 
-// CreateExperimentLineage 幂等写入实验关系映射边（同一 source/target/relation 仅保留一条）。
+// CreateExperimentLineage 原子写入实验关系映射边（同一 source/target/relation 仅保留一条；整批同事务）。
 func (s *pgStore) CreateExperimentLineage(ctx context.Context, edges []*model.ExperimentLineageEdge) error {
+	valid := make([]*model.ExperimentLineageEdge, 0, len(edges))
 	for _, edge := range edges {
 		if edge == nil || edge.SourceType == "" || edge.SourceID == "" || edge.TargetType == "" || edge.TargetID == "" || edge.Relation == "" {
 			continue
 		}
+		valid = append(valid, edge)
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, edge := range valid {
 		meta := edge.Metadata
 		if meta == nil {
 			meta = map[string]any{}
 		}
 		raw, _ := json.Marshal(meta)
-		_, err := s.db.ExecContext(ctx, `
+		_, err := tx.ExecContext(ctx, `
 			INSERT INTO experiment_lineage (source_type, source_id, target_type, target_id, relation, metadata)
 			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (source_type, source_id, target_type, target_id, relation) DO NOTHING`,
@@ -576,7 +630,7 @@ func (s *pgStore) CreateExperimentLineage(ctx context.Context, edges []*model.Ex
 			return fmt.Errorf("create experiment lineage %s->%s: %w", edge.SourceID, edge.TargetID, err)
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // ListExperimentLineage 查询指向某实验数据记录的全部关系边。

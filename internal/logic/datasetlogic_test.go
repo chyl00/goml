@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"base/internal/auth"
@@ -19,9 +20,11 @@ import (
 type fakeDatasetStore struct {
 	store.Store // 嵌入接口：未实现的方法 panic（本测试链路不会触达）
 
+	mu       sync.Mutex
 	datasets map[string]*model.Dataset
 	versions map[string][]*model.DatasetVersion
 	nextVer  map[string]int
+	expRefs  map[string]int
 }
 
 func newFakeDatasetStore() *fakeDatasetStore {
@@ -29,26 +32,38 @@ func newFakeDatasetStore() *fakeDatasetStore {
 		datasets: map[string]*model.Dataset{},
 		versions: map[string][]*model.DatasetVersion{},
 		nextVer:  map[string]int{},
+		expRefs:  map[string]int{},
 	}
 }
 
 func (f *fakeDatasetStore) CreateDataset(_ context.Context, d *model.Dataset) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, exists := f.datasets[d.ID]; exists {
+		return errors.New("duplicate key dataset")
+	}
 	f.datasets[d.ID] = d
 	return nil
 }
 
 func (f *fakeDatasetStore) GetDataset(_ context.Context, id string) (*model.Dataset, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	d, ok := f.datasets[id]
 	if !ok {
 		return nil, store.ErrNotFound
 	}
-	return d, nil
+	c := *d
+	return &c, nil
 }
 
 func (f *fakeDatasetStore) ListDatasetsScoped(_ context.Context, _, _ string, _, _ int) ([]*model.Dataset, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	out := make([]*model.Dataset, 0, len(f.datasets))
 	for _, d := range f.datasets {
-		out = append(out, d)
+		c := *d
+		out = append(out, &c)
 	}
 	return out, nil
 }
@@ -57,27 +72,47 @@ func (f *fakeDatasetStore) HasActiveTrainingJobsByDataset(_ context.Context, _ s
 	return false, nil
 }
 
+func (f *fakeDatasetStore) CountExperimentDataByDataset(_ context.Context, datasetID string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.expRefs[datasetID], nil
+}
+
 func (f *fakeDatasetStore) DeleteDataset(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	delete(f.datasets, id)
 	delete(f.versions, id)
 	return nil
 }
 
 func (f *fakeDatasetStore) CreateDatasetVersion(_ context.Context, v *model.DatasetVersion) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, existing := range f.versions[v.DatasetID] {
+		if existing.Version == v.Version {
+			return errors.New("duplicate key dataset_version")
+		}
+	}
 	f.versions[v.DatasetID] = append(f.versions[v.DatasetID], v)
 	return nil
 }
 
 func (f *fakeDatasetStore) GetDatasetVersion(_ context.Context, datasetID, version string) (*model.DatasetVersion, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for _, v := range f.versions[datasetID] {
 		if v.Version == version {
-			return v, nil
+			c := *v
+			return &c, nil
 		}
 	}
 	return nil, store.ErrNotFound
 }
 
 func (f *fakeDatasetStore) ListDatasetVersions(_ context.Context, datasetID string, _ int) ([]*model.DatasetVersion, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	all := f.versions[datasetID]
 	out := make([]*model.DatasetVersion, 0, len(all))
 	for _, v := range all {
@@ -106,15 +141,25 @@ func versionNo(v string) int {
 }
 
 func (f *fakeDatasetStore) NextDatasetVersionNumber(_ context.Context, datasetID string) (int, error) {
-	f.nextVer[datasetID]++
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	max := f.nextVer[datasetID]
+	for _, v := range f.versions[datasetID] {
+		if n := versionNo(v.Version); n > max {
+			max = n
+		}
+	}
+	f.nextVer[datasetID] = max + 1
 	return f.nextVer[datasetID], nil
 }
 
 func (f *fakeDatasetStore) UpdateDatasetLatest(_ context.Context, datasetID, version string, rowCount int64, format string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	d := f.datasets[datasetID]
-	d.LatestVersion = version
-	d.RowCount = rowCount
-	if d.Format == "" {
+	if d.LatestVersion == "" || versionNo(version) >= versionNo(d.LatestVersion) {
+		d.LatestVersion = version
+		d.RowCount = rowCount
 		d.Format = format
 	}
 	return nil
@@ -342,6 +387,66 @@ func TestDatasetDeleteAdminAllowed(t *testing.T) {
 	}
 	if _, ok := st.datasets["ds-project"]; ok {
 		t.Fatal("admin delete should remove dataset")
+	}
+}
+
+// TestDatasetDeleteGuardsExperimentDataReferences 被实验数据引用的数据集禁止删除，保留版本血缘。
+func TestDatasetDeleteGuardsExperimentDataReferences(t *testing.T) {
+	st := newFakeDatasetStore()
+	st.datasets["ds-used"] = &model.Dataset{ID: "ds-used", Name: "used", CreatedBy: "alice"}
+	st.expRefs["ds-used"] = 2
+	aliceCtx := auth.WithClaims(context.Background(), &auth.Claims{Subject: "alice", Roles: []string{"submit"}})
+	l := NewDatasetLogic(aliceCtx, &svc.ServiceContext{Store: st, ObjectStore: objectstore.NewMemory()})
+	if err := l.Delete("ds-used"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("experiment-referenced dataset delete err = %v, want ErrConflict", err)
+	}
+	if _, ok := st.datasets["ds-used"]; !ok {
+		t.Fatal("referenced dataset should remain after rejected delete")
+	}
+}
+
+// TestDatasetConcurrentUploadsAllocateUniqueVersions 并发上传应各自分配不同版本号，且 latest 单调指向最大版本。
+func TestDatasetConcurrentUploadsAllocateUniqueVersions(t *testing.T) {
+	l := newDatasetLogic(t)
+	d, err := l.Create(createDatasetReq("concurrent-set"))
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+	const n = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			body := `{"label":` + strconv.Itoa(i) + `,"x":"row"}` + "\n"
+			if _, err := l.UploadVersion(d.ID, "train.jsonl", "", strings.NewReader(body), ""); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent upload failed: %v", err)
+	}
+	versions, err := l.ListVersions(d.ID, 20)
+	if err != nil {
+		t.Fatalf("list versions failed: %v", err)
+	}
+	if len(versions) != n {
+		t.Fatalf("version count = %d, want %d", len(versions), n)
+	}
+	seen := map[string]bool{}
+	for _, v := range versions {
+		if seen[v.Version] {
+			t.Fatalf("duplicate version allocated: %s", v.Version)
+		}
+		seen[v.Version] = true
+	}
+	got, err := l.Get(d.ID)
+	if err != nil || got.LatestVersion != "v8" {
+		t.Fatalf("latest version = %+v err=%v, want monotonic v8", got, err)
 	}
 }
 

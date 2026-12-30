@@ -1,5 +1,26 @@
 # Changelog
 
+## [Unreleased] — 2026-12-31 数据集/权重/实验数据版本管理完整性修复
+
+### 并发安全与唯一性
+- 新增迁移 `053_version_management.sql`：`dataset.version_seq` 按数据集原子分配 `vN`；`model_version_counter` 按模型名原子分配 `vN`；清理历史重复 `data_version` 后建立 `uq_experiment_data_version` 唯一索引，并用 `experiment_data_counter` 原子分配 `dv-N`。
+- 数据集上传：版本号改为行级原子分配，并发上传不再抢占同一 `vN` 写同一对象键；版本落库失败清理已上传对象；`latest_version` 只向更大版本推进（乱序完成不回退）；重复数据集 ID/版本冲突返回明确错误。
+- 实验数据：`dataVersion` 全局唯一，显式重复返回 409；来源填平台数据集 ID 时校验版本存在且 `ready`，留空自动回填数据集最新版本；血缘边批量写入改为同事务。
+- 模型版本：自动 `vN` 并发分配不再碰撞；删除平台模型版本时若仍被实验数据引用返回 409，且改为先删数据库索引（事务内复检实验数据引用）成功后再清理归档权重。
+
+### 权重归档不可变
+- 归档路径增加「模型名+版本」哈希后缀，避免清洗后同名/同版本路径碰撞；临时文件改为唯一文件名，消除并发归档覆盖。
+- 已归档版本不可变：`POST /model-versions/:id/archive` 校验归档文件 SHA-256；归档完整且源文件未变化时幂等返回；源文件内容变化返回 409 提示创建新模型版本；归档缺失/损坏时仅允许用 SHA-256 一致的源文件恢复归档；`missing` 权重补齐后可正常归档。
+- 删除数据集时若仍被实验数据引用返回 409（保护实验版本血缘）。
+
+### 前端与文档
+- 模型版本删除/归档确认文案、数据集删除确认文案与实验数据来源版本占位提示同步新语义；更新 `docs/asset-sources.md`、`docs/experiment-management.md`、README 与 OpenAPI 摘要。
+
+### 验证
+- 后端 `gofmt`、`go vet -tags embed_web ./...`、架构依赖检查（`check_architecture.py` + 6 个自测）、重复扫描（0 重复块）、`go run ./cmd/openapi-gen -check` 通过；`go test -race -tags embed_web ./services/... ./cmd/... ./internal/... ./migrations/... -count=1` 全量通过。
+- 新增/强化单测：数据集并发上传分配唯一 `vN` 且 `latestVersion` 单调、删除被实验数据引用的数据集 409；实验数据来源数据集最新版本回填/缺失版本/failed 版本校验、`dataVersion` 唯一与显式 `dv-100` 后自动版本跳过；权重归档缺失补归档、已归档版本源文件变化拒绝重新归档、实验数据引用时禁止删除模型版本。
+- 前端 `npx vue-tsc -b`、`npx vitest run`（34 文件 / 164 用例）、`npx vite build` 通过。
+
 ## [Unreleased] — 2026-12-31 功能收敛：核心流程分层与模块注册表
 
 ### 导航与工作台收敛

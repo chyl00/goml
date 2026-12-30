@@ -120,7 +120,7 @@ async function remove(ds: Dataset) {
   }
   await confirm(
     '删除数据集',
-    `确定删除数据集${recordLabel(ds.name, ds.id)}吗？其全部版本与样本将不可访问，该操作不可恢复。`,
+    `确定删除数据集${recordLabel(ds.name, ds.id)}吗？其全部版本与样本将不可访问（仍被进行中的训练作业或实验数据引用时会拒绝删除），该操作不可恢复。`,
     async () => {
       deletingId.value = ds.id
       try {

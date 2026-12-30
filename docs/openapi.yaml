@@ -4818,7 +4818,7 @@ paths:
           description: 权限不足
         "422":
           description: 请求参数校验失败
-      summary: 删除数据集（含对象存储清理）
+      summary: 删除数据集（对象存储清理；训练作业/实验数据引用时 409）
       tags:
       - datasets
     get:
@@ -7172,7 +7172,7 @@ paths:
           description: 权限不足
         "422":
           description: 请求参数校验失败
-      summary: 删除平台模型版本并联动清理归档权重/血缘引用
+      summary: 删除平台模型版本（推理服务/实验数据引用时 409）
       tags:
       - model-versions
     get:
@@ -7253,7 +7253,7 @@ paths:
           description: 权限不足
         "422":
           description: 请求参数校验失败
-      summary: 重新归档模型权重
+      summary: 校验或补归档模型权重（已归档版本不可变）
       tags:
       - model-versions
   /api/v1/model-versions/ablation-groups:

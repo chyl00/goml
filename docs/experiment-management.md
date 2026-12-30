@@ -12,7 +12,7 @@
 
 | 子模块 | 解决的痛点 | 核心能力 |
 |---|---|---|
-| M1 模型版本管理 | 版本混乱、权重散落、消融变量手填易错 | 自动生成唯一 ID 与 `vN` 版本、本地权重自动归档 + SHA256、按批次/迭代/指标/消融组多维筛选、消融组自动基线与变量/指标对比、权重重新归档 |
+| M1 模型版本管理 | 版本混乱、权重散落、消融变量手填易错 | 自动生成唯一 ID 与原子分配的 `vN` 版本、本地权重不可变归档 + SHA256、按批次/迭代/指标/消融组多维筛选、消融组自动基线与变量/指标对比、归档校验/缺失恢复 |
 | M2 实验数据全链路关联 | 数据版本混淆、来源与模型关系说不清 | 自动生成 `dv-N` 数据版本、关联模型版本时自动补齐权重/超参数/批次、自动写入 `dataset / model_version / training_job / code → experiment_data` 关系映射、按任意维度反向查询、血缘视图 |
 | M3 导出工具集 | 交付时手工拷权重、漏元数据 | 单条/批量导出模型版本、实验数据或混合批次；真实复制可读取权重并打包 `zip / tar / tar.gz`；自动附带 `metadata.json`、`relation_map.json`、超参数/训练环境/指标文件；支持自定义导出子目录与页面下载 |
 
@@ -49,7 +49,7 @@ export EXPORT_ROOT_DIR=/data/ml-platform/exports
 1. 点击「注册版本」。
 2. 必填 **模型名**（如 `gpr-net`）；**版本号留空**，后端自动生成 `v1`（同一模型后续自动 `v2`、`v3`…）。
 3. **版本 ID 留空**即可，后端生成 `mv-时间戳-随机串`。
-4. 填写**权重路径**：本地文件路径（如 `/data/ckpts/gpr_v1.pth`）会被自动复制到 `MODEL_ARCHIVE_DIR/gpr-net/v1/` 并记录 SHA256 与文件大小；`s3://`、`http(s)://`、`minio://` 记为外部引用 `external`；文件不存在或留空记为 `missing`（不阻塞注册，后续可点「归档」重试）。
+4. 填写**权重路径**：本地文件路径（如 `/data/ckpts/gpr_v1.pth`）会被自动复制到 `MODEL_ARCHIVE_DIR/gpr-net/v1-<哈希>/` 并记录 SHA256 与文件大小；`s3://`、`http(s)://`、`minio://` 记为外部引用 `external`；文件不存在或留空记为 `missing`（不阻塞注册，后续可点「归档」重试）。**已归档版本不可变**：源文件内容变化后重新归档会被 409 拒绝，需创建新的模型版本。
 5. 填写**指标 JSON**（如 `{"accuracy":0.91,"psnr":31.2}`）与**超参数 JSON**（如 `{"lr":0.001,"batch_size":32}`）。
 6. 如需做消融实验，填写同一个**消融组**名称（如 `lr-ablation`），并建议填写**实验批次**、**迭代次数**、**实验人**。
 7. 点击确定。列表会显示权重归档状态（`archived` 绿色 / `external` 蓝色 / `missing` 橙色）。
@@ -64,7 +64,7 @@ export EXPORT_ROOT_DIR=/data/ml-platform/exports
 
 - 列表上方支持按模型名、消融组、批次、实验人、归档状态筛选；
 - 指标范围筛选需先填指标名（如 `accuracy`）再填最小/最大值；不填指标名只填范围会返回 422 错误并提示；
-- 点击「刷新」重新加载最近 200 条；点击行内「归档」会重新复制权重并刷新 SHA256。
+- 点击「刷新」重新加载最近 200 条；点击行内「归档」会校验已归档权重完整性，并尝试补归档 `missing` 权重或恢复缺失归档（已归档版本内容不可变，源文件变化会提示创建新版本）。
 
 **消融对比：**
 
@@ -192,10 +192,10 @@ experiment-data/<数据版本>/
 | POST | `/model-versions` | 注册模型版本（自动 ID/版本/归档/消融差异） |
 | GET | `/model-versions` | 多维筛选模型版本列表 |
 | GET | `/model-versions/:id` | 模型版本详情（兼容 `?id=`） |
-| DELETE | `/model-versions/:id` | 删除平台模型版本（被推理服务引用时 409；联动清理归档权重、基线/血缘引用） |
+| DELETE | `/model-versions/:id` | 删除平台模型版本（被推理服务或实验数据引用时 409；先删数据库索引，再清理归档权重/基线引用） |
 | GET | `/model-versions/compare` | 消融实验组对比（`group` 必填） |
 | GET | `/model-versions/ablation-groups` | 消融实验组摘要列表 |
-| POST | `/model-versions/:id/archive` | 重新归档指定版本权重 |
+| POST | `/model-versions/:id/archive` | 校验/补归档指定版本权重（已归档版本不可变） |
 
 #### POST `/model-versions`
 
@@ -460,7 +460,7 @@ GET /api/v1/exports/:id/download
    本地权重路径在运行后端的那台机器上不存在（常见于路径写的是个人电脑路径而非服务器路径）。确认文件已放到后端可访问路径后，点击行内「归档」即可刷新；也可重新注册新版本。
 
 2. **为什么导出包里没有权重文件，只有路径？**
-   导出只会复制导出机本地可读文件。`s3://`、`http(s)://`、`minio://` 等外部 URI 仅记录引用；查看 `metadata.json` 的 `weightIncluded/weightNote` 可确认原因。若权重归档目录迁移了，请重新归档或确认 `weightArchivePath` 指向的文件仍存在。
+   导出只会复制导出机本地可读文件。`s3://`、`http(s)://`、`minio://` 等外部 URI 仅记录引用；查看 `metadata.json` 的 `weightIncluded/weightNote` 可确认原因。若权重归档目录迁移了，请确认 `weightArchivePath` 指向的文件仍存在（或让源文件保持与登记 SHA256 一致后重新归档恢复）；源文件内容变化时需登记新的模型版本。
 
 3. **自定义 `destPath` 怎么填？**
    填 `EXPORT_ROOT_DIR` 下的相对路径，如 `batch-1227/gpr-net`；不要填 `/tmp/...` 或包含 `..`，会被安全校验拒绝（422）。如果确实需要导出到别处，请修改 `EXPORT_ROOT_DIR` 或通过下载归档后自行保存。
@@ -475,8 +475,9 @@ GET /api/v1/exports/:id/download
    系统默认以组内最早创建的版本为基线；如需显式指定，可在创建版本 API 中传 `baselineVersionId`。对比接口始终按组内最早版本计算基线对比，`baselineVersionId` 字段保存了各版本记录的基线关系，便于追溯。
 
 7. **数据/模型版本可以删除或修改吗？**
-   数据集版本为追加式不可变快照；删除整个数据集时会清理 MinIO 对象前缀，但若仍有进行中的训练作业引用会返回 409 拦截。
-   平台模型版本支持 `DELETE /api/v1/model-versions/:id`：仍被推理服务引用时返回 409；删除时联动清理 `MODEL_ARCHIVE_DIR` 内的归档权重、消融基线与血缘引用，但不会删除 MLflow Run/Registry 记录或外部 s3/http 权重对象。完整约定见 [asset-sources.md](asset-sources.md)。
+   数据集版本为追加式不可变快照，版本号由原子计数器分配（并发上传不会抢占同一版本号），`latestVersion` 只向更大版本推进；删除整个数据集时会清理 MinIO 对象前缀，但若仍有进行中的训练作业或实验数据版本引用会返回 409 拦截。
+   平台模型版本自动版本号同样原子分配；支持 `DELETE /api/v1/model-versions/:id`：仍被推理服务或实验数据引用时返回 409；删除成功后清理 `MODEL_ARCHIVE_DIR` 内的归档权重、消融基线与版本记录（归档权重先校验完整性/不可变，数据库删除成功后再清理物理文件），不会删除 MLflow Run/Registry 记录或外部 s3/http 权重对象。
+   实验数据版本 `dataVersion` 全局唯一（显式重复返回 409，自动 `dv-N` 并发安全）；来源填平台数据集 ID 时校验版本存在且状态为 `ready`，留空自动回填数据集最新版本。完整约定见 [asset-sources.md](asset-sources.md)。
 
 8. **迁移与测试**
    - 迁移在后端启动时按文件名自动执行（`migrations/*.sql`）；

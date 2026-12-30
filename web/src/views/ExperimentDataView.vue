@@ -435,7 +435,7 @@ onMounted(() => {
                   :options="sourceDatasetVersionOptions"
                   :filter-option="filterLabelOption"
                   :loading="versionLoading"
-                  :placeholder="datasets.some((d) => d.id === form.sourceDataset) ? '选择该数据集的上传版本' : '输入或选择版本（如 v2.1）'"
+                  :placeholder="datasets.some((d) => d.id === form.sourceDataset) ? '选择版本（留空自动回填最新版本）' : '输入或选择版本（如 v2.1）'"
                   style="width: 100%"
                 />
               </a-form-item>

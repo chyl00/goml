@@ -30,6 +30,7 @@ var (
 	ErrCommitConflict    = domainerr.ErrCommitConflict
 	ErrNoChanges         = domainerr.ErrNoChanges
 	ErrPathExists        = domainerr.ErrPathExists
+	ErrResourceInUse     = errors.New("resource in use")
 )
 
 // pgStore 是 Store 的 PG 实现

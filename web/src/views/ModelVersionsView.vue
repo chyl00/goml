@@ -221,7 +221,7 @@ async function archive(record: ModelVersion) {
   archivingId.value = record.id
   try {
     const mv = await apiPost.archiveModelVersion(record.id)
-    notifyOk(`已刷新 ${mv.modelName} ${mv.version} 的权重归档（${mv.archiveStatus}）`)
+    notifyOk(`已处理 ${mv.modelName} ${mv.version} 的权重归档（${mv.archiveStatus}）`)
     await reload({ limit: LIST_LIMIT, silent: true })
   } catch (e) {
     message.error(getErrorMessage(e, '归档失败'))
@@ -230,10 +230,10 @@ async function archive(record: ModelVersion) {
   }
 }
 
-// 删除平台模型版本：被推理服务引用时后端返回 409；归档权重与血缘引用由后端联动清理
+// 删除平台模型版本：被推理服务或实验数据引用时后端返回 409；归档权重由后端联动清理
 async function removeVersion(record: ModelVersion) {
   const label = `${record.modelName} ${record.version}`
-  await confirm('删除模型版本', `确定删除平台模型版本 ${label} 吗？归档权重与血缘引用会联动清理（不影响 MLflow 指标与外部对象存储权重），且不可恢复。`, async () => {
+  await confirm('删除模型版本', `确定删除平台模型版本 ${label} 吗？仍被推理服务或实验数据引用时会被拒绝删除；删除后归档权重会清理（不影响 MLflow 指标与外部对象存储权重），且不可恢复。`, async () => {
     if (deletingId.value) return false
     deletingId.value = record.id
     try {

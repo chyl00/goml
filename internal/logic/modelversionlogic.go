@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"base/internal/model"
@@ -114,12 +115,15 @@ func (l *ModelVersionLogic) Create(req types.CreateModelVersionReq) (*model.Mode
 		}
 	}
 
-	mv.WeightArchivePath, mv.WeightSHA256, mv.ArchiveStatus, mv.WeightSize = archiveModelWeight(mv.ModelName, mv.Version, mv.WeightPath)
-
 	if err := l.svcCtx.Store.CreateModelVersion(l.ctx, mv); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "duplicate key") {
 			return nil, fmt.Errorf("%w: model %s version %s already exists", ErrInvalidArgument, modelName, version)
 		}
+		return nil, err
+	}
+	// 先落库占位再归档：并发登记同一 model+version 时失败方不会提前覆盖胜出版本的归档文件。
+	archivePath, sha, status, size := archiveModelWeight(mv.ModelName, mv.Version, mv.WeightPath)
+	if err := l.svcCtx.Store.UpdateModelVersionArchive(l.ctx, mv.ID, archivePath, sha, status, size); err != nil {
 		return nil, err
 	}
 	// 回读数据库记录，确保 createdAt/默认值等字段与持久化一致（含 ON CONFLICT 幂等场景）。
@@ -173,7 +177,10 @@ func (l *ModelVersionLogic) ListFiltered(filter model.ModelVersionFilter) ([]*mo
 	return l.svcCtx.Store.ListModelVersionsFiltered(l.ctx, filter)
 }
 
-// Archive 重新归档指定版本权重（用于本地权重后补或路径修正后的刷新）。
+// Archive 归档/校验指定版本权重：
+//   - missing/external：尝试从 weightPath 归档（本地文件复制 + SHA256；外部 URI 仍保持 external）；
+//   - 已归档（archived）：归档版本不可变，仅校验归档文件完整性并拒绝源文件内容漂移（需创建新模型版本）；
+//   - 归档文件缺失/损坏时，只有 weightPath 内容与已记录 SHA256 一致才允许恢复归档，不会改写版本内容。
 func (l *ModelVersionLogic) Archive(id string) (*model.ModelVersion, error) {
 	mv, err := l.svcCtx.Store.GetModelVersion(l.ctx, id)
 	if err != nil {
@@ -182,6 +189,9 @@ func (l *ModelVersionLogic) Archive(id string) (*model.ModelVersion, error) {
 	if err := requireResourceWrite(l.ctx, l.svcCtx.Store, mv.CreatedBy, mv.ProjectID, "model version "+id); err != nil {
 		return nil, err
 	}
+	if mv.ArchiveStatus == "archived" {
+		return l.verifyOrRestoreArchivedWeight(mv)
+	}
 	archivePath, sha, status, size := archiveModelWeight(mv.ModelName, mv.Version, mv.WeightPath)
 	if err := l.svcCtx.Store.UpdateModelVersionArchive(l.ctx, mv.ID, archivePath, sha, status, size); err != nil {
 		return nil, err
@@ -189,10 +199,47 @@ func (l *ModelVersionLogic) Archive(id string) (*model.ModelVersion, error) {
 	return l.svcCtx.Store.GetModelVersion(l.ctx, mv.ID)
 }
 
+// verifyOrRestoreArchivedWeight 校验已归档版本的权重快照不可变：
+// 归档完整时拒绝 weightPath 内容变化；归档缺失/损坏时仅允许用校验和一致的源文件恢复。
+func (l *ModelVersionLogic) verifyOrRestoreArchivedWeight(mv *model.ModelVersion) (*model.ModelVersion, error) {
+	archivePath := strings.TrimSpace(mv.WeightArchivePath)
+	archiveIntact := false
+	if archivePath != "" && isInsideModelArchiveRoot(archivePath) {
+		if sha, _, err := sha256File(archivePath); err == nil {
+			archiveIntact = mv.WeightSHA256 == "" || strings.EqualFold(sha, mv.WeightSHA256)
+		}
+	}
+	if archiveIntact {
+		if src, err := resolveSafeLocalWeightPath(mv.WeightPath); err == nil {
+			absSrc, srcErr := filepath.Abs(src)
+			absArchive, archiveErr := filepath.Abs(archivePath)
+			if srcErr == nil && archiveErr == nil && absSrc != absArchive {
+				if srcSHA, _, shaErr := sha256File(absSrc); shaErr == nil && mv.WeightSHA256 != "" && !strings.EqualFold(srcSHA, mv.WeightSHA256) {
+					return nil, fmt.Errorf("%w: 模型版本 %s %s 已归档，weightPath 内容与归档 SHA256 不一致；版本快照不可变，请创建新的模型版本", ErrConflict, mv.ModelName, mv.Version)
+				}
+			}
+		}
+		return mv, nil
+	}
+	newPath, sha, status, size := archiveModelWeight(mv.ModelName, mv.Version, mv.WeightPath)
+	if status != "archived" {
+		return nil, fmt.Errorf("%w: 模型版本 %s %s 已归档但归档权重不可读，且无法从 weightPath 重新归档；版本快照不可变，请恢复归档文件后重试", ErrConflict, mv.ModelName, mv.Version)
+	}
+	if mv.WeightSHA256 != "" && !strings.EqualFold(sha, mv.WeightSHA256) {
+		_ = removeArchivedModelWeight(newPath)
+		return nil, fmt.Errorf("%w: 模型版本 %s %s 的 weightPath 内容与已归档 SHA256 不一致；版本快照不可变，请创建新的模型版本", ErrConflict, mv.ModelName, mv.Version)
+	}
+	if err := l.svcCtx.Store.UpdateModelVersionArchive(l.ctx, mv.ID, newPath, sha, "archived", size); err != nil {
+		_ = removeArchivedModelWeight(newPath)
+		return nil, err
+	}
+	return l.svcCtx.Store.GetModelVersion(l.ctx, mv.ID)
+}
+
 // Delete 删除平台模型版本索引（不影响 MLflow 指标/注册状态）：
-//   - 仍被推理服务引用时拒绝删除，避免推理服务指向不存在的版本；
-//   - 归档到平台目录的本地权重随版本一起清理；外部 s3/http 权重引用不越权删除对象存储中的对象；
-//   - 数据库内联动清理消融基线引用、实验数据版本引用与谱系边。
+//   - 仍被推理服务或实验数据引用时拒绝删除，保留推理引用与版本血缘；
+//   - 先删数据库索引（事务内复检实验数据引用），成功后再清理归档到平台目录的本地权重；
+//   - 外部 s3/http 权重引用不越权删除对象存储中的对象；数据库内联动清理其他版本的消融基线与谱系边。
 func (l *ModelVersionLogic) Delete(id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -212,12 +259,27 @@ func (l *ModelVersionLogic) Delete(id string) error {
 	if refs > 0 {
 		return fmt.Errorf("%w: 模型版本 %s %s 仍被 %d 个推理服务引用，请先切换或删除推理服务", ErrConflict, mv.ModelName, mv.Version, refs)
 	}
+	// 保护版本血缘：实验数据版本已固化关联的模型版本/权重快照，删除会让实验记录失去模型来源，禁止删除。
+	expRefs, err := l.svcCtx.Store.FindExperimentDataByModelVersion(l.ctx, mv.ID, 100)
+	if err != nil {
+		return err
+	}
+	if len(expRefs) > 0 {
+		return fmt.Errorf("%w: 模型版本 %s %s 仍被 %d 条实验数据引用，为保留版本血缘不可删除", ErrConflict, mv.ModelName, mv.Version, len(expRefs))
+	}
+	// 先删除数据库索引（含事务内实验数据引用复检），成功后再清理归档权重，避免 DB 删除失败时权重已丢失。
+	if err := l.svcCtx.Store.DeleteModelVersion(l.ctx, mv.ID); err != nil {
+		if errors.Is(err, store.ErrResourceInUse) {
+			return fmt.Errorf("%w: 模型版本 %s %s 仍被实验数据引用，为保留版本血缘不可删除", ErrConflict, mv.ModelName, mv.Version)
+		}
+		return err
+	}
 	if mv.ArchiveStatus == "archived" && mv.WeightArchivePath != "" {
 		if err := removeArchivedModelWeight(mv.WeightArchivePath); err != nil {
 			return err
 		}
 	}
-	return l.svcCtx.Store.DeleteModelVersion(l.ctx, mv.ID)
+	return nil
 }
 
 // ListAblationGroups 查询消融实验组摘要列表。

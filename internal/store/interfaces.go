@@ -264,6 +264,7 @@ type DatasetStore interface {
 	ListDatasetVersions(ctx context.Context, datasetID string, limit int) ([]*model.DatasetVersion, error)
 	NextDatasetVersionNumber(ctx context.Context, datasetID string) (int, error)
 	UpdateDatasetLatest(ctx context.Context, datasetID, version string, rowCount int64, format string) error
+	CountExperimentDataByDataset(ctx context.Context, datasetID string) (int, error)
 }
 
 // IDEStore IDE 工作空间/仓库/文件/提交/实验运行仓储。

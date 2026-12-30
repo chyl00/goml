@@ -76,6 +76,9 @@ func (l *DatasetLogic) Create(req types.CreateDatasetReq) (*model.Dataset, error
 		d.ID = generateResourceID("ds")
 	}
 	if err := l.svcCtx.Store.CreateDataset(l.ctx, d); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "duplicate key") {
+			return nil, fmt.Errorf("%w: 数据集 ID %s 已存在", ErrConflict, d.ID)
+		}
 		return nil, err
 	}
 	return l.Get(d.ID)
@@ -126,6 +129,14 @@ func (l *DatasetLogic) Delete(id string) error {
 	}
 	if active {
 		return fmt.Errorf("%w: 数据集 %s 仍被进行中的训练作业引用，请先取消或等待作业结束", ErrConflict, d.ID)
+	}
+	// 保护版本血缘：实验数据版本已固化来源数据集/版本，删除数据集会让实验记录指向不存在的来源，禁止删除。
+	expRefs, err := l.svcCtx.Store.CountExperimentDataByDataset(l.ctx, d.ID)
+	if err != nil {
+		return fmt.Errorf("check experiment data references of dataset %s: %w", d.ID, err)
+	}
+	if expRefs > 0 {
+		return fmt.Errorf("%w: 数据集 %s 仍被 %d 条实验数据引用，为保留版本血缘不可删除", ErrConflict, d.ID, expRefs)
 	}
 	if l.svcCtx.ObjectStore != nil {
 		if err := l.svcCtx.ObjectStore.DeletePrefix(l.ctx, datasetObjectPrefix(d.ProjectID, d.ID)); err != nil {
@@ -222,6 +233,13 @@ func (l *DatasetLogic) UploadVersion(datasetID, filename, changeSummary string, 
 		}
 	}
 	if err := l.svcCtx.Store.CreateDatasetVersion(l.ctx, v); err != nil {
+		// 版本落库失败时清理刚上传的对象，避免对象存储残留无元数据引用的孤儿文件。
+		if l.svcCtx.ObjectStore != nil {
+			_ = l.svcCtx.ObjectStore.DeleteObject(l.ctx, key)
+		}
+		if strings.Contains(strings.ToLower(err.Error()), "duplicate key") {
+			return nil, fmt.Errorf("%w: 数据集 %s 版本号 %s 冲突，请重试", ErrConflict, d.ID, version)
+		}
 		return nil, err
 	}
 	if v.Status == "ready" {

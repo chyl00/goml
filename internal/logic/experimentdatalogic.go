@@ -60,13 +60,6 @@ func (l *ExperimentDataLogic) Create(req types.CreateExperimentDataReq) (*model.
 		id = generateResourceID("ed")
 	}
 	dataVersion := strings.TrimSpace(req.DataVersion)
-	if dataVersion == "" {
-		next, err := l.svcCtx.Store.NextExperimentDataNumber(l.ctx)
-		if err != nil {
-			return nil, err
-		}
-		dataVersion = fmt.Sprintf("dv-%d", next)
-	}
 	ed := &model.ExperimentData{
 		ID:                   id,
 		DataVersion:          dataVersion,
@@ -84,6 +77,19 @@ func (l *ExperimentDataLogic) Create(req types.CreateExperimentDataReq) (*model.
 		Description:          req.Description,
 		ProjectID:            projectID,
 		CreatedBy:            ownershipActor(l.ctx, req.Experimenter),
+	}
+	// 来源数据集若命中平台数据集 ID，则校验版本存在且 ready（未填版本时回填最新版本）；
+	// 未命中的自由文本视为历史/外部数据集标识，保持兼容。
+	if err := l.resolveExperimentSourceDataset(ed); err != nil {
+		return nil, err
+	}
+	autoDataVersion := dataVersion == ""
+	if autoDataVersion {
+		next, err := l.svcCtx.Store.NextExperimentDataNumber(l.ctx)
+		if err != nil {
+			return nil, err
+		}
+		ed.DataVersion = fmt.Sprintf("dv-%d", next)
 	}
 
 	var linkedModel *model.ModelVersion
@@ -122,7 +128,25 @@ func (l *ExperimentDataLogic) Create(req types.CreateExperimentDataReq) (*model.
 		}
 	}
 
-	if err := l.svcCtx.Store.CreateExperimentData(l.ctx, ed); err != nil {
+	for attempt := 0; ; attempt++ {
+		err := l.svcCtx.Store.CreateExperimentData(l.ctx, ed)
+		if err == nil {
+			break
+		}
+		lower := strings.ToLower(err.Error())
+		dupDataVersion := strings.Contains(lower, "uq_experiment_data_version") || (strings.Contains(lower, "duplicate key") && strings.Contains(lower, "data_version"))
+		if dupDataVersion && autoDataVersion && attempt < 2 {
+			// 自动 dv-N 与并发显式版本号碰撞时重新取号，避免把内部版本碰撞暴露给用户。
+			next, nextErr := l.svcCtx.Store.NextExperimentDataNumber(l.ctx)
+			if nextErr != nil {
+				return nil, nextErr
+			}
+			ed.DataVersion = fmt.Sprintf("dv-%d", next)
+			continue
+		}
+		if dupDataVersion {
+			return nil, fmt.Errorf("%w: 数据版本 %s 已存在，请更换 dataVersion 或留空自动生成", ErrConflict, ed.DataVersion)
+		}
 		return nil, err
 	}
 	edges := buildExperimentLineageEdges(ed, linkedModel)
@@ -133,6 +157,43 @@ func (l *ExperimentDataLogic) Create(req types.CreateExperimentDataReq) (*model.
 		}
 	}
 	return l.Get(id)
+}
+
+// resolveExperimentSourceDataset 校验实验数据来源数据集版本（仅当 SourceDataset 命中平台数据集 ID 时生效）。
+func (l *ExperimentDataLogic) resolveExperimentSourceDataset(ed *model.ExperimentData) error {
+	if ed.SourceDatasetVersion != "" && ed.SourceDataset == "" {
+		return fmt.Errorf("%w: 指定 sourceDatasetVersion 时必须同时填写 sourceDataset", ErrInvalidArgument)
+	}
+	if ed.SourceDataset == "" {
+		return nil
+	}
+	ds, err := l.svcCtx.Store.GetDataset(l.ctx, ed.SourceDataset)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := requireResourceAccess(l.ctx, l.svcCtx.Store, ds.CreatedBy, ds.ProjectID, "dataset "+ds.ID); err != nil {
+		return err
+	}
+	if ed.SourceDatasetVersion == "" {
+		if strings.TrimSpace(ds.LatestVersion) == "" {
+			return fmt.Errorf("%w: 数据集 %s 尚未上传可用版本", ErrInvalidArgument, ds.ID)
+		}
+		ed.SourceDatasetVersion = strings.TrimSpace(ds.LatestVersion)
+	}
+	v, err := l.svcCtx.Store.GetDatasetVersion(l.ctx, ds.ID, ed.SourceDatasetVersion)
+	if errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("%w: 数据集 %s 不存在版本 %s", ErrInvalidArgument, ds.ID, ed.SourceDatasetVersion)
+	}
+	if err != nil {
+		return err
+	}
+	if v.Status != "ready" {
+		return fmt.Errorf("%w: 数据集 %s 版本 %s 状态为 %s，不可作为实验数据来源", ErrInvalidArgument, ds.ID, v.Version, v.Status)
+	}
+	return nil
 }
 
 func buildExperimentLineageEdges(ed *model.ExperimentData, linkedModel *model.ModelVersion) []*model.ExperimentLineageEdge {
