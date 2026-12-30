@@ -497,6 +497,8 @@ components:
         availableGpus:
           format: int64
           type: integer
+        gpuModel:
+          type: string
         maxGpuPerWorker:
           format: int64
           type: integer
@@ -514,27 +516,79 @@ components:
         namespaceUsedGpus:
           format: int64
           type: integer
+        nodeCount:
+          format: int64
+          type: integer
         reason:
+          type: string
+        source:
           type: string
         supported:
           type: boolean
         totalGpus:
           format: int64
           type: integer
+        updatedAt:
+          type: string
         usedGpus:
           format: int64
           type: integer
       required:
       - availableGpus
+      - gpuModel
       - maxGpuPerWorker
       - myRemainingGpus
       - namespace
       - namespaceAvailableGpus
       - namespaceQuotaGpus
       - namespaceUsedGpus
+      - nodeCount
       - reason
+      - source
       - supported
       - totalGpus
+      - updatedAt
+      - usedGpus
+      type: object
+    ClusterNodesResp:
+      properties:
+        availableGpus:
+          format: int64
+          type: integer
+        nodes:
+          items:
+            $ref: '#/components/schemas/GPUNodeResp'
+          type: array
+        onlineNodes:
+          format: int64
+          type: integer
+        reason:
+          type: string
+        source:
+          type: string
+        supported:
+          type: boolean
+        totalGpus:
+          format: int64
+          type: integer
+        totalNodes:
+          format: int64
+          type: integer
+        updatedAt:
+          type: string
+        usedGpus:
+          format: int64
+          type: integer
+      required:
+      - availableGpus
+      - nodes
+      - onlineNodes
+      - reason
+      - source
+      - supported
+      - totalGpus
+      - totalNodes
+      - updatedAt
       - usedGpus
       type: object
     ClusterReq:
@@ -1615,6 +1669,107 @@ components:
       - taskImages
       - trainingImages
       - trainingJobIds
+      type: object
+    GPUDeviceResp:
+      properties:
+        gpuUtilPercent:
+          format: int64
+          type: integer
+        index:
+          format: int64
+          type: integer
+        memoryFreeMb:
+          format: int64
+          type: integer
+        memoryTotalMb:
+          format: int64
+          type: integer
+        memoryUsedMb:
+          format: int64
+          type: integer
+        memoryUtilPercent:
+          format: int64
+          type: integer
+        model:
+          type: string
+        occupied:
+          type: boolean
+        powerDrawW:
+          type: number
+        powerLimitW:
+          type: number
+        processes:
+          items:
+            $ref: '#/components/schemas/GPUProcessResp'
+          type: array
+        temperatureC:
+          format: int64
+          type: integer
+        uuid:
+          type: string
+      required:
+      - gpuUtilPercent
+      - index
+      - memoryFreeMb
+      - memoryTotalMb
+      - memoryUsedMb
+      - memoryUtilPercent
+      - model
+      - occupied
+      - powerDrawW
+      - powerLimitW
+      - processes
+      - temperatureC
+      - uuid
+      type: object
+    GPUNodeResp:
+      properties:
+        address:
+          type: string
+        cudaVersion:
+          type: string
+        driverVersion:
+          type: string
+        gpus:
+          items:
+            $ref: '#/components/schemas/GPUDeviceResp'
+          type: array
+        lastReportAt:
+          type: string
+        lastSeenSeconds:
+          format: int64
+          type: integer
+        nodeId:
+          type: string
+        nodeName:
+          type: string
+        online:
+          type: boolean
+      required:
+      - address
+      - cudaVersion
+      - driverVersion
+      - gpus
+      - lastReportAt
+      - lastSeenSeconds
+      - nodeId
+      - nodeName
+      - online
+      type: object
+    GPUProcessResp:
+      properties:
+        memoryMb:
+          format: int64
+          type: integer
+        name:
+          type: string
+        pid:
+          format: int64
+          type: integer
+      required:
+      - memoryMb
+      - name
+      - pid
       type: object
     InferenceAPIKeyResp:
       properties:
@@ -3852,6 +4007,42 @@ paths:
         "422":
           description: 请求参数校验失败
       summary: 实时 GPU 算力概览（总卡数/可用/配额）
+      tags:
+      - cluster
+  /api/v1/cluster/nodes:
+    get:
+      operationId: get_api_v1_cluster_nodes
+      parameters:
+      - description: Bearer <JWT>（viewer/submit 角色）
+        in: header
+        name: Authorization
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  code:
+                    type: integer
+                  data:
+                    $ref: '#/components/schemas/ClusterNodesResp'
+                  msg:
+                    type: string
+                required:
+                - code
+                - data
+                type: object
+          description: 成功
+        "401":
+          description: 未认证 / token 过期
+        "403":
+          description: 权限不足
+        "422":
+          description: 请求参数校验失败
+      summary: 算力节点与 GPU 卡实时状态（管理员）
       tags:
       - cluster
   /api/v1/clusters:

@@ -71,6 +71,7 @@ var PermissionCatalog = []PermissionDef{
 	{Key: "roles:write", Label: "角色与权限管理", Group: "系统管理", Description: "创建/编辑/删除角色并分配权限"},
 	{Key: "clusters:view", Label: "集群查看", Group: "系统管理", Description: "查看已注册 K8s 集群"},
 	{Key: "clusters:manage", Label: "集群管理", Group: "系统管理", Description: "注册/注销 K8s 集群"},
+	{Key: "clusters:nodes:view", Label: "算力节点查看", Group: "系统管理", Description: "查看算力节点及各 GPU 算力卡实时状态"},
 }
 
 // permissionIndex 权限码索引：用于合法性校验与 O(1) 查询。

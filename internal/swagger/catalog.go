@@ -57,6 +57,7 @@ var Catalog = []Route{
 	{Method: "GET", Path: "/api/v1/clusters", Summary: "列出已注册集群", Role: "viewer"},
 	{Method: "DELETE", Path: "/api/v1/clusters/:id", Summary: "注销集群", Req: tp((*types.GetReq)(nil)), Role: "admin"},
 	{Method: "GET", Path: "/api/v1/cluster/gpu-capacity", Summary: "实时 GPU 算力概览（总卡数/可用/配额）", Resp: tp((*types.ClusterGPUCapacityResp)(nil)), Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/cluster/nodes", Summary: "算力节点与 GPU 卡实时状态（管理员）", Resp: tp((*types.ClusterNodesResp)(nil)), Role: "admin"},
 
 	// ---- 训练任务 ----
 	{Method: "POST", Path: "/api/v1/training-jobs", Summary: "提交训练任务", Req: tp((*types.SubmitTrainingReq)(nil)), Resp: tp((*types.TrainingJobResp)(nil)), Role: "submit"},

@@ -62,6 +62,7 @@ var RoleTable = auth.RoleTable{
 	"GET /api/v1/clusters":             {"viewer"},
 	"DELETE /api/v1/clusters/:id":      {"admin"},
 	"GET /api/v1/cluster/gpu-capacity": {"viewer"},
+	"GET /api/v1/cluster/nodes":        {"admin"},
 	// ---- 阶段 B：训练任务 ----
 	"POST /api/v1/training-jobs":            {"submit"},
 	"POST /api/v1/training-jobs/clone":      {"submit"},
@@ -303,6 +304,15 @@ func RegisterRoutesForRole(server *rest.Server, svcCtx *svc.ServiceContext, auth
 		Path:    "/readyz",
 		Handler: ReadyzHandler(svcCtx),
 	})
+
+	// ---- 内部接口：宿主机 GPU 采集器上报（独立 Bearer 内部令牌；仅 task/all 角色注册）----
+	if role == routing.RoleAll || role == routing.RoleTask {
+		server.AddRoute(rest.Route{
+			Method:  http.MethodPost,
+			Path:    "/internal/gpu-report",
+			Handler: InternalGPUReportHandler(svcCtx),
+		})
+	}
 
 	// ---- 阶段 C：OpenAI 兼容推理网关（独立 API Key 鉴权，不使用平台 JWT；仅 gateway/all 角色注册）----
 	if svcCtx.Gateway != nil && (role == routing.RoleAll || role == routing.RoleGateway) {

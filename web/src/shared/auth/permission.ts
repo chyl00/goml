@@ -69,6 +69,7 @@ export const MENU: MenuPerm[] = [
     groupLabel: '系统管理',
     children: [
       { key: 'users', label: '用户管理', icon: 'UserOutlined', permission: 'users:view', group: 'admin' },
+      { key: 'nodes', label: '节点与算力', icon: 'CloudServerOutlined', permission: 'clusters:nodes:view', group: 'admin' },
       { key: 'roles', label: '角色权限', icon: 'SafetyCertificateOutlined', permission: 'roles:view', group: 'admin' },
     ],
   },

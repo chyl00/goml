@@ -59,7 +59,8 @@ func businessRoutes(svcCtx *svc.ServiceContext, authSvc *auth.Service) []rest.Ro
 		{Method: http.MethodDelete, Path: constants.APIPrefix + "/clusters/:id", Handler: ClusterDeleteHandler(svcCtx)},
 		// 实时 GPU 算力概览：集群总卡数、活跃 Pod 占用、可用卡数与命名空间配额
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/cluster/gpu-capacity", Handler: ClusterGPUCapacityHandler(svcCtx)},
-		// 注销集群（admin 专属）
+		// 管理员节点与算力卡状态：按节点展示 GPU 显存/利用率/温度/功耗/占用进程
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/cluster/nodes", Handler: ClusterNodesHandler(svcCtx)},
 		// ---- 阶段 B：训练任务（TrainingJob CRD + Training Controller）----
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/training-jobs", Handler: TrainingSubmitHandler(svcCtx)},
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/training-jobs/clone", Handler: TrainingCloneHandler(svcCtx)},

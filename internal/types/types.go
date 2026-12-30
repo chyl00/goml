@@ -1370,7 +1370,11 @@ type AIProviderListResp struct {
 type ClusterGPUCapacityResp struct {
 	Supported              bool   `json:"supported"`
 	Reason                 string `json:"reason,omitempty"`
+	Source                 string `json:"source,omitempty"` // kubernetes | node-agent
 	Namespace              string `json:"namespace"`
+	GPUModel               string `json:"gpuModel,omitempty"`
+	NodeCount              int    `json:"nodeCount,omitempty"`
+	UpdatedAt              string `json:"updatedAt,omitempty"`
 	TotalGPUs              int    `json:"totalGpus"`
 	UsedGPUs               int    `json:"usedGpus"`
 	AvailableGPUs          int    `json:"availableGpus"`
@@ -1379,6 +1383,57 @@ type ClusterGPUCapacityResp struct {
 	NamespaceAvailableGPUs int    `json:"namespaceAvailableGpus"`
 	MyRemainingGPUs        int    `json:"myRemainingGpus"`
 	MaxGPUPerWorker        int    `json:"maxGpuPerWorker"`
+}
+
+// GPUProcessResp 是 GPU 上占用显存的计算进程信息（管理员算力节点页展示）。
+type GPUProcessResp struct {
+	PID      int    `json:"pid"`
+	Name     string `json:"name"`
+	MemoryMB int    `json:"memoryMb"`
+}
+
+// GPUDeviceResp 是单张算力卡的实时状态。
+type GPUDeviceResp struct {
+	Index             int              `json:"index"`
+	UUID              string           `json:"uuid"`
+	Model             string           `json:"model"`
+	MemoryTotalMB     int              `json:"memoryTotalMb"`
+	MemoryUsedMB      int              `json:"memoryUsedMb"`
+	MemoryFreeMB      int              `json:"memoryFreeMb"`
+	GPUUtilPercent    int              `json:"gpuUtilPercent"`
+	MemoryUtilPercent int              `json:"memoryUtilPercent"`
+	TemperatureC      int              `json:"temperatureC"`
+	PowerDrawW        float64          `json:"powerDrawW"`
+	PowerLimitW       float64          `json:"powerLimitW"`
+	Occupied          bool             `json:"occupied"`
+	Processes         []GPUProcessResp `json:"processes,omitempty"`
+}
+
+// GPUNodeResp 是一个算力节点及其全部 GPU 卡状态。
+type GPUNodeResp struct {
+	NodeID          string          `json:"nodeId"`
+	NodeName        string          `json:"nodeName,omitempty"`
+	Address         string          `json:"address,omitempty"`
+	DriverVersion   string          `json:"driverVersion,omitempty"`
+	CudaVersion     string          `json:"cudaVersion,omitempty"`
+	Online          bool            `json:"online"`
+	LastReportAt    string          `json:"lastReportAt"`
+	LastSeenSeconds int64           `json:"lastSeenSeconds"`
+	GPUs            []GPUDeviceResp `json:"gpus"`
+}
+
+// ClusterNodesResp GET /api/v1/cluster/nodes —— 管理员节点与算力卡状态页
+type ClusterNodesResp struct {
+	Supported     bool          `json:"supported"`
+	Reason        string        `json:"reason,omitempty"`
+	Source        string        `json:"source,omitempty"`
+	UpdatedAt     string        `json:"updatedAt,omitempty"`
+	TotalNodes    int           `json:"totalNodes"`
+	OnlineNodes   int           `json:"onlineNodes"`
+	TotalGPUs     int           `json:"totalGpus"`
+	UsedGPUs      int           `json:"usedGpus"`
+	AvailableGPUs int           `json:"availableGpus"`
+	Nodes         []GPUNodeResp `json:"nodes"`
 }
 
 type FormOptionsResp struct {

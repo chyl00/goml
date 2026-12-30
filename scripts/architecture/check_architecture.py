@@ -143,7 +143,7 @@ def check_web() -> tuple[list[str], list[str]]:
 GO_ALLOWED: dict[str, set[str]] = {
     "auth": {"auth", "types"},
     "bootstrap": {
-        "bootstrap", "auth", "cache", "config", "eventbus", "gateway", "grpcx", "handler", "k8s",
+        "bootstrap", "auth", "cache", "config", "eventbus", "gateway", "gpuinventory", "grpcx", "handler", "k8s",
         "limiter", "migration", "metrics", "mlflow", "objectstore", "queue", "ratelimit",
         "redisx", "routing", "store", "svc", "tracing", "validation", "webhook", "worker",
     },
@@ -155,15 +155,16 @@ GO_ALLOWED: dict[str, set[str]] = {
     "errcode": {"errcode", "types"},
     "eventbus": {"eventbus"},
     "gateway": {"gateway", "config", "metrics", "model", "ports", "provider", "store", "types", "util"},
+    "gpuinventory": {"gpuinventory"},
     "grpcx": {"grpcx"},
     "handler": {
-        "handler", "auth", "config", "constants", "domainerr", "errcode", "gateway", "logic", "metrics",
+        "handler", "auth", "config", "constants", "domainerr", "errcode", "gateway", "gpuinventory", "logic", "metrics",
         "mlflow", "model", "ports", "ratelimit", "routing", "svc", "swagger", "types", "validation",
     },
     "k8s": {"k8s", "model", "config", "constants", "util", "metrics"},
     "limiter": {"limiter"},
     "logic": {
-        "logic", "auth", "config", "domainerr", "k8s", "mapping", "metrics", "mlflow", "model", "ports",
+        "logic", "auth", "config", "domainerr", "gpuinventory", "k8s", "mapping", "metrics", "mlflow", "model", "ports",
         "store", "svc", "types", "util", "validation", "webhook",
     },
     "mapping": {"mapping", "k8s", "model"},
@@ -180,7 +181,7 @@ GO_ALLOWED: dict[str, set[str]] = {
     "routing": {"routing"},
     "scheduler": {"scheduler", "config", "cron", "model", "store", "types", "util"},
     "store": {"store", "model", "config", "constants", "domainerr", "util", "errcode", "migration", "eventbus", "types"},
-    "svc": {"svc", "cache", "config", "eventbus", "k8s", "mlflow", "objectstore", "ports", "provider", "queue", "store", "types"},
+    "svc": {"svc", "cache", "config", "eventbus", "gpuinventory", "k8s", "mlflow", "objectstore", "ports", "provider", "queue", "store", "types"},
     "swagger": {"swagger", "model", "types"},
     "tracing": {"tracing"},
     "types": {"types", "constants", "errcode", "model", "mlflow"},

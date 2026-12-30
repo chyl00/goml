@@ -25,7 +25,8 @@ import (
 	"base/internal/config"
 	"base/internal/eventbus" // 事件发布器（对标 EventBridge）
 	"base/internal/gateway"  // 阶段 C：推理网关
-	"base/internal/handler"  // go-zero 约定：路由注册在 handler 包内
+	"base/internal/gpuinventory"
+	"base/internal/handler" // go-zero 约定：路由注册在 handler 包内
 	"base/internal/k8s"
 	"base/internal/limiter"
 	"base/internal/metrics"
@@ -251,6 +252,10 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 	}
 
 	svcCtx := svc.NewServiceContext(*cfg, st, userStore, k8sClient, taskQueue, doneCache, evPublisher, mlflowClient)
+	if rdb != nil {
+		// GPU 节点快照跨服务共享：采集器只上报 task 服务，ide/training 的提交校验读取同一份 Redis 数据。
+		svcCtx.GPUInventory = gpuinventory.NewRedisStore(rdb, gpuinventory.DefaultTTL)
+	}
 	if mods.AIProviders && db != nil {
 		svcCtx.AIProviders = store.NewAIProviderStore(db)
 	}

@@ -128,6 +128,9 @@ func (l *TrainingLogic) Submit(req *types.SubmitTrainingReq) (*types.TrainingJob
 	if req.GPUPerWorker < 0 {
 		req.GPUPerWorker = 0
 	}
+	if err := ValidateGPURequest(l.ctx, l.svcCtx, req.Workers*req.GPUPerWorker); err != nil {
+		return nil, 422, err
+	}
 
 	// 租户配额检查：submitter 的 Running 训练任务数不超过配额
 	if l.svcCtx.Config.Quota.SubmitQuota != nil {

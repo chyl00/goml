@@ -1,0 +1,22 @@
+# 宿主机 GPU 采集器（systemd 服务示例）
+# 部署位置：/home/cyl/goproject/deployments/systemd/ml-platform-gpu-agent.service
+# 安装：mkdir -p ~/.config/systemd/user && cp ... ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now ml-platform-gpu-agent
+# 说明：脚本直接读取 deployments/.env 的 INTERNAL_RPC_TOKEN；如需适配其他节点，修改 --node-id/--node-name/--address 与路径。
+[Unit]
+Description=ML Platform Host GPU Agent (nvidia-smi -> compute-task)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/cyl/goproject
+ExecStart=/usr/bin/python3 /home/cyl/goproject/scripts/gpu_agent.py \
+  --api-url http://127.0.0.1:8082/internal/gpu-report \
+  --env-file /home/cyl/goproject/deployments/.env \
+  --node-id t640 --node-name T640 --address 10.105.2.60 --interval 5
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

@@ -38,6 +38,7 @@ var RoutePermissions = map[string][]string{
 	"GET /api/v1/clusters":             {"clusters:view"},
 	"DELETE /api/v1/clusters/:id":      {"clusters:manage"},
 	"GET /api/v1/cluster/gpu-capacity": {"*"},
+	"GET /api/v1/cluster/nodes":        {"clusters:nodes:view"},
 	// ---- 训练作业 ----
 	"POST /api/v1/training-jobs":            {"training:write"},
 	"POST /api/v1/training-jobs/clone":      {"training:write"},

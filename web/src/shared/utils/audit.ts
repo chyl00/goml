@@ -73,6 +73,7 @@ const ROUTE_RESOURCE_LABELS: Array<[RegExp, string]> = [
   [/^\/api\/v1\/templates/, '任务模板'],
   [/^\/api\/v1\/cron/, '定时任务'],
   [/^\/api\/v1\/clusters/, '集群管理'],
+  [/^\/api\/v1\/cluster\/nodes/, '节点与算力'],
   [/^\/api\/v1\/ai/, 'AI 辅助'],
   [/^\/api\/v1\/auth/, '认证'],
 ]

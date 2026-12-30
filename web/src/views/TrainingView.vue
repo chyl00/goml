@@ -12,6 +12,7 @@ import { useLogStream } from '@/shared/composables/useLogStream'
 import { useFormModal } from '@/shared/composables/useFormModal'
 import { isTerminalPhase } from '@/shared/constants/status'
 import { invalidateFormOptions, mergeOptions, stringOptions, useFormOptions } from '@/shared/composables/formOptions'
+import { useGpuCapacity } from '@/shared/composables/useGpuCapacity'
 import { genId } from '@/shared/utils/id'
 import type { Dataset, LLMModel, RunMetricPoint, TrainingJob } from '@/shared/types'
 import { matchesKeyword, recordLabel } from '@/shared/utils/display'
@@ -21,6 +22,7 @@ import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
 import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 import LogViewer from '@/shared/components/LogViewer.vue'
+import GpuCapacityPanel from '@/shared/components/GpuCapacityPanel.vue'
 
 const auth = useAuthStore()
 const canWrite = computed(() => auth.hasPermission('training:write'))
@@ -144,6 +146,7 @@ const { modalOpen, submitting, form, open, close, submit: submitForm } = useForm
   defaultTrainingForm,
   async (f) => {
     const newId = genId('train')
+    guardTrainingGpu(f)
     // 手动 YAML 模式才直接采用文本框内容；普通模式始终根据上方可视化参数重新生成，避免旧 YAML 静默覆盖表单修改。
     const config = f.customConfig ? f.config.trim() : buildFinetuneYaml(f).trim()
     if (!config) throw new Error('请填写训练配置 YAML，或关闭「手动编辑 YAML」由表单自动生成')
@@ -174,6 +177,31 @@ const { modalOpen, submitting, form, open, close, submit: submitForm } = useForm
   },
 )
 
+// 训练作业表单与实验运行共用同一套实时 GPU 容量数据与动态上限逻辑。
+const gpuPerWorkerModel = computed({
+  get: () => form.gpuPerWorker,
+  set: (value: number) => { form.gpuPerWorker = value },
+})
+const {
+  capacity: gpuCapacity,
+  loading: gpuCapacityLoading,
+  error: gpuCapacityError,
+  supported: gpuCapacitySupported,
+  remaining: myRemainingGpus,
+  maxPerWorker: gpuMaxPerWorker,
+  options: gpuOptions,
+  load: loadGpuCapacity,
+  reset: resetGpuCapacity,
+} = useGpuCapacity(computed(() => form.workers), gpuPerWorkerModel)
+
+function guardTrainingGpu(f: { workers: number; gpuPerWorker: number }) {
+  if (!gpuCapacitySupported.value) return
+  const requested = Math.max(0, Math.floor(Number(f.workers) || 0)) * Math.max(0, Math.floor(Number(f.gpuPerWorker) || 0))
+  if (f.gpuPerWorker > gpuMaxPerWorker.value || requested > myRemainingGpus.value) {
+    throw new Error(`GPU 算力不足：当前空闲 ${myRemainingGpus.value} 卡，本作业申请 ${requested} 卡`)
+  }
+}
+
 // 训练日志 SSE（按 rank 查看对应 worker；后端事件为 data: <日志行>）
 const {
   logs,
@@ -202,9 +230,11 @@ useAutoRefresh(
 
 function openModal() {
   cloningFrom.value = null
+  resetGpuCapacity()
   open()
   if (!form.image) form.image = formOptions.defaultTrainingImage
   loadCandidates()
+  void loadGpuCapacity()
 }
 
 function openCloneModal(record: TrainingJob) {
@@ -234,6 +264,8 @@ function openCloneModal(record: TrainingJob) {
     spot: Boolean(record.spot),
     checkpointS3Uri: record.checkpointS3Uri || '',
   })
+  resetGpuCapacity()
+  void loadGpuCapacity()
 }
 
 async function retry(id: string) {
@@ -414,6 +446,13 @@ async function openMonitor(record: TrainingJob) {
         @ok="submitForm"
       >
         <a-form layout="vertical">
+          <GpuCapacityPanel
+            :capacity="gpuCapacity"
+            :loading="gpuCapacityLoading"
+            :error="gpuCapacityError"
+            :supported="gpuCapacitySupported"
+            @refresh="loadGpuCapacity"
+          />
           <a-form-item label="作业名称" required><a-input v-model:value="form.name" /></a-form-item>
           <a-row :gutter="12">
             <a-col :span="12">
@@ -450,7 +489,22 @@ async function openMonitor(record: TrainingJob) {
           </a-form-item>
           <a-row :gutter="12">
             <a-col :span="8"><a-form-item label="Worker 数"><a-input-number v-model:value="form.workers" :min="1" style="width: 100%" /></a-form-item></a-col>
-            <a-col :span="8"><a-form-item label="每 Worker GPU"><a-input-number v-model:value="form.gpuPerWorker" :min="0" style="width: 100%" /></a-form-item></a-col>
+            <a-col :span="8">
+              <a-form-item label="每 Worker GPU">
+                <a-select
+                  v-model:value="form.gpuPerWorker"
+                  :options="gpuOptions"
+                  :loading="gpuCapacityLoading"
+                  aria-label="每 Worker GPU 数"
+                  style="width: 100%"
+                />
+                <div class="field-hint" style="margin-top: 4px">
+                  {{ gpuCapacitySupported
+                    ? `总空闲 ${gpuCapacity?.availableGpus ?? 0} 卡，本作业共申请 ${form.workers * form.gpuPerWorker} 卡；当前最多可选 ${gpuMaxPerWorker} 卡。`
+                    : '当前无法读取节点算力状态，每 Worker 可选 0–8 卡兜底，提交时由平台再次校验。' }}
+                </div>
+              </a-form-item>
+            </a-col>
             <a-col :span="8"><a-form-item label="超时（秒）"><a-input-number v-model:value="form.timeoutSeconds" :min="1" style="width: 100%" /></a-form-item></a-col>
           </a-row>
           <a-divider orientation="left">微调配置（自动生成 training.yaml）</a-divider>

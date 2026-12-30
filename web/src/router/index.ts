@@ -73,6 +73,7 @@ function buildRoutes(): RouteRecordRaw[] {
         { path: 'api-keys', component: () => import('@/views/ApiKeysView.vue'), meta: { title: 'API Key', permission: 'apikeys:view' } },
         { path: 'audit', component: () => import('@/views/AuditView.vue'), meta: { title: '审计日志', permission: 'audit:view' } },
         { path: 'users', component: () => import('@/views/admin/UsersView.vue'), meta: { title: '用户管理', permission: 'users:view' } },
+        { path: 'nodes', component: () => import('@/views/admin/NodesView.vue'), meta: { title: '节点与算力', permission: 'clusters:nodes:view' } },
         { path: 'roles', component: () => import('@/views/admin/RolesView.vue'), meta: { title: '角色权限', permission: 'roles:view' } },
       ],
     },

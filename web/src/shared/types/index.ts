@@ -280,7 +280,11 @@ export interface LLMModel {
 export interface ClusterGPUCapacity {
   supported: boolean
   reason?: string
+  source?: 'kubernetes' | 'node-agent' | string
   namespace?: string
+  gpuModel?: string
+  nodeCount?: number
+  updatedAt?: string
   totalGpus: number
   usedGpus: number
   availableGpus: number
@@ -289,6 +293,53 @@ export interface ClusterGPUCapacity {
   namespaceAvailableGpus: number
   myRemainingGpus: number
   maxGpuPerWorker: number
+}
+
+export interface GPUProcess {
+  pid: number
+  name: string
+  memoryMb: number
+}
+
+export interface GPUDevice {
+  index: number
+  uuid: string
+  model: string
+  memoryTotalMb: number
+  memoryUsedMb: number
+  memoryFreeMb: number
+  gpuUtilPercent: number
+  memoryUtilPercent: number
+  temperatureC: number
+  powerDrawW: number
+  powerLimitW: number
+  occupied: boolean
+  processes?: GPUProcess[]
+}
+
+export interface GPUNode {
+  nodeId: string
+  nodeName?: string
+  address?: string
+  driverVersion?: string
+  cudaVersion?: string
+  online: boolean
+  lastReportAt: string
+  lastSeenSeconds: number
+  gpus: GPUDevice[]
+}
+
+export interface ClusterNodesResp {
+  supported: boolean
+  reason?: string
+  source?: string
+  updatedAt?: string
+  totalNodes: number
+  onlineNodes: number
+  totalGpus: number
+  usedGpus: number
+  availableGpus: number
+  nodes: GPUNode[]
 }
 
 export interface LLMProvider {

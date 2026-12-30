@@ -1,5 +1,26 @@
 # Changelog
 
+## [Unreleased] — 2026-12-30 GPU 算力节点采集、动态选卡与管理员节点页
+
+### 宿主机 GPU 采集与共享快照
+- 新增 `scripts/gpu_agent.py`（纯 Python 标准库）：每 5 秒调用 `nvidia-smi` 采集每张 GPU 的显存/利用率/温度/功耗/占用进程，通过 `POST /internal/gpu-report`（Bearer `INTERNAL_RPC_TOKEN`）上报到 `compute-task`；配套 systemd 单元示例 `deployments/systemd/ml-platform-gpu-agent.service`。
+- 新增 `internal/gpuinventory`：进程内/Redis 共享节点快照，20 秒在线窗口 + 1 小时离线快照保留；按显存占用 ≥512MB 或 GPU 利用率 ≥5% 判定为占用卡，避免把仅剩少量显存的半占用卡当作空闲卡。
+- 新增内部接口 `POST /internal/gpu-report`（仅 task/all 角色注册，内部令牌鉴权、Body 1MB 上限、严格字段校验）。
+
+### 容量接口与提交校验
+- `GET /api/v1/cluster/gpu-capacity` 在无 K8s 的单机模式下改为读取节点采集器快照：返回真实总卡/已占用/空闲/型号/在线节点数与更新时间；无节点上报或全部离线时 fail-closed 返回 0 可选项并给出中文原因。
+- 新增管理员接口 `GET /api/v1/cluster/nodes`（权限码 `clusters:nodes:view`，迁移 `048_cluster_node_view_permission.sql` 默认授予 admin）：返回节点在线状态、驱动/CUDA、每卡显存/利用率/温度/功耗/占用进程。
+- 训练作业与 IDE 实验运行提交前统一调用 `ValidateGPURequest` 按最新快照复核申请卡数，超出当前空闲卡数返回 422 中文提示；多进程通过 Redis 读取同一份快照。
+
+### 前端
+- 新增 `useGpuCapacity` 与 `GpuCapacityPanel`：实验运行弹窗与训练作业表单共用动态 GPU 选择，可选项严格限制为 `0..min(空闲卡数/Worker 数, 单 Worker 上限, 8)`，随 Worker 数/容量变化自动收敛已选值。
+- 新增管理员「节点与算力」页面 `/nodes`（系统管理分组，参考 AutoDL）：展示节点在线/离线、每张卡状态、显存/利用率进度条、温度、功耗、占用进程与最后上报时间，每 5 秒自动刷新。
+
+### 验证
+- 后端 `gofmt`、`go vet -tags embed_web ./...`、`CGO_ENABLED=0 go build -tags embed_web ./services/... ./cmd/openapi-gen`、`go run ./cmd/openapi-gen -check`、架构依赖检查（已登记 `gpuinventory` 叶子包依赖）、重复扫描、全量 `go test -race -tags embed_web ./services/... ./cmd/... ./internal/... -count=1` 通过；新增快照存储/容量聚合/提交校验/节点接口与内部上报鉴权回归测试。
+- 前端 `npx vue-tsc -b`、`npx vitest run`（32 文件 / 152 用例）、`npx vite build` 通过；新增 GPU 容量选卡逻辑与节点接口路径测试。
+- `docs/openapi.yaml` 已随 `swagger.Catalog` 同步生成。
+
 ## [Unreleased] — 2026-12-30 用户软删除
 
 ### 用户管理

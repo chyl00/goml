@@ -458,13 +458,8 @@ func (l *IDERepositoryLogic) CreateExperimentRun(repoID string, req types.Create
 	if err != nil {
 		return nil, err
 	}
-	if launch.Req.GPUPerWorker > 0 && launch.Req.Workers > 0 {
-		if cap, capErr := GetClusterGPUCapacity(l.ctx, l.svcCtx); capErr == nil && cap.Supported {
-			need := launch.Req.GPUPerWorker * launch.Req.Workers
-			if need > cap.MyRemainingGPUs {
-				return nil, fmt.Errorf("%w: requested %d GPUs (%d workers x %d) exceeds available quota %d", ErrInvalidArgument, need, launch.Req.Workers, launch.Req.GPUPerWorker, cap.MyRemainingGPUs)
-			}
-		}
+	if err := ValidateGPURequest(l.ctx, l.svcCtx, launch.Req.Workers*launch.Req.GPUPerWorker); err != nil {
+		return nil, err
 	}
 	result := asStringMap(er.Result)
 	result["command"] = launch.DisplayCommand

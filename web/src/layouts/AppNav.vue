@@ -36,7 +36,7 @@ const ICON_MAP: Record<string, Component> = {
   AppstoreOutlined, FolderOpenOutlined, DatabaseOutlined, DownloadOutlined, FolderOutlined,
   GithubOutlined, EditOutlined, RobotOutlined, ProjectOutlined, LockOutlined,
   FileSearchOutlined, SafetyOutlined, UserOutlined, SafetyCertificateOutlined,
-  SettingOutlined, CodeOutlined, AuditOutlined,
+  SettingOutlined, CodeOutlined, AuditOutlined, CloudServerOutlined,
 }
 
 function iconOf(name: string): Component | null {

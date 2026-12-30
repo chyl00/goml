@@ -160,4 +160,13 @@ describe('endpoints query encoding', () => {
     expect(call[0]).toBe('/api/v1/users/42')
     expect(call[1]?.method).toBe('DELETE')
   })
+
+  it('GPU 算力容量与管理员节点端点路径正确', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okResponse({}))
+    vi.stubGlobal('fetch', fetchMock)
+    await apiGet.gpuCapacity()
+    await apiGet.clusterNodes()
+    const urls = fetchMock.mock.calls.map((c) => (c as unknown as [string, RequestInit])[0])
+    expect(urls).toEqual(['/api/v1/cluster/gpu-capacity', '/api/v1/cluster/nodes'])
+  })
 })
