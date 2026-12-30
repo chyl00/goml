@@ -24,7 +24,8 @@
 | 常量/枚举映射 | `shared/constants/` | 跨页面共享的状态色、终态集合、枚举标签 | 在视图重复定义同一映射 |
 | 全局共享类型 | `shared/types/` | API DTO、公共实体类型 | 依赖 stores/views |
 | HTTP 客户端与接口契约 | `shared/api/` | 统一请求/错误模型/SSE 封装、接口路径与参数封装 | 封装页面业务状态、弹窗开关 |
-| 权限与菜单配置 | `shared/auth/` | 权限判定、菜单/分组元数据 | 直接操作 DOM 或页面状态 |
+| 权限判定与工具 | `shared/auth/` | 权限判定、`MENU` 派生与菜单过滤 | 直接操作 DOM 或页面状态；手写重复菜单树 |
+| 模块注册表 | `shared/modules/` | 模块/分组元数据、`core`/`extension` 分层、路径与权限码单一事实源 | 依赖 `shared/api`、`stores`、`views` 等上层；在页面内硬编码模块清单 |
 | 通用 Composable | `shared/composables/` | 可复用状态机与交互逻辑（列表/表单/异步/日志流） | 依赖特定页面文案或路由名 |
 | 通用 UI 组件 | `shared/components/` | 展示/交互与具体业务解耦，通过 props/slots 配置 | 直接调用业务接口（通用容器除外） |
 | 应用壳组件 | `layouts/` | 侧栏、顶栏、通知铃铛等壳层业务 | 放进 `shared/components` |
@@ -134,9 +135,12 @@ function viewLogs(url: string) {
 
 **格式展示**：多值/JSON 单元格使用 `joinList`、`formatJsonCell`，不要重复写 `Array.isArray(v) ? v.join(', ') : ...` 与 `JSON.stringify` try/catch。
 
+**模块注册与收敛**：新增或调整业务页面必须先在 `shared/modules/registry.ts` 注册模块元数据（分组、`core`/`extension`、路径、权限码），再在 `router/index.ts` 的 `MODULE_VIEW_LOADERS` 登记页面组件；禁止绕过注册表直接向 `router/index.ts` 或 `permission.ts` 追加硬编码菜单/路由。扩展能力默认归入 `extension`，收敛与晋升规则见 [docs/module-convergence.md](../module-convergence.md)。
+
 ### 3.3 前端禁止事项清单
 
 - 在 `shared/` 中导入 `views`、`stores`、`layouts`、`router`。
+- 未在 `shared/modules/registry.ts` 登记就直接新增菜单/路由或手写第二份 `MENU`。
 - 新增第二个 `phaseColor/statusColor` 定义或 `const modalOpen = ref(false)` 而不复用 `useFormModal`。
 - 在视图中复制 `openModal + Object.assign(form, ...)` 模板。
 - 重复写 `@click="reload"` 刷新按钮与错误重试条，改为 `ListPage` 统一能力。
@@ -197,7 +201,7 @@ function viewLogs(url: string) {
 
 | 门禁 | 命令/位置 | 规则 |
 |---|---|---|
-| 分层依赖 | `python3 scripts/architecture/check_architecture.py --verbose` | 前端 8 层白名单矩阵 + 分层循环检测；Go 包依赖方向白名单 |
+| 分层依赖 | `python3 scripts/architecture/check_architecture.py --verbose` | 前端分层白名单矩阵（8 个 shared 层 + 应用层）+ 分层循环检测；Go 包依赖方向白名单 |
 | 重复代码 | `python3 scripts/architecture/duplicate_scan.py --area all --min-lines 14 --fail-above 2` | ≥14 行跨文件重复块超过 2 组失败（当前仅 `model↔types` DTO 边界 1 组） |
 | 聚合入口 | `make arch-check` | 本地提交前/CI 执行上述两项 |
 | 后端单测 | `make test-unit`（`go test -race ./internal/util/ ... ./internal/mapping/ ./internal/handler/ ./internal/logic/ ./internal/k8s/`） | 新公共包纳入单测集合 |

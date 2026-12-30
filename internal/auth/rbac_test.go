@@ -129,8 +129,7 @@ func TestPermissionCatalogAndRoutePermissions(t *testing.T) {
 // 避免管理员在角色权限页看到“机器学习/推理服务”等与菜单对不上的分组名。
 func TestPermissionCatalogGroupsAlignedWithMenu(t *testing.T) {
 	allowedGroups := map[string]bool{
-		"工作台": true, "模型中心": true, "训练与推理": true, "数据与资产": true,
-		"开发工具": true, "访问治理": true, "系统管理": true,
+		"开始": true, "核心流程": true, "开发环境": true, "扩展模块": true, "系统管理": true,
 	}
 	for _, p := range PermissionCatalog {
 		if !allowedGroups[p.Group] {
@@ -138,15 +137,19 @@ func TestPermissionCatalogGroupsAlignedWithMenu(t *testing.T) {
 		}
 	}
 	expected := map[string]string{
-		"datasets:admin": "数据与资产",
-		"datasets:view":  "数据与资产",
-		"models:view":    "模型中心",
-		"tasks:view":     "训练与推理",
-		"ide:view":       "开发工具",
-		"apikeys:view":   "访问治理",
-		"gateway:view":   "访问治理",
-		"users:view":     "系统管理",
-		"dashboard:view": "工作台",
+		"dashboard:view":  "开始",
+		"datasets:admin":  "核心流程",
+		"datasets:view":   "核心流程",
+		"models:view":     "核心流程",
+		"training:view":   "核心流程",
+		"inference:view":  "核心流程",
+		"tasks:view":      "扩展模块",
+		"playground:view": "扩展模块",
+		"ide:view":        "开发环境",
+		"apikeys:view":    "核心流程",
+		"gateway:view":    "核心流程",
+		"audit:view":      "系统管理",
+		"users:view":      "系统管理",
 	}
 	for key, wantGroup := range expected {
 		def, ok := permissionIndex[key]

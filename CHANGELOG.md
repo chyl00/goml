@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased] — 2026-12-31 功能收敛：核心流程分层与模块注册表
+
+### 导航与工作台收敛
+- 新增 `web/src/shared/modules/registry.ts` 模块注册表，统一维护 23 个功能模块的 id/path、标题、图标、权限码、分组、core/extension 分层与说明；`web/src/shared/auth/permission.ts` 的 `MENU` 与 `web/src/router/index.ts` 的业务路由均由注册表派生，`MODULE_VIEW_LOADERS` 通过 `Record<ModuleId, ...>` 在编译期保证每个模块都有页面组件。
+- 侧栏收敛为「开始 / 核心流程 / 开发环境 / 系统管理」四个核心分组，主链路按「数据集 → 训练作业 → 模型版本 → 推理服务 → API Key → 调用与用量」排列；实验数据、模型评测、体验中心、模型广场、训练流水线、通用任务、导出中心、项目管理、工作空间、代码仓库共 10 个历史模块统一收入默认折叠的「扩展模块」分组，保留全部路由、页面与后端 API。
+- `AppNav.vue` 支持扩展分组展开/收起（`aria-expanded` / `aria-controls`），访问扩展模块深链或当前路由命中时自动展开，离开扩展模块或侧栏折叠时自动收起；移动端抽屉复用同一逻辑。
+- 工作台改为围绕核心闭环：Hero 与快捷入口调整为上传数据集、发起训练、查看模型版本、部署推理服务；统计卡片改为数据集/训练作业/模型版本/推理服务，内容区改为最近模型版本、5 步快速上手、最近推理服务与最近训练作业；仅请求当前账号有权限的资源，避免无权限接口拖垮整页。
+- 权限目录 `internal/auth/permissions.go` 的 `Group` 同步为收敛后的侧栏分组（开始、核心流程、开发环境、扩展模块、系统管理），权限码、路由与数据库迁移均不变；角色权限页分组与侧栏保持一致。
+
+### 文档与门禁
+- 新增 `docs/module-convergence.md`：分层原则、模块注册表字段、新增模块接入步骤（前端注册表 + 路由 loader + 后端权限/路由/Swagger/迁移清单）与演进规则。
+- 更新 `web/README.md`、`web/src/shared/README.md`、`docs/architecture/SHARED_MODULE_GUIDELINES.md` 与根 `README.md` 文档索引；架构门禁登记 `shared/modules` 为叶子层（仅允许上层导入，本身不依赖其他 shared 层）。
+- 前端新增 `web/src/shared/modules/registry.test.ts`，同步更新 `permission.test.ts` 与后端 `rbac_test.go` 的分组断言。
+
+### 验证
+- 前端 `npx vue-tsc -b`、`npx vitest run`（34 文件 / 164 用例）、`npx vite build` 通过。
+- 后端 `gofmt`、`go vet -tags embed_web ./...`、`go test -tags embed_web ./internal/auth/... ./internal/handler/... -count=1`、架构依赖门禁（`check_architecture.py` 与 6 个自测）通过。
+
 ## [Unreleased] — 2026-12-30 AI 助手多会话持久化、调用用量统计修复与 API Key 吊销反馈
 
 ### API Key 吊销反馈

@@ -1,55 +1,55 @@
 <script setup lang="ts">
-import { capLabel } from '@/shared/utils/display'
 import { computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  ApiOutlined, AppstoreOutlined, CheckCircleOutlined, ExperimentOutlined, LineChartOutlined,
-  ReloadOutlined, RocketOutlined, ThunderboltOutlined,
+  ApiOutlined, FolderOpenOutlined, LineChartOutlined, ReloadOutlined, RocketOutlined,
+  TableOutlined, ThunderboltOutlined,
 } from '@ant-design/icons-vue'
 import { apiGet } from '@/shared/api/endpoints'
-import type { InferenceService, LLMModel, QuickStartStep, StatsResp, Task, TrainingJob } from '@/shared/types'
+import type { Dataset, InferenceService, ModelVersion, QuickStartStep, TrainingJob } from '@/shared/types'
 import { useAsyncData } from '@/shared/composables/useAsyncData'
 import { useAuthStore } from '@/stores/auth'
 import StatCards, { type StatCardItem } from '@/shared/components/StatCards.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
 
 interface DashboardData {
-  tasks: Task[]
+  datasets: Dataset[]
   trainings: TrainingJob[]
-  stats: StatsResp
+  modelVersions: ModelVersion[]
   services: InferenceService[]
-  models: LLMModel[]
   steps: QuickStartStep[]
 }
 
 const router = useRouter()
 const auth = useAuthStore()
 
+function can(permission: string): boolean {
+  return !!auth.user && auth.hasPermission(permission)
+}
+
 const { data, loading, error, reload } = useAsyncData<DashboardData>(
   async () => {
-    const [t, tr, s, svc, models, qs] = await Promise.all([
-      apiGet.tasks(5),
-      apiGet.trainings(5),
-      apiGet.stats(),
-      apiGet.inferenceServices(10),
-      apiGet.llmModels(),
-      apiGet.quickstart(),
+    // 仅请求当前账号有权限查看的核心闭环资源，避免无权限接口整体返回 403 拖垮工作台
+    const [datasets, trainings, modelVersions, services, qs] = await Promise.all([
+      can('datasets:view') ? apiGet.datasets(50) : Promise.resolve([]),
+      can('training:view') ? apiGet.trainings(50) : Promise.resolve([]),
+      can('models:view') ? apiGet.modelVersions(50) : Promise.resolve([]),
+      can('inference:view') ? apiGet.inferenceServices(50) : Promise.resolve([]),
+      can('quickstart:view') ? apiGet.quickstart() : Promise.resolve({ steps: [] }),
     ])
     return {
-      tasks: (t ?? []) as Task[],
-      trainings: (tr ?? []) as TrainingJob[],
-      stats: (s ?? { byPhase: {}, runningByGroup: {} }) as StatsResp,
-      services: (svc ?? []) as InferenceService[],
-      models: Array.isArray(models) ? models : [],
+      datasets: (datasets ?? []) as Dataset[],
+      trainings: (trainings ?? []) as TrainingJob[],
+      modelVersions: (modelVersions ?? []) as ModelVersion[],
+      services: (services ?? []) as InferenceService[],
       steps: (qs?.steps ?? []) as QuickStartStep[],
     }
   },
   {
-    tasks: [] as Task[],
+    datasets: [] as Dataset[],
     trainings: [] as TrainingJob[],
-    stats: { byPhase: {}, runningByGroup: {} } as StatsResp,
+    modelVersions: [] as ModelVersion[],
     services: [] as InferenceService[],
-    models: [] as LLMModel[],
     steps: [] as QuickStartStep[],
   },
   { notify: false },
@@ -68,42 +68,46 @@ const greeting = computed(() => {
 
 const username = computed(() => auth.user?.username || '开发者')
 
+const activeTrainings = computed(() =>
+  data.value.trainings.filter((j) => j.phase === 'Running' || j.phase === 'Pending' || j.phase === 'Queued').length,
+)
 const runningServices = computed(() =>
   data.value.services.filter((s) => s.phase === 'Running').length,
 )
-const routableModels = computed(() => data.value.models.filter((m) => (m.routes ?? []).length > 0).length)
 
 const cards = computed<StatCardItem[]>(() => {
-  const byPhase = data.value.stats.byPhase ?? {}
-  const total = Object.values(byPhase).reduce((a, n) => a + n, 0)
+  const canDatasets = can('datasets:view')
+  const canTraining = can('training:view')
+  const canModels = can('models:view')
+  const canInference = can('inference:view')
   return [
     {
-      title: '任务总数',
-      value: total,
-      hint: `排队 ${byPhase.Queued ?? 0} · 运行中 ${byPhase.Running ?? 0}`,
+      title: '数据集',
+      value: canDatasets ? data.value.datasets.length : '—',
+      hint: canDatasets ? '已注册的可用数据集' : '当前账号无数据集查看权限',
       tone: 'blue',
-      icon: CheckCircleOutlined,
+      icon: TableOutlined,
     },
     {
-      title: '运行中任务',
-      value: byPhase.Running ?? 0,
-      hint: `并发组 ${Object.keys(data.value.stats.runningByGroup ?? {}).length} 个`,
+      title: '训练作业',
+      value: canTraining ? data.value.trainings.length : '—',
+      hint: canTraining ? `进行中/排队 ${activeTrainings.value} 个` : '当前账号无训练作业查看权限',
       tone: 'violet',
-      icon: ThunderboltOutlined,
+      icon: LineChartOutlined,
+    },
+    {
+      title: '模型版本',
+      value: canModels ? data.value.modelVersions.length : '—',
+      hint: canModels ? '已登记的模型版本' : '当前账号无模型版本查看权限',
+      tone: 'green',
+      icon: FolderOpenOutlined,
     },
     {
       title: '推理服务',
-      value: data.value.services.length,
-      hint: `运行就绪 ${runningServices.value} 个`,
-      tone: 'green',
-      icon: ApiOutlined,
-    },
-    {
-      title: '可用模型',
-      value: routableModels.value,
-      hint: `目录收录 ${data.value.models.length} 个模型`,
+      value: canInference ? data.value.services.length : '—',
+      hint: canInference ? `运行就绪 ${runningServices.value} 个` : '当前账号无推理服务查看权限',
       tone: 'amber',
-      icon: ExperimentOutlined,
+      icon: ApiOutlined,
     },
   ]
 })
@@ -114,40 +118,25 @@ interface QuickAction {
   desc: string
   path: string
   permission: string
-  icon: typeof AppstoreOutlined
+  icon: typeof TableOutlined
   tone: 'blue' | 'violet' | 'green' | 'amber'
 }
 
 const ALL_ACTIONS: QuickAction[] = [
-  { key: 'market', title: '模型广场', desc: '浏览模型能力、路由与价格', path: '/model-market', permission: 'playground:view', icon: AppstoreOutlined, tone: 'blue' },
-  { key: 'playground', title: '体验中心', desc: '即时对话调参，对比真实输出', path: '/playground', permission: 'playground:view', icon: ExperimentOutlined, tone: 'violet' },
-  { key: 'inference', title: '部署推理服务', desc: '将模型发布为在线推理服务', path: '/inference', permission: 'inference:view', icon: ApiOutlined, tone: 'green' },
-  { key: 'training', title: '提交训练作业', desc: '托管训练任务与断点续训', path: '/training', permission: 'training:view', icon: LineChartOutlined, tone: 'amber' },
+  { key: 'datasets', title: '上传数据集', desc: '管理数据集、版本快照与 Schema 校验', path: '/datasets', permission: 'datasets:view', icon: TableOutlined, tone: 'blue' },
+  { key: 'training', title: '发起训练', desc: '选择数据集和镜像提交训练作业', path: '/training', permission: 'training:view', icon: LineChartOutlined, tone: 'violet' },
+  { key: 'model-versions', title: '查看模型版本', desc: '核对指标、权重归档与实验关联', path: '/model-versions', permission: 'models:view', icon: FolderOpenOutlined, tone: 'green' },
+  { key: 'inference', title: '部署推理服务', desc: '将模型版本发布为在线推理服务', path: '/inference', permission: 'inference:view', icon: ApiOutlined, tone: 'amber' },
 ]
 
 const quickActions = computed(() =>
-  ALL_ACTIONS.filter((a) => !!auth.user && auth.hasPermission(a.permission)),
+  ALL_ACTIONS.filter((a) => can(a.permission)),
 )
 
-const featuredModels = computed(() => data.value.models.filter((m) => (m.routes ?? []).length > 0).slice(0, 4))
-const featuredSteps = computed(() => data.value.steps.slice(0, 4))
-
-function pricingText(model: LLMModel): string {
-  const routes = model.routes ?? []
-  const priced = routes.filter((r) => (r.price?.inputPerMillion ?? 0) > 0 || (r.price?.outputPerMillion ?? 0) > 0)
-  if (!priced.length) return routes.length ? '本地 / 免费' : '未配置路由'
-  // 必须取同一条路由的输入/输出报价，不能跨路由分别取最小值拼出不存在组合
-  const cheapest = [...priced].sort(
-    (a, b) => (a.price?.inputPerMillion ?? 0) - (b.price?.inputPerMillion ?? 0),
-  )[0]
-  const input = cheapest.price?.inputPerMillion ?? 0
-  const output = cheapest.price?.outputPerMillion ?? 0
-  return `¥${input} / ¥${output} 每百万 tokens`
-}
-
-function goPlayground(modelId: string) {
-  router.push({ path: '/playground', query: { model: modelId } })
-}
+const featuredSteps = computed(() => data.value.steps.slice(0, 5))
+const recentModelVersions = computed(() => data.value.modelVersions.slice(0, 5))
+const recentServices = computed(() => data.value.services.slice(0, 5))
+const recentTrainings = computed(() => data.value.trainings.slice(0, 5))
 
 function formatTime(value?: string): string {
   if (!value) return '—'
@@ -155,29 +144,28 @@ function formatTime(value?: string): string {
   if (Number.isNaN(d.getTime())) return value
   return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
-
 </script>
 
 <template>
   <div class="page dash-page">
     <section class="maas-hero" aria-labelledby="dash-welcome">
       <div class="maas-hero-copy">
-        <span class="maas-eyebrow"><RocketOutlined aria-hidden="true" /> MODEL STUDIO WORKSPACE</span>
+        <span class="maas-eyebrow"><RocketOutlined aria-hidden="true" /> ML WORKFLOW WORKSPACE</span>
         <h1 id="dash-welcome" class="maas-hero-title">{{ greeting }}，{{ username }}</h1>
-        <p class="maas-hero-sub">欢迎回到 Mini ML Platform 控制台。在这里统一管理模型资产、在线体验、推理服务与训练作业，掌握平台实时运行状态。</p>
+        <p class="maas-hero-sub">欢迎回到 Mini ML Platform。围绕「数据集 → 训练作业 → 模型版本 → 推理服务 → API 调用」主链路统一管理模型研发与交付；扩展能力按需在侧栏展开，不打断核心流程。</p>
         <div class="hero-actions">
-          <a-button type="primary" size="large" :disabled="!auth.hasPermission('playground:view')" @click="router.push('/model-market')">
-            <AppstoreOutlined aria-hidden="true" /> 探索模型广场
+          <a-button type="primary" size="large" :disabled="!can('quickstart:view')" @click="router.push('/quickstart')">
+            <RocketOutlined aria-hidden="true" /> 开始主流程
           </a-button>
-          <a-button size="large" :disabled="!auth.hasPermission('inference:view')" @click="router.push('/inference')">
-            <ApiOutlined aria-hidden="true" /> 管理推理服务
+          <a-button size="large" :disabled="!can('training:view')" @click="router.push('/training')">
+            <LineChartOutlined aria-hidden="true" /> 管理训练作业
           </a-button>
         </div>
       </div>
       <div class="hero-visual" aria-hidden="true">
-        <div class="visual-card v1"><ExperimentOutlined /><span>Model</span></div>
-        <div class="visual-card v2"><ThunderboltOutlined /><span>Inference</span></div>
-        <div class="visual-card v3"><LineChartOutlined /><span>Training</span></div>
+        <div class="visual-card v1"><TableOutlined /><span>Dataset</span></div>
+        <div class="visual-card v2"><ThunderboltOutlined /><span>Training</span></div>
+        <div class="visual-card v3"><ApiOutlined /><span>Inference</span></div>
       </div>
     </section>
 
@@ -187,7 +175,7 @@ function formatTime(value?: string): string {
       </template>
     </a-alert>
 
-    <div v-if="loading && !data.models.length && !data.tasks.length && !data.services.length" class="dash-skeleton" aria-busy="true">
+    <div v-if="loading && !data.datasets.length && !data.trainings.length && !data.modelVersions.length && !data.services.length" class="dash-skeleton" aria-busy="true">
       <div class="skeleton-grid">
         <div v-for="i in 4" :key="i" class="skeleton-card">
           <div class="skeleton-line w-40" /><div class="skeleton-line w-60 tall" /><div class="skeleton-line w-80" />
@@ -207,8 +195,8 @@ function formatTime(value?: string): string {
       <section class="dash-section" aria-labelledby="dash-actions-title">
         <div class="section-head">
           <div>
-            <h2 id="dash-actions-title" class="section-title">快捷操作</h2>
-            <p class="section-sub">常用工作流入口，根据当前账号权限展示</p>
+            <h2 id="dash-actions-title" class="section-title">核心流程入口</h2>
+            <p class="section-sub">按主链路顺序排列，根据当前账号权限展示</p>
           </div>
           <a-button size="small" :loading="loading" @click="reload()">
             <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新数据
@@ -233,29 +221,25 @@ function formatTime(value?: string): string {
         <section class="dash-card" aria-labelledby="dash-models-title">
           <div class="card-head">
             <div>
-              <h2 id="dash-models-title" class="card-title">模型广场精选</h2>
-              <p class="card-sub">来自网关实时模型目录，可直接进入体验中心试用</p>
+              <h2 id="dash-models-title" class="card-title">最近模型版本</h2>
+              <p class="card-sub">训练产出的模型版本、指标与权重归档记录</p>
             </div>
-            <a-button type="link" size="small" :disabled="!auth.hasPermission('playground:view')" @click="router.push('/model-market')">查看全部 →</a-button>
+            <a-button type="link" size="small" :disabled="!can('models:view')" @click="router.push('/model-versions')">查看全部 →</a-button>
           </div>
-          <div v-if="featuredModels.length" class="model-mini-grid">
-            <button v-for="m in featuredModels" :key="m.id" type="button" class="model-mini" @click="goPlayground(m.id)">
-              <span class="model-mini-avatar" aria-hidden="true">{{ m.id.slice(0, 1).toUpperCase() }}</span>
-              <span class="model-mini-body">
-                <span class="model-mini-name">{{ m.id }}</span>
-                <span class="model-mini-desc">{{ m.description || '暂无描述' }}</span>
-                <span class="model-mini-foot">
-                  <span v-if="(m.capabilities ?? []).length" class="mini-tags">
-                    <span v-for="cap in (m.capabilities ?? []).slice(0, 2)" :key="cap" class="mini-tag">{{ capLabel(cap) }}</span>
-                  </span>
-                  <span class="model-mini-price">{{ pricingText(m) }}</span>
-                </span>
-              </span>
-            </button>
+          <div v-if="recentModelVersions.length" class="list-wrap">
+            <div v-for="mv in recentModelVersions" :key="mv.id" class="list-row">
+              <div class="list-main">
+                <code class="list-id">{{ mv.modelName }}:{{ mv.version }}</code>
+                <span class="list-sub">{{ mv.experimentBatch ? `批次 ${mv.experimentBatch}` : (mv.description || mv.trainingJobId || '—') }}</span>
+              </div>
+              <div class="list-side">
+                <span class="list-time">{{ formatTime(mv.createdAt) }}</span>
+              </div>
+            </div>
           </div>
           <div v-else class="empty-inline">
-            <a-empty description="暂无已接入的可用模型">
-              <a-button size="small" @click="reload()">刷新</a-button>
+            <a-empty description="还没有模型版本，先从训练作业开始">
+              <a-button size="small" type="primary" :disabled="!can('training:view')" @click="router.push('/training')">提交训练作业</a-button>
             </a-empty>
           </div>
         </section>
@@ -264,9 +248,9 @@ function formatTime(value?: string): string {
           <div class="card-head">
             <div>
               <h2 id="dash-steps-title" class="card-title">快速上手</h2>
-              <p class="card-sub">从提交任务到调用推理的推荐路径</p>
+              <p class="card-sub">5 步跑通「数据 → 训练 → 模型 → 推理 → API」核心闭环</p>
             </div>
-            <a-button type="link" size="small" :disabled="!auth.hasPermission('quickstart:view')" @click="router.push('/quickstart')">完整指南 →</a-button>
+            <a-button type="link" size="small" :disabled="!can('quickstart:view')" @click="router.push('/quickstart')">完整指南 →</a-button>
           </div>
           <ol v-if="featuredSteps.length" class="step-list">
             <li v-for="(step, idx) in featuredSteps" :key="step.id || idx" class="step-item">
@@ -279,36 +263,36 @@ function formatTime(value?: string): string {
           </ol>
           <div v-else class="empty-inline">
             <a-empty description="暂无快速上手步骤">
-              <a-button size="small" :disabled="!auth.hasPermission('quickstart:view')" @click="router.push('/quickstart')">前往快速上手</a-button>
+              <a-button size="small" :disabled="!can('quickstart:view')" @click="router.push('/quickstart')">前往快速上手</a-button>
             </a-empty>
           </div>
         </section>
       </div>
 
       <div class="dash-two-col">
-        <section class="dash-card" aria-labelledby="dash-tasks-title">
+        <section class="dash-card" aria-labelledby="dash-services-title">
           <div class="card-head">
             <div>
-              <h2 id="dash-tasks-title" class="card-title">最近任务</h2>
-              <p class="card-sub">平台批量任务的最新提交与执行状态</p>
+              <h2 id="dash-services-title" class="card-title">最近推理服务</h2>
+              <p class="card-sub">模型版本发布后的在线服务与运行状态</p>
             </div>
-            <a-button type="link" size="small" :disabled="!auth.hasPermission('tasks:view')" @click="router.push('/tasks')">全部任务 →</a-button>
+            <a-button type="link" size="small" :disabled="!can('inference:view')" @click="router.push('/inference')">全部推理服务 →</a-button>
           </div>
-          <div v-if="data.tasks.length" class="list-wrap">
-            <div v-for="task in data.tasks" :key="task.id" class="list-row">
+          <div v-if="recentServices.length" class="list-wrap">
+            <div v-for="svc in recentServices" :key="svc.id" class="list-row">
               <div class="list-main">
-                <code class="list-id">{{ task.id }}</code>
-                <span class="list-sub">{{ task.jobName || task.image || '—' }}</span>
+                <code class="list-id">{{ svc.name || svc.id }}</code>
+                <span class="list-sub">{{ svc.modelName ? `${svc.modelName}${svc.modelVersion ? ':' + svc.modelVersion : ''}` : (svc.image || '—') }}</span>
               </div>
               <div class="list-side">
-                <StatusTag :phase="task.phase" />
-                <span class="list-time">{{ formatTime(task.createdAt) }}</span>
+                <StatusTag :phase="svc.phase" />
+                <span class="list-time">{{ formatTime(svc.createdAt) }}</span>
               </div>
             </div>
           </div>
           <div v-else class="empty-inline">
-            <a-empty description="还没有任务，去提交第一个任务">
-              <a-button size="small" type="primary" :disabled="!auth.hasPermission('tasks:view')" @click="router.push('/tasks')">提交任务</a-button>
+            <a-empty description="还没有推理服务，去部署第一个模型版本">
+              <a-button size="small" type="primary" :disabled="!can('inference:view')" @click="router.push('/inference')">部署推理服务</a-button>
             </a-empty>
           </div>
         </section>
@@ -317,12 +301,12 @@ function formatTime(value?: string): string {
           <div class="card-head">
             <div>
               <h2 id="dash-trainings-title" class="card-title">最近训练作业</h2>
-              <p class="card-sub">托管训练作业进度与实验信息</p>
+              <p class="card-sub">托管训练作业进度、数据集绑定与实验信息</p>
             </div>
-            <a-button type="link" size="small" :disabled="!auth.hasPermission('training:view')" @click="router.push('/training')">全部训练 →</a-button>
+            <a-button type="link" size="small" :disabled="!can('training:view')" @click="router.push('/training')">全部训练作业 →</a-button>
           </div>
-          <div v-if="data.trainings.length" class="list-wrap">
-            <div v-for="job in data.trainings" :key="job.id" class="list-row">
+          <div v-if="recentTrainings.length" class="list-wrap">
+            <div v-for="job in recentTrainings" :key="job.id" class="list-row">
               <div class="list-main">
                 <code class="list-id">{{ job.id }}</code>
                 <span class="list-sub">{{ job.experimentName || job.name || job.image || '—' }}</span>
@@ -335,7 +319,7 @@ function formatTime(value?: string): string {
           </div>
           <div v-else class="empty-inline">
             <a-empty description="还没有训练作业，去提交第一个训练作业">
-              <a-button size="small" type="primary" :disabled="!auth.hasPermission('training:view')" @click="router.push('/training')">提交训练作业</a-button>
+              <a-button size="small" type="primary" :disabled="!can('training:view')" @click="router.push('/training')">提交训练作业</a-button>
             </a-empty>
           </div>
         </section>
@@ -427,42 +411,6 @@ function formatTime(value?: string): string {
 .card-title { margin: 0; font-size: var(--font-size-md-plus); font-weight: 650; color: var(--mcp-text-strong); }
 .card-sub { margin: var(--space-0-5) 0 0; font-size: var(--font-size-2xs); color: var(--mcp-text-muted); }
 
-.model-mini-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2-5); }
-.model-mini {
-  display: flex;
-  gap: var(--space-2-5);
-  padding: var(--space-3);
-  border-radius: var(--mcp-radius-lg);
-  border: 1px solid var(--mcp-border-soft);
-  background: var(--mcp-surface-muted);
-  cursor: pointer;
-  text-align: left;
-  color: inherit;
-  min-width: 0;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-.model-mini:hover { border-color: var(--mcp-primary-border); background: var(--mcp-primary-soft); }
-.model-mini-avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: var(--mcp-radius);
-  background: var(--mcp-brand-gradient);
-  color: var(--mcp-white);
-  font-size: var(--font-size-base);
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.model-mini-body { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; flex: 1; }
-.model-mini-name { font-family: var(--font-mono); font-size: var(--font-size-xs); font-weight: 650; color: var(--mcp-text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.model-mini-desc { font-size: var(--font-size-2xs); color: var(--mcp-text-muted); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.model-mini-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-1-5); flex-wrap: wrap; }
-.mini-tags { display: inline-flex; gap: var(--space-1); flex-wrap: wrap; }
-.mini-tag { font-size: var(--font-size-3xs); line-height: 1.6; padding: 0 var(--space-1-5); border-radius: var(--mcp-radius-pill); background: var(--mcp-indigo-soft); color: var(--mcp-indigo); }
-.model-mini-price { font-size: var(--font-size-3xs); color: var(--mcp-text-muted); }
-
 .step-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
 .step-item { display: flex; gap: var(--space-3); align-items: flex-start; }
 .step-index {
@@ -533,7 +481,6 @@ function formatTime(value?: string): string {
 @media (max-width: 768px) {
   .dash-page { gap: var(--space-4); }
   .dash-card { padding: var(--space-3-5); }
-  .model-mini-grid { grid-template-columns: 1fr; }
   .skeleton-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 520px) {

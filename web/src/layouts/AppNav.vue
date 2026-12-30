@@ -1,18 +1,20 @@
 <script setup lang="ts">
 // 侧边导航：桌面展开/折叠与移动端抽屉共用；使用真实 RouterLink，保证键盘与屏幕阅读器可用。
-import { computed, type Component } from 'vue'
+// 核心流程按注册表分组直接展示；扩展模块统一收进默认折叠的「扩展模块」分组，不打断主流程。
+import { computed, ref, watch, type Component } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import {
   ApiOutlined, AppstoreOutlined, ApartmentOutlined, AuditOutlined, CheckCircleOutlined, CloudServerOutlined, CloseOutlined,
-  CodeOutlined, DashboardOutlined, DatabaseOutlined, DownloadOutlined, EditOutlined,
+  CodeOutlined, DashboardOutlined, DatabaseOutlined, DownOutlined, DownloadOutlined, EditOutlined,
   ExperimentOutlined, FileSearchOutlined, FolderOpenOutlined, FolderOutlined, GithubOutlined,
   LineChartOutlined, LockOutlined, ProjectOutlined, RobotOutlined, RocketOutlined,
   SafetyCertificateOutlined, SafetyOutlined, SettingOutlined, ThunderboltOutlined, UserOutlined,
 } from '@ant-design/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { MENU, filterMenuByPermissions, type FlatMenuItem } from '@/shared/auth/permission'
+import type { ModuleTier } from '@/shared/modules/registry'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   collapsed?: boolean
   showClose?: boolean
 }>(), {
@@ -43,14 +45,25 @@ function iconOf(name: string): Component | null {
   return ICON_MAP[name] ?? null
 }
 
+interface NavGroup {
+  key: string
+  label: string
+  description?: string
+  tier: ModuleTier
+  items: FlatMenuItem[]
+}
+
 const sections = computed(() => {
   const visible = auth.user ? filterMenuByPermissions(MENU, auth.hasPermission) : []
   const top: FlatMenuItem[] = []
-  const groups: { label: string; items: FlatMenuItem[] }[] = []
+  const groups: NavGroup[] = []
   for (const item of visible) {
     if (item.children?.length) {
       groups.push({
+        key: item.key,
         label: item.groupLabel ?? item.label,
+        description: item.description,
+        tier: item.tier ?? 'core',
         items: item.children.map((c) => ({
           key: c.key,
           label: c.label,
@@ -58,13 +71,49 @@ const sections = computed(() => {
           permission: c.permission,
           group: item.group,
           groupLabel: item.groupLabel,
+          tier: c.tier ?? item.tier ?? 'core',
+          description: c.description ?? item.description,
         })),
       })
     } else {
-      top.push({ key: item.key, label: item.label, icon: item.icon, permission: item.permission })
+      top.push({
+        key: item.key,
+        label: item.label,
+        icon: item.icon,
+        permission: item.permission,
+        tier: item.tier ?? 'core',
+        description: item.description,
+      })
     }
   }
-  return { top, groups }
+  return {
+    top,
+    coreGroups: groups.filter((g) => g.tier !== 'extension'),
+    extensionGroup: groups.find((g) => g.tier === 'extension'),
+  }
+})
+
+const extensionsOpen = ref(false)
+const extensionKeys = computed(() => new Set((sections.value.extensionGroup?.items ?? []).map((item) => item.key)))
+
+watch(
+  [activeKey, () => props.collapsed, extensionKeys],
+  ([key, isCollapsed]) => {
+    if (isCollapsed) {
+      extensionsOpen.value = false
+      return
+    }
+    // 直接访问扩展模块页面（刷新 / 深链）时自动展开，保证当前项可见
+    if (extensionKeys.value.has(key)) extensionsOpen.value = true
+  },
+  { immediate: true },
+)
+
+// 从扩展模块回到核心流程时自动收起，避免已离开的扩展分组占用侧栏空间
+watch(activeKey, (key, previous) => {
+  if (previous && extensionKeys.value.has(previous) && !extensionKeys.value.has(key)) {
+    extensionsOpen.value = false
+  }
 })
 </script>
 
@@ -74,7 +123,7 @@ const sections = computed(() => {
       <span class="brand-mark" aria-hidden="true"><CloudServerOutlined /></span>
       <div v-if="!collapsed" class="brand-copy">
         <span class="brand-text">Mini ML Platform</span>
-        <span class="brand-sub">MaaS Console</span>
+        <span class="brand-sub">ML Workflow Console</span>
       </div>
       <button v-if="showClose" type="button" class="nav-close" aria-label="关闭导航菜单" @click="$emit('close')">
         <CloseOutlined aria-hidden="true" />
@@ -100,7 +149,7 @@ const sections = computed(() => {
           </li>
         </ul>
       </div>
-      <div v-for="g in sections.groups" :key="g.label" class="nav-group">
+      <div v-for="g in sections.coreGroups" :key="g.key" class="nav-group">
         <div class="nav-group-label" :class="{ 'sr-only': collapsed }">{{ g.label }}</div>
         <ul class="nav-list">
           <li v-for="item in g.items" :key="item.key">
@@ -119,13 +168,45 @@ const sections = computed(() => {
           </li>
         </ul>
       </div>
+
+      <div v-if="sections.extensionGroup && !collapsed" class="nav-group nav-group-extensions">
+        <button
+          type="button"
+          class="nav-extension-toggle"
+          :aria-expanded="extensionsOpen"
+          :aria-controls="`nav-extension-${sections.extensionGroup.key}`"
+          @click="extensionsOpen = !extensionsOpen"
+        >
+          <span class="nav-extension-toggle-label">{{ sections.extensionGroup.label }}</span>
+          <span class="nav-extension-toggle-meta">
+            <span>{{ sections.extensionGroup.items.length }} 项</span>
+            <DownOutlined class="nav-extension-arrow" :class="{ open: extensionsOpen }" aria-hidden="true" />
+          </span>
+        </button>
+        <ul v-if="extensionsOpen" :id="`nav-extension-${sections.extensionGroup.key}`" class="nav-list">
+          <li v-for="item in sections.extensionGroup.items" :key="item.key">
+            <RouterLink
+              :to="'/' + item.key"
+              class="nav-item"
+              :class="{ active: activeKey === item.key }"
+              :aria-label="item.label"
+              :aria-current="activeKey === item.key ? 'page' : undefined"
+              :title="item.description || item.label"
+              @click="$emit('navigate', item.key)"
+            >
+              <component :is="iconOf(item.icon)" v-if="iconOf(item.icon)" class="nav-icon" aria-hidden="true" />
+              <span class="nav-label">{{ item.label }}</span>
+            </RouterLink>
+          </li>
+        </ul>
+      </div>
     </nav>
 
     <div v-if="!collapsed" class="nav-footer">
       <div class="nav-footer-dot" aria-hidden="true" />
       <div class="nav-footer-copy">
-        <span class="nav-footer-title">生产级 MaaS 控制台</span>
-        <span class="nav-footer-sub">模型 · 训练 · 推理 · 治理</span>
+        <span class="nav-footer-title">核心流程工作台</span>
+        <span class="nav-footer-sub">数据 · 训练 · 模型 · 推理</span>
       </div>
     </div>
   </div>
@@ -278,6 +359,51 @@ const sections = computed(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.nav-group-extensions {
+  margin-top: 10px;
+  padding-top: 2px;
+  border-top: 1px solid var(--mcp-sidebar-border);
+}
+.nav-extension-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 18px 6px;
+  border: none;
+  background: transparent;
+  color: var(--mcp-sidebar-label);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.nav-extension-toggle:hover { color: var(--mcp-sidebar-text-strong); }
+.nav-extension-toggle:focus-visible {
+  outline: 2px solid var(--mcp-primary);
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+.nav-extension-toggle-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.nav-extension-toggle-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--mcp-sidebar-label);
+}
+.nav-extension-arrow {
+  font-size: 10px;
+  transition: transform 0.15s ease;
+}
+.nav-extension-arrow.open { transform: rotate(180deg); }
 
 .app-nav.collapsed .nav-item { width: 48px; padding: 0; justify-content: center; }
 .app-nav.collapsed .nav-group + .nav-group {

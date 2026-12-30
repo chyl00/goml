@@ -29,17 +29,18 @@ web/
     ├── layouts/
     │   ├── AuthLayout.vue     # 登录/注册/找回/重置共用居中卡片布局
     │   ├── MainLayout.vue     # 全局布局：顶栏 + 侧栏（移动端抽屉）+ 面包屑 + 内容区
-    │   ├── AppNav.vue         # 权限过滤后的导航菜单（侧栏与移动端抽屉复用）
+    │   ├── AppNav.vue         # 权限过滤后的导航菜单（核心分组 + 默认折叠的扩展模块；侧栏与抽屉复用）
     │   ├── NotificationBell.vue # 消息通知下拉（按 audit:view 权限降级、未读持久化）
     │   └── ...                # 顶栏用户菜单、移动端导航抽屉等
-    ├── router/index.ts        # 路由表、meta.permission 权限码、全局守卫（401/403 处理）
+    ├── router/index.ts        # 由模块注册表生成业务路由、meta.permission 权限码、全局守卫（401/403 处理）
     ├── stores/auth.ts         # 登录态、roles/permissions、hasPermission/hasAnyPermission、fetchMe
     ├── styles/global.css      # 设计令牌（颜色/间距/圆角/阴影）、AntDV 覆盖、认证页与响应式样式
     ├── shared/
     │   ├── api/
     │   │   ├── client.ts      # envelope 解析、Bearer 注入、401 登出、20s/60s 超时、下载
     │   │   └── endpoints.ts   # 类型化 API 端点（apiGet/apiPost/apiPut/apiDel）
-    │   ├── auth/permission.ts # MENU 菜单树（含权限码）、filterMenuByPermissions、firstAccessiblePath
+    │   ├── auth/permission.ts # 由模块注册表派生的 MENU、filterMenuByPermissions、firstAccessiblePath
+    │   ├── modules/registry.ts # 模块注册表单一事实源：分组、core/extension 分层、路径、权限码
     │   ├── components/        # PageContainer、Breadcrumb、FormModal、MobileNavDrawer 等通用组件
     │   ├── composables/       # useAsyncData、useCrud、useAutoRefresh、useLogStream 等
     │   ├── constants/         # 状态字典、枚举颜色与文案
@@ -77,7 +78,7 @@ web/
 cd web
 npm ci                 # 按 package-lock.json 安装依赖
 npm run dev            # http://localhost:5173/web/ ，/api 代理到 http://localhost:8080
-npm test               # Vitest 单元测试（29 个测试文件 / 133 个用例）
+npm test               # Vitest 单元测试（34 个测试文件 / 164 个用例）
 npm run build          # vue-tsc -b 类型检查 + vite build 生成 dist/
 npm run preview        # 本地预览 dist（端口 4173，前缀 /web/）
 ```
@@ -103,23 +104,21 @@ npm run lighthouse     # 需先启动后端并监听 :8080
 
 ### 5.2 权限模型
 
-- 后端 `GET /api/v1/auth/me` 返回 `{ username, roles, permissions }`；`admin` 角色自动拥有全部权限，后端中间件同时按 `internal/auth/permissions.go`（45 个权限码）与 `internal/auth/route_permissions.go` 对每个路由做强制校验（fail-closed）。
+- 后端 `GET /api/v1/auth/me` 返回 `{ username, roles, permissions }`；`admin` 角色自动拥有全部权限，后端中间件同时按 `internal/auth/permissions.go` 的权限目录与 `internal/auth/route_permissions.go` 对每个路由做强制校验（fail-closed）。
 - 前端 `stores/auth.ts` 提供 `hasPermission(key)` / `hasAnyPermission(keys)`：`admin` 直接放行，其余用户按接口返回的权限码精确判定（默认拒绝）；`hasRole` 保留兼容。
-- `shared/auth/permission.ts` 的 `MENU` 为每个叶子菜单声明权限码，`AppNav.vue` 使用 `filterMenuByPermissions` 动态渲染菜单；`router/index.ts` 的 `meta.permission` 在全局守卫中拦截无权限路由并重定向 `/403`，已登录用户访问 `/dashboard` 无权限时自动跳到 `firstAccessiblePath`。
+- `shared/modules/registry.ts` 是侧栏、路由与权限码的单一事实源：`shared/auth/permission.ts` 的 `MENU` 与 `router/index.ts` 的业务路由均由注册表派生；`AppNav.vue` 使用 `filterMenuByPermissions` 动态渲染菜单，核心分组常显，`extension` 模块收进默认折叠的「扩展模块」分组（访问扩展模块时自动展开）。`router/index.ts` 的 `meta.permission` 在全局守卫中拦截无权限路由并重定向 `/403`，已登录用户访问 `/dashboard` 无权限时自动跳到 `firstAccessiblePath`。
 - 页面级按钮按权限控制：`UsersView` 的写操作需 `users:write`，`RolesView` 的角色/权限维护需 `roles:write`，通知铃铛需 `audit:view` 才会请求 `/audit` 并展示动账。
-- 角色管理页数据来自 `GET /api/v1/permissions`（权限目录，按 `group` 分组）与 `GET /api/v1/roles`（含 `builtin`/`permissions`）；支持 `POST /api/v1/roles`、`PUT /api/v1/roles/:name`、`DELETE /api/v1/roles/:name`。`admin` 内置角色权限锁定仅可改描述；修改当前登录账号所属角色后前端刷新 `fetchMe` 或要求重新登录（后端会递增 `token_version`）。
+- 角色管理页数据来自 `GET /api/v1/permissions`（权限目录，按 `group` 分组，与侧栏分组一致）与 `GET /api/v1/roles`（含 `builtin`/`permissions`）；支持 `POST /api/v1/roles`、`PUT /api/v1/roles/:name`、`DELETE /api/v1/roles/:name`。`admin` 内置角色权限锁定仅可改描述；修改当前登录账号所属角色后前端刷新 `fetchMe` 或要求重新登录（后端会递增 `token_version`）。
 
-### 5.3 权限码分组（共 45 个）
+### 5.3 权限码分组（与侧栏分组一致）
 
 | 分组 | 权限码 |
 | --- | --- |
-| 概览 | `dashboard:view/write`、`quickstart:view` |
-| 算力任务 | `tasks:view/write/admin`、`training:view/write`、`pipelines:view/write` |
-| 推理服务 | `inference:view/write/admin`、`gateway:view/write`、`playground:view/use` |
-| 机器学习 | `models:view/write/admin`、`experiments:view/write`、`exports:view/write`、`datasets:view/write/admin` |
-| 在线 IDE | `workspaces:view`、`repos:view`、`ide:view/write`、`ai:view/use` |
-| 治理 | `projects:view/write`、`apikeys:view/write/admin`、`audit:view` |
-| 系统管理 | `users:view/write`、`roles:view/write`、`clusters:view/manage` |
+| 开始 | `dashboard:view/write`、`quickstart:view` |
+| 核心流程 | `datasets:view/write/admin`、`training:view/write`、`models:view/write/admin`、`inference:view/write/admin`、`apikeys:view/write/admin`、`gateway:view/write` |
+| 开发环境 | `ide:view/write`、`ai:view/use` |
+| 扩展模块 | `tasks:view/write/admin`、`pipelines:view/write`、`playground:view/use`、`experiments:view/write`、`exports:view/write`、`projects:view/write`、`workspaces:view`、`repos:view` |
+| 系统管理 | `audit:view`、`users:view/write`、`roles:view/write`、`clusters:view/manage`、`clusters:nodes:view` |
 
 ## 6. 全局组件与交互规范
 

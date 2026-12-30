@@ -5,7 +5,8 @@
 ## 分层
 
 - `api/`：HTTP 客户端与接口契约（`client.ts`、`endpoints.ts`）
-- `auth/`：权限模型与菜单配置（`permission.ts`）
+- `auth/`：权限模型与菜单配置（`permission.ts`，菜单树由模块注册表派生）
+- `modules/`：功能模块注册表（`registry.ts`，分组、`core`/`extension` 分层、路径与权限码的单一事实源）
 - `components/`：无业务状态耦合的通用组件（`ListPage`、`FormModal`、`StatusTag`、`StatCards`、`PageContainer`、`Breadcrumb`）
 - `composables/`：列表 CRUD、自动刷新、表单弹窗、异步加载、SSE 日志流
 - `constants/`：状态色与终态映射（`status.ts`）

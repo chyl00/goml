@@ -38,7 +38,7 @@ def frontend_layer(path: Path) -> str:
 
 ALL_SHARED = {
     "shared/api", "shared/auth", "shared/components", "shared/composables",
-    "shared/constants", "shared/types", "shared/utils",
+    "shared/constants", "shared/modules", "shared/types", "shared/utils",
 }
 
 # 允许从 source layer 导入的 target layer（同层导入永远允许；外部 npm 包忽略）
@@ -46,7 +46,8 @@ WEB_ALLOWED = {
     "shared/utils": {"shared/types"},
     "shared/constants": {"shared/types"},
     "shared/types": set(),
-    "shared/auth": {"shared/types", "shared/utils"},
+    "shared/modules": set(),
+    "shared/auth": {"shared/types", "shared/utils", "shared/modules"},
     "shared/api": {"shared/types", "shared/utils"},
     "shared/composables": {"shared/api", "shared/types", "shared/utils", "shared/constants"},
     "shared/components": {"shared/constants", "shared/utils", "shared/types", "shared/composables", "shared/api", "shared/auth"},

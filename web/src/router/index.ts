@@ -1,7 +1,9 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
+import type { Component } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { MENU, firstAccessiblePath } from '@/shared/auth/permission'
+import { sortedModules, type ModuleId } from '@/shared/modules/registry'
 
 // 路由 meta：title 页面标题 / permission 所需权限码（动态 RBAC，admin 全量通过） / public 公开页
 declare module 'vue-router' {
@@ -10,6 +12,46 @@ declare module 'vue-router' {
     permission?: string
     public?: boolean
   }
+}
+
+type ModuleViewLoader = () => Promise<{ default: Component }>
+
+// 模块视图映射：Registry 约束每个 ModuleId 必须有对应页面组件，
+// 新增模块时在 registry.ts 声明元数据并在此登记懒加载组件即可（路由与菜单自动生成）。
+const MODULE_VIEW_LOADERS: Record<ModuleId, ModuleViewLoader> = {
+  dashboard: () => import('@/views/DashboardView.vue'),
+  quickstart: () => import('@/views/QuickstartView.vue'),
+  datasets: () => import('@/views/DatasetView.vue'),
+  training: () => import('@/views/TrainingView.vue'),
+  'model-versions': () => import('@/views/ModelVersionsView.vue'),
+  inference: () => import('@/views/InferenceView.vue'),
+  'api-keys': () => import('@/views/ApiKeysView.vue'),
+  gateway: () => import('@/views/GatewayView.vue'),
+  ide: () => import('@/views/IdeView.vue'),
+  users: () => import('@/views/admin/UsersView.vue'),
+  nodes: () => import('@/views/admin/NodesView.vue'),
+  roles: () => import('@/views/admin/RolesView.vue'),
+  audit: () => import('@/views/AuditView.vue'),
+  'experiment-data': () => import('@/views/ExperimentDataView.vue'),
+  evaluations: () => import('@/views/EvaluationsView.vue'),
+  playground: () => import('@/views/PlaygroundView.vue'),
+  'model-market': () => import('@/views/ModelMarketView.vue'),
+  pipelines: () => import('@/views/PipelinesView.vue'),
+  tasks: () => import('@/views/TasksView.vue'),
+  exports: () => import('@/views/ExportsView.vue'),
+  projects: () => import('@/views/ProjectsView.vue'),
+  workspaces: () => import('@/views/WorkspacesView.vue'),
+  repos: () => import('@/views/ReposView.vue'),
+}
+
+// 业务路由由模块注册表生成，meta.permission 与菜单项 permission 使用同一权限码。
+function buildModuleRoutes(): RouteRecordRaw[] {
+  return sortedModules().map((m) => ({
+    path: m.path,
+    name: m.id,
+    component: MODULE_VIEW_LOADERS[m.id as ModuleId],
+    meta: { title: m.title, permission: m.permission },
+  }))
 }
 
 // 业务路由与 MENU 一一对应：meta.permission 与菜单项 permission 使用同一权限码。
@@ -50,31 +92,10 @@ function buildRoutes(): RouteRecordRaw[] {
       component: () => import('@/layouts/MainLayout.vue'),
       children: [
         { path: '', redirect: '/dashboard' },
-        { path: 'dashboard', component: () => import('@/views/DashboardView.vue'), meta: { title: '工作台', permission: 'dashboard:view' } },
-        { path: 'quickstart', component: () => import('@/views/QuickstartView.vue'), meta: { title: '快速上手', permission: 'quickstart:view' } },
-        { path: 'model-market', component: () => import('@/views/ModelMarketView.vue'), meta: { title: '模型广场', permission: 'playground:view' } },
+        ...buildModuleRoutes(),
+        // 详情页不是独立菜单模块，保留在注册表之外并沿用模型广场权限
         { path: 'model-market/:id', component: () => import('@/views/ModelDetailView.vue'), meta: { title: '模型详情', permission: 'playground:view' } },
-        { path: 'evaluations', component: () => import('@/views/EvaluationsView.vue'), meta: { title: '模型评测', permission: 'gateway:view' } },
-        { path: 'tasks', component: () => import('@/views/TasksView.vue'), meta: { title: '任务', permission: 'tasks:view' } },
-        { path: 'training', component: () => import('@/views/TrainingView.vue'), meta: { title: '训练作业', permission: 'training:view' } },
-        { path: 'pipelines', component: () => import('@/views/PipelinesView.vue'), meta: { title: '流水线', permission: 'pipelines:view' } },
-        { path: 'inference', component: () => import('@/views/InferenceView.vue'), meta: { title: '推理服务', permission: 'inference:view' } },
-        { path: 'gateway', component: () => import('@/views/GatewayView.vue'), meta: { title: '调用与用量', permission: 'gateway:view' } },
-        { path: 'playground', component: () => import('@/views/PlaygroundView.vue'), meta: { title: '体验中心', permission: 'playground:view' } },
-        { path: 'model-versions', component: () => import('@/views/ModelVersionsView.vue'), meta: { title: '模型版本', permission: 'models:view' } },
-        { path: 'experiment-data', component: () => import('@/views/ExperimentDataView.vue'), meta: { title: '实验数据', permission: 'experiments:view' } },
-        { path: 'datasets', component: () => import('@/views/DatasetView.vue'), meta: { title: '数据集', permission: 'datasets:view' } },
-        { path: 'exports', component: () => import('@/views/ExportsView.vue'), meta: { title: '导出任务', permission: 'exports:view' } },
-        { path: 'workspaces', component: () => import('@/views/WorkspacesView.vue'), meta: { title: '工作空间', permission: 'workspaces:view' } },
-        { path: 'repos', component: () => import('@/views/ReposView.vue'), meta: { title: '代码仓库', permission: 'repos:view' } },
-        { path: 'ide', component: () => import('@/views/IdeView.vue'), meta: { title: '代码编辑', permission: 'ide:view' } },
         { path: 'ai-assist', redirect: '/ide' },
-        { path: 'projects', component: () => import('@/views/ProjectsView.vue'), meta: { title: '项目', permission: 'projects:view' } },
-        { path: 'api-keys', component: () => import('@/views/ApiKeysView.vue'), meta: { title: 'API Key', permission: 'apikeys:view' } },
-        { path: 'audit', component: () => import('@/views/AuditView.vue'), meta: { title: '审计日志', permission: 'audit:view' } },
-        { path: 'users', component: () => import('@/views/admin/UsersView.vue'), meta: { title: '用户管理', permission: 'users:view' } },
-        { path: 'nodes', component: () => import('@/views/admin/NodesView.vue'), meta: { title: '节点与算力', permission: 'clusters:nodes:view' } },
-        { path: 'roles', component: () => import('@/views/admin/RolesView.vue'), meta: { title: '角色权限', permission: 'roles:view' } },
       ],
     },
     // ---- 错误页 ----

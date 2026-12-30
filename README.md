@@ -660,6 +660,7 @@ docs/               使用手册 / 接入文档 / 故障排查 / 微服务拆分
 - [gRPC 通信规范](docs/grpc-communication-spec.md) —— 服务间通信契约、安全元数据与已启用 RPC 说明
 - [在线 IDE 说明](docs/ide-workspace.md) / [实验与模型管理说明](docs/experiment-management.md)
 - [共享模块规范](docs/architecture/SHARED_MODULE_GUIDELINES.md) —— 公共模块边界、复用准入与架构门禁
+- [功能收敛与模块扩展指南](docs/module-convergence.md) —— 核心流程 / 扩展模块分层、模块注册表接入步骤与演进规则
 - [前端开发说明](web/README.md) —— Web UI 技术栈、RBAC 权限码、测试与部署
 
 ---
