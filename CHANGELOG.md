@@ -4,6 +4,7 @@
 
 ### 本地 qwen-7b 长上下文支持
 - 将 60 服务器生产 compose 的 vLLM `--max-model-len` 从 4096 调整为 8192（KV Cache 约 38K tokens，兼顾显存与首字延迟），并同步 `configs/config.yml` 中 `qwen-7b` 的 `contextWindow` 与 `docs/ide-workspace.md` 示例，避免前端按 4096 估算、后端 vLLM 仍按 4096 拒绝的错位。
+- CI 部署流程在 `vllm-server` 已部署时执行幂等的 `docker compose --profile llm up -d --wait vllm`，确保 compose 中 `--max-model-len` 等运行时参数变更能随发版生效；配置未变化时不重建容器。
 - 新增 `internal/logic/aiassist_context.go`：按目标模型 `contextWindow` 做保守 token 预算（ASCII 3 字符/token、非 ASCII 1 字符/token）与分层压缩，依次压缩联网检索结果 → 早期历史（保留最近两轮，较早回复代码块规则省略）→ 引用文件 → 当前代码 → 上下文/提示词，最后钳制 `maxTokens`，保证 `promptTokens + maxTokens <= contextWindow - 128`；所有压缩通过 `Warnings` 提示用户。
 - `AIAssistLogic.Assist` 接入预算裁剪并新增 `ErrAIContextExceeded`，上游上下文超限错误识别后映射为 422「输入内容超过模型上下文窗口，请减少引用文件或缩短代码后重试」，不再误报为 503 服务不可用；指标归为 invalid 降级。
 

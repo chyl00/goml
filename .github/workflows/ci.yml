@@ -271,6 +271,16 @@ jobs:
           docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --remove-orphans --force-recreate \
             bff identity task training modelasset inference ide governance gateway worker
           docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml up -d --force-recreate prometheus alertmanager grafana mlflow minio
+      - name: Apply vLLM runtime configuration when deployed
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_PATH"
+          if docker inspect vllm-server >/dev/null 2>&1; then
+            # Docker Compose 仅在配置变化时重建；未变更时该步骤为 no-op，避免每次发版都重载模型。
+            docker compose --env-file deployments/.env -f deployments/docker-compose.prod.yml --profile llm up -d --wait vllm
+          else
+            echo "vllm-server is not deployed; skipping optional LLM runtime update"
+          fi
       - name: Health check
         run: |
           set -euo pipefail
