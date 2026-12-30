@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -157,6 +158,31 @@ func copyFileAndHash(src, dst string) (string, int64, error) {
 		return "", 0, closeErr
 	}
 	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+// removeArchivedModelWeight 只删除归档根目录内的物理权重文件，拒绝清理外部 s3/http 引用或任意路径。
+func removeArchivedModelWeight(path string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil
+	}
+	rootAbs, err := filepath.Abs(strings.TrimSpace(modelArchiveRootDir()))
+	if err != nil {
+		return err
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(rootAbs, abs)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("weight path outside archive root: %s", path)
+	}
+	if err := os.Remove(abs); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove archived weight: %w", err)
+	}
+	_ = os.Remove(filepath.Dir(abs))
+	return nil
 }
 
 // archiveModelWeight 统一归档模型权重：

@@ -119,6 +119,14 @@ func (l *DatasetLogic) Delete(id string) error {
 	if !datasetDeleteAllowed(l.ctx, d) {
 		return fmt.Errorf("%w: 仅创建者可删除未绑定项目的私有数据集，已绑定项目的数据集需管理员删除", ErrForbidden)
 	}
+	// 保护：数据集仍被非终态训练作业引用时禁止删除，避免对象前缀清理后活动任务取不到数据形成孤儿作业。
+	active, err := l.svcCtx.Store.HasActiveTrainingJobsByDataset(l.ctx, d.ID)
+	if err != nil {
+		return fmt.Errorf("check active training jobs of dataset %s: %w", d.ID, err)
+	}
+	if active {
+		return fmt.Errorf("%w: 数据集 %s 仍被进行中的训练作业引用，请先取消或等待作业结束", ErrConflict, d.ID)
+	}
 	if l.svcCtx.ObjectStore != nil {
 		if err := l.svcCtx.ObjectStore.DeletePrefix(l.ctx, datasetObjectPrefix(d.ProjectID, d.ID)); err != nil {
 			return fmt.Errorf("clean objects of dataset %s: %w", d.ID, err)

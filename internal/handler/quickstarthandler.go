@@ -11,7 +11,7 @@ import (
 	"base/internal/types"
 )
 
-// QuickStartHandler GET /api/v1/quickstart —— Quick Start 向导（3 步上手）
+// QuickStartHandler GET /api/v1/quickstart —— Quick Start 向导（5 步北极星主路径）
 func QuickStartHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.QuickStartReq

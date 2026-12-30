@@ -26,6 +26,8 @@ func TestTrainingPodEnvInjectsSageMakerAndVertexCompatibility(t *testing.T) {
 	job := &model.TrainingJob{
 		ExperimentName: "exp", MLflowExperimentID: "1", MLflowRunID: "run-1",
 		Resume: true, Spot: true, CheckpointS3URI: "s3://checkpoints/ckpt/latest.pt", ModelName: "mlp",
+		DatasetID: "ds-1", DatasetVersion: "v2", DatasetBucket: "datasets",
+		DatasetObjectKey: "projects/p1/datasets/ds-1/v2/data.jsonl", DatasetSHA256: "abc123",
 	}
 	env := trainingPodEnv(cfg, job)
 	want := map[string]string{
@@ -46,6 +48,12 @@ func TestTrainingPodEnvInjectsSageMakerAndVertexCompatibility(t *testing.T) {
 		"AIP_CHECKPOINT_DIR":     "/opt/ml/checkpoints",
 		"AIP_OUTPUT_DIR":         "/opt/ml/output/data",
 		"AIP_STORAGE_URI":        "s3://ml-platform-artifacts",
+		"DATASET_ID":             "ds-1",
+		"DATASET_VERSION":        "v2",
+		"DATASET_BUCKET":         "datasets",
+		"DATASET_KEY":            "projects/p1/datasets/ds-1/v2/data.jsonl",
+		"DATASET_SHA256":         "abc123",
+		"DATASET_S3_URI":         "s3://datasets/projects/p1/datasets/ds-1/v2/data.jsonl",
 	}
 	for k, v := range want {
 		if env[k] != v {

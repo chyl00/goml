@@ -25,11 +25,11 @@
 | 🧩 **K8s Operator** | 自定义 Task CRD + Controller，调和 CRD → Job/Pod → 回写 status |
 | 🧠 **ML 训练平台（B）** | TrainingJob CRD + Training Controller：单卡 / DDP 多 worker Gang 调度、训练配置化（ConfigMap 挂载）、Checkpoint 续训、失败自动重试退避 |
 | 📈 **实验追踪（B）** | MLflow Tracking Server（PostgreSQL backend + MinIO artifact store），训练过程自动记录参数/指标/产物，支持实验对比与指标历史曲线 |
-| 🗂️ **模型资产管理（B）** | MLflow Model Registry 注册/版本查询/Staging→Production 生命周期；MinIO 统一存储数据集、Checkpoint、模型与 MLflow artifacts |
+| 🗂️ **资产单一事实源** | **MLflow** 管实验指标与 Registry 注册状态；**MinIO** 管数据集/Checkpoint/模型权重等物理制品；**平台 DB** 管权限、数据集版本、模型版本索引/血缘与导出任务；删除联动规则见 [docs/asset-sources.md](docs/asset-sources.md) |
 | 🗂️ **数据集管理** | 数据集注册 + JSONL/CSV 版本上传（内容存 MinIO，边传边算 SHA-256），自动解析列 Schema/行数/标签分布/坏行样本，版本快照不可变 + 分页预览 |
 | 🛠️ **工程化** | gofmt 门禁 + 集成测试（PG/Redis service 容器）+ Docker 多阶段构建 + Helm Chart |
 | 🎮 **推理 Playground** | 在线试模型，不部署服务直接路由 provider，含延迟 + token 用量 |
-| 🚀 **Quick Start** | 首次引导，3 步跑通第一个任务（echo → 训练 → 推理） |
+| 🚀 **Quick Start** | 首次引导，5 步跑通北极星主路径：上传数据集 → 发起训练 → 对比实验 → 一键部署推理 → API 调用 |
 | 📊 **实时进度流** | 结构化 SSE 推送 progress/loss/epoch/eta，进度条 + loss 曲线 |
 | 🖼️ **模板画廊** | 预置场景一键部署（训练/推理/数据处理） |
 | 📦 **批量推理** | 异步批量推理 API，一次提交 N 条，单次配额扣减 |
@@ -40,7 +40,7 @@
 | 🔐 **Key 作用域** | API Key 模型级/项目级白名单 |
 | 📋 **Webhook 模板** | 预置通知模板（飞书/PagerDuty/Slack） |
 | ⭐ **收藏** | 常用模型/模板/任务 spec 一键复用 |
-| 🔬 **模型版本管理** | 自动版本标识 + 权重归档检索 + 消融实验组对比 + 变量差异矩阵 |
+| 🔬 **模型版本管理** | 自动版本标识 + 权重归档检索 + 消融实验组对比 + 变量差异矩阵 + 安全删除（推理引用 409，联动清理归档权重/血缘） |
 | 📊 **实验数据关联** | 数据版本化 + 全链路元数据（来源/模型/权重/超参数/环境/人员）+ 多维度反向查询 |
 | 📦 **导出工具集** | 批量/单独导出模型权重 + 实验数据，自动附带元数据说明文件，自定义格式路径 |
 | 💻 **在线 IDE** | 工作空间 + 多仓库隔离 + 文件系统 + 版本控制（commit/diff）+ 一键实验运行 |
@@ -204,38 +204,66 @@ docker compose -f deployments/docker-compose.yml up -d
 
 > 说明：`deployments/docker-compose.yml` 是本地开发用 all-in-one 单进程编排（`server` 监听 8080）；生产 10 角色微服务编排使用 `deployments/docker-compose.prod.yml`，统一入口为 BFF `8088`，详见「60 服务器生产部署」。
 
-### 阶段 B 训练闭环（本地 kind，已验证）
+### 阶段 B 北极星路径（5 分钟跑通主闭环）
+
+主路径不暴露底层基础设施参数，按产品界面 5 步完成：
+
+1. **上传数据**：「数据集」上传 JSONL/CSV，平台解析 Schema/坏行并计算 SHA-256，生成不可变版本 `vN`；
+2. **发起训练**：「训练作业」直接下拉选择「数据集 + 版本」，后端自动解析对象路径注入容器环境变量（无需填写 bucket/key）；默认镜像 `mini-ml-trainer:cpu`，GPU 训练请选 `mini-ml-trainer:gpu`；
+3. **对比实验**：「模型版本」查看消融组对比与指标差异（指标来自 MLflow）；
+4. **一键部署推理**：从已注册模型版本部署推理服务；
+5. **API 调用**：创建 API Key，经 OpenAI 兼容网关调用并在「调用与用量」核对统计。
+
+```bash
+# 训练提交示例：只需 datasetId + datasetVersion，对象路径/校验和由平台解析
+curl -X POST http://localhost:8080/api/v1/training-jobs -H 'Content-Type: application/json' -d '{
+  "id": "train-single-001", "workers": 1, "experimentName": "ml-platform",
+  "modelName": "synthetic-digits-clf", "image": "mini-ml-trainer:cpu",
+  "datasetId": "ds-demo", "datasetVersion": "v1",
+  "config": "epochs: 2\nbatch_size: 64\nlr: 0.01\nhidden: 64\n"
+}'
+```
+
+<details>
+<summary>运维 / 本地开发：训练镜像构建与底层基础设施（普通用户无需阅读）</summary>
 
 ```bash
 # 1) 启动基础设施：MinIO（固定 IP .100）+ MLflow（固定 IP .101）+ PG backend
 #    注意：Compose 内 server 容器无 kubeconfig，训练下发需在宿主机带 kubeconfig 启动
 docker compose -f deployments/docker-compose.yml up -d postgres redis minio minio-init mlflow-db-init mlflow prometheus grafana
 
-# 2) 构建训练镜像并加载进 kind（torch CPU + mlflow + boto3）
-docker build -t mini-ml-trainer:latest -f training/Dockerfile training/
-kind load docker-image mini-ml-trainer:latest --name mini-compute
+# 2) 构建 CPU / GPU 训练镜像并按需加载进 kind
+docker build -t mini-ml-trainer:cpu -f training/Dockerfile training/
+docker build -t mini-ml-trainer:gpu -f training/Dockerfile.gpu training/
+kind load docker-image mini-ml-trainer:cpu --name mini-compute
+# 需要 GPU 训练时再加载 mini-ml-trainer:gpu
 kubectl apply -f deployments/trainingjob-crd.yaml
 
 # 3) 让 kind 节点接入 compose 网络（训练 Pod 通过节点路由访问 MinIO/MLflow 静态 IP）
 docker network connect deployments_default mini-compute-control-plane
 
-# 4) 准备数据集上传 MinIO（datasets/synthetic-digits.npz）
-docker run --rm --network deployments_default --entrypoint python mini-ml-trainer:latest \
-  /app/prepare_dataset.py --endpoint http://minio:9000 --access-key minioadmin --secret-key minioadmin
-
-# 5) 带 kubeconfig 启动平台服务（MLflow 默认 localhost:5000，Pod 访问 172.19.0.101:5000）
+# 4) 带 kubeconfig 启动平台服务（MLflow 默认 localhost:5000，Pod 访问 172.19.0.101:5000）
 KUBECONFIG=~/.kube/config SIMULATE=false go run ./services/server
 ```
+
+底层兼容说明（保留作为底层能力，不属于用户主路径）：
+
+- 训练 Pod 仍会注入 `SM_CHANNEL_TRAIN` / `SM_MODEL_DIR` / `AIP_*` 等 SageMaker/Vertex AI 兼容环境变量，以及 `MLFLOW_*` / `MINIO_*` 服务地址；平台选择数据集后额外注入 `DATASET_ID`、`DATASET_VERSION`、`DATASET_BUCKET`、`DATASET_KEY`、`DATASET_SHA256`、`DATASET_S3_URI`。
+- `training/config.example.yaml` 是平台表单生成的用户配置示例，仅保留算法超参与默认路径；对象存储 bucket/key 由平台内部注入，无需手填。
+- 训练容器内 `train.py` 仍兼容 `.npz`（`x_train/y_train/x_val/y_val`）与带 `label/target/y/class` 列的 JSONL/CSV 数据集。
+
+</details>
 
 <details>
 <summary>提交单卡 / DDP 训练、续训与重试示例</summary>
 
 ```bash
-# 单卡训练：自动记录 MLflow 参数/指标/模型并注册为 synthetic-digits-clf 新版本
+# 单卡训练：从已上传的数据集版本启动（对象路径/校验和由平台解析注入），自动记录 MLflow 并注册模型版本
 curl -X POST http://localhost:8080/api/v1/training-jobs -H 'Content-Type: application/json' -d '{
-  "id": "train-single-001", "workers": 1, "experimentName": "ml-platform",
+  "id": "train-single-002", "workers": 1, "experimentName": "ml-platform",
   "modelName": "synthetic-digits-clf", "submitter": "alice",
-  "config": "epochs: 2\nbatch_size: 64\nlr: 0.01\nhidden: 64\ndataset:\n  name: synthetic-digits\n  source: minio\n  bucket: datasets\n  key: synthetic-digits.npz\ncheckpoint:\n  interval: 1\nmodel:\n  name: synthetic-digits-clf\n  register: true\n"
+  "image": "mini-ml-trainer:cpu", "datasetId": "ds-demo", "datasetVersion": "v1",
+  "config": "epochs: 2\nbatch_size: 64\nlr: 0.01\nhidden: 64\n"
 }'
 
 # DDP 2 worker（Gang）：同一镜像，Controller 创建 2 个 worker Job + headless Service

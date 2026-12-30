@@ -195,6 +195,7 @@ export const apiDel = {
   deleteRepo: (repoId: string) => api.del<DeleteResp>(`/repos/${encodeURIComponent(repoId)}`),
   deleteProject: (id: string) => api.del<DeleteResp>(`/projects/${encodeURIComponent(id)}`),
   deleteDataset: (id: string) => api.del<DeleteResp>(`/datasets/${encodeURIComponent(id)}`),
+  deleteModelVersion: (id: string) => api.del<DeleteResp>(`/model-versions/${encodeURIComponent(id)}`),
   deleteInference: (id: string) => api.del<DeleteResp>(`/inference-services/${encodeURIComponent(id)}`),
   revokeApiKey: (id: string) => api.del<DeleteResp>(`/inference/api-keys/${encodeURIComponent(id)}`),
   repoFile: (repoId: string, path: string) =>

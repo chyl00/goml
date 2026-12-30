@@ -20,7 +20,7 @@ func (l *InferenceLogic) TemplateGallery(category string) (*types.TemplateGaller
 			Name: "MNIST", Category: "vision",
 			Description: "手写数字识别训练示例：数据加载 → 训练 → 评估 → 注册模型。",
 			ExampleSpec: map[string]any{
-				"id": "mnist-001", "image": "mini-ml-trainer:latest", "workers": 1,
+				"id": "mnist-001", "image": "mini-ml-trainer:cpu", "workers": 1,
 				"gpuPerWorker": 0, "experimentName": "vision", "modelName": "mnist",
 			},
 		},
@@ -28,7 +28,7 @@ func (l *InferenceLogic) TemplateGallery(category string) (*types.TemplateGaller
 			Name: "DDP", Category: "training",
 			Description: "分布式数据并行训练：多 worker 协同训练大模型。",
 			ExampleSpec: map[string]any{
-				"id": "ddp-001", "image": "mini-ml-trainer:latest", "workers": 4,
+				"id": "ddp-001", "image": "mini-ml-trainer:cpu", "workers": 4,
 				"gpuPerWorker": 2, "experimentName": "llm", "modelName": "llm-ddp",
 			},
 		},

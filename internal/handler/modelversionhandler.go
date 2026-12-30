@@ -156,3 +156,20 @@ func ModelVersionArchiveHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		errcode.WriteOK(w, http.StatusOK, mv)
 	}
 }
+
+// ModelVersionDeleteHandler DELETE /api/v1/model-versions/:id —— 删除平台模型版本索引并联动清理归档权重
+func ModelVersionDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := pathvar.Vars(r)["id"]
+		if id == "" {
+			errcode.WriteError(w, errcode.ErrInvalidRequest, "缺少必要的 ID 参数")
+			return
+		}
+		l := logic.NewModelVersionLogic(r.Context(), svcCtx)
+		if err := l.Delete(id); err != nil {
+			WriteLogicError(w, err, "delete model version failed", "model version logic")
+			return
+		}
+		errcode.WriteOK(w, http.StatusOK, map[string]bool{"deleted": true})
+	}
+}

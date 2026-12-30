@@ -15,8 +15,9 @@ import (
 // trainingColumns SELECT 列清单（顺序与 scanTrainingJob 严格对应）
 const trainingColumns = `id, name, image, command, config, workers, gpu_per_worker, resources,
 	timeout_seconds, backoff_limit, resume, spot, checkpoint_s3_uri, experiment_name,
-	mlflow_experiment_id, mlflow_run_id, model_name, model_version, phase, attempt,
-	message, job_name, cancel_requested, submitter, created_at, updated_at`
+	mlflow_experiment_id, mlflow_run_id, model_name, model_version,
+	dataset_id, dataset_version, dataset_bucket, dataset_object_key, dataset_sha256,
+	phase, attempt, message, job_name, cancel_requested, submitter, created_at, updated_at`
 
 // scanTrainingJob 把一行 PG 记录扫描为 model.TrainingJob
 func scanTrainingJob(sc interface{ Scan(...any) error }) (*model.TrainingJob, error) {
@@ -26,7 +27,9 @@ func scanTrainingJob(sc interface{ Scan(...any) error }) (*model.TrainingJob, er
 	err := sc.Scan(
 		&t.ID, &t.Name, &t.Image, &cmdJSON, &t.Config, &t.Workers, &t.GPUPerWorker, &resourcesJSON,
 		&t.TimeoutSeconds, &t.BackoffLimit, &t.Resume, &t.Spot, &t.CheckpointS3URI, &t.ExperimentName,
-		&t.MLflowExperimentID, &t.MLflowRunID, &t.ModelName, &t.ModelVersion, &t.Phase, &t.Attempt,
+		&t.MLflowExperimentID, &t.MLflowRunID, &t.ModelName, &t.ModelVersion,
+		&t.DatasetID, &t.DatasetVersion, &t.DatasetBucket, &t.DatasetObjectKey, &t.DatasetSHA256,
+		&t.Phase, &t.Attempt,
 		&t.Message, &jobName, &t.CancelRequested, &t.Submitter, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
@@ -56,12 +59,16 @@ func (s *pgStore) CreateTrainingJob(ctx context.Context, t *model.TrainingJob) e
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO training_job (id, name, image, command, config, workers, gpu_per_worker,
 			resources, timeout_seconds, backoff_limit, resume, spot, checkpoint_s3_uri, experiment_name,
-			mlflow_experiment_id, mlflow_run_id, model_name, phase, attempt, submitter)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 0, $19)
+			mlflow_experiment_id, mlflow_run_id, model_name,
+			dataset_id, dataset_version, dataset_bucket, dataset_object_key, dataset_sha256,
+			phase, attempt, submitter)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, 0, $24)
 		ON CONFLICT (id) DO NOTHING`,
 		t.ID, t.Name, t.Image, cmd, t.Config, t.Workers, t.GPUPerWorker,
 		resources, t.TimeoutSeconds, t.BackoffLimit, t.Resume, t.Spot, t.CheckpointS3URI, t.ExperimentName,
-		t.MLflowExperimentID, t.MLflowRunID, t.ModelName, string(model.PhasePending), t.Submitter)
+		t.MLflowExperimentID, t.MLflowRunID, t.ModelName,
+		t.DatasetID, t.DatasetVersion, t.DatasetBucket, t.DatasetObjectKey, t.DatasetSHA256,
+		string(model.PhasePending), t.Submitter)
 	if err != nil {
 		return fmt.Errorf("insert training job: %w", err)
 	}
@@ -297,6 +304,21 @@ func (s *pgStore) UpdateTrainingJobArtifacts(ctx context.Context, id, checkpoint
 		return ErrIllegalTransition
 	}
 	return nil
+}
+
+// HasActiveTrainingJobsByDataset 判断数据集是否仍被非终态训练作业引用（删除数据集前防孤儿保护）。
+func (s *pgStore) HasActiveTrainingJobsByDataset(ctx context.Context, datasetID string) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM training_job
+			WHERE dataset_id = $1
+			  AND phase NOT IN ('Succeeded','Failed','Cancelled','TimedOut')
+		)`, datasetID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check active training jobs by dataset: %w", err)
+	}
+	return exists, nil
 }
 
 // CountTrainingJobsByPhase 按阶段聚合训练任务数（监控指标采样）

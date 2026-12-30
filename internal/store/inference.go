@@ -223,6 +223,20 @@ func (s *pgStore) UpdateInferenceServiceStatus(ctx context.Context, id, phase, e
 	return err
 }
 
+// CountInferenceServicesByModelVersion 统计仍引用指定模型版本的推理服务数量（删除模型版本前保护）。
+func (s *pgStore) CountInferenceServicesByModelVersion(ctx context.Context, ref, modelName, version string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT count(*) FROM inference_service
+		WHERE ($1 <> '' AND model_version_ref = $1)
+		   OR ($2 <> '' AND $3 <> '' AND model_name = $2 AND model_version = $3)`,
+		ref, modelName, version).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count inference services by model version: %w", err)
+	}
+	return n, nil
+}
+
 func (s *pgStore) DeleteInferenceService(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM inference_service WHERE id=$1`, id)
 	return err

@@ -1,5 +1,7 @@
-# Mini ML Platform 训练配置示例（平台提交时作为 config 字段传入，挂载为 ConfigMap）
-# 所有路径/桶/注册名均由配置注入；SageMaker SM_*/Vertex AI AIP_* 环境变量优先级最高。
+# Mini ML Platform 训练配置示例
+# 在平台「训练作业」中，表单会自动生成配置并在提交时选择「数据集 + 版本」；
+# 数据对象路径由平台解析并通过环境变量注入，用户无需在这里填写对象存储地址。
+# 本地直接运行训练脚本时，也可把本文件作为完整配置示例。
 seed: 42
 epochs: 3
 batch_size: 64
@@ -8,33 +10,27 @@ hidden: 128
 device: auto # auto / cpu / cuda
 
 paths:
-  # 容器内可写目录；平台可通过 SM_MODEL_DIR/AIP_MODEL_DIR、SM_OUTPUT_DATA_DIR/AIP_OUTPUT_DIR、
-  # SM_CHECKPOINT_DIR/AIP_CHECKPOINT_DIR 覆盖（远端 gs:// 路径记录到血缘，本地写入回退此处）
   model_dir: /opt/ml/model
   checkpoint_dir: /opt/ml/checkpoints
   output_dir: /opt/ml/output/data
 
 dataset:
   name: synthetic-digits
-  source: auto # auto（优先 MinIO）/ minio / local / synthetic
-  bucket: datasets
-  key: synthetic-digits.npz
-  # 由 SM_CHANNEL_TRAIN/AIP_DATASET_TRAIN 注入时自动覆盖；本地开发可改为自己的缓存路径
-  local_path: /opt/ml/input/data/train/synthetic-digits.npz
+  source: auto # 平台提交时由数据集版本注入；本地无数据时回退合成示例数据
   samples: 2048
   features: 64
   classes: 10
 
 checkpoint:
-  bucket: checkpoints
-  interval: 1 # 每 N 个 epoch 保存一次（并上传 MinIO）
-  resume: false # 平台提交 resume=true 时自动注入 RESUME 环境变量
+  bucket: checkpoints # 平台内置制品位置，一般无需修改
+  interval: 1
+  resume: false
 
 mlflow:
   experiment: ml-platform
   log_checkpoints: true
 
 model:
-  bucket: models
-  name: "" # 非空且 register=true 时自动注册到 MLflow Model Registry
+  bucket: models # 平台内置制品位置，一般无需修改
+  name: "" # 非空时注册模型版本
   register: false

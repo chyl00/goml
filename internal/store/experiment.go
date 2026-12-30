@@ -296,6 +296,33 @@ func (s *pgStore) NextModelVersionNumber(ctx context.Context, modelName string) 
 	return max + 1, nil
 }
 
+// DeleteModelVersion 删除平台模型版本索引，并联动清理消融基线引用、谱系边与实验数据上的版本引用。
+// 物理权重由调用方在删除前按归档根目录安全清理；外部对象存储引用不在事务内删除。
+func (s *pgStore) DeleteModelVersion(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `UPDATE model_version SET baseline_version_id = '' WHERE baseline_version_id = $1`, id); err != nil {
+		return fmt.Errorf("clear model version baseline refs: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE experiment_data SET model_version_id = '' WHERE model_version_id = $1`, id); err != nil {
+		return fmt.Errorf("clear experiment data model version refs: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM experiment_lineage WHERE source_type = 'model_version' AND source_id = $1`, id); err != nil {
+		return fmt.Errorf("delete model version lineage: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM model_version WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("delete model version %s: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}
+
 // UpdateModelVersionArchive 更新模型版本权重归档信息。
 func (s *pgStore) UpdateModelVersionArchive(ctx context.Context, id, archivePath, sha256, status string, size int64) error {
 	res, err := s.db.ExecContext(ctx, `

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import message from '@/shared/utils/message'
 import { filterLabelOption } from '@/shared/utils/display'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { apiGet, apiPost, apiStreamUrl } from '@/shared/api/endpoints'
@@ -14,7 +14,7 @@ import { isTerminalPhase } from '@/shared/constants/status'
 import { invalidateFormOptions, mergeOptions, stringOptions, useFormOptions } from '@/shared/composables/formOptions'
 import { useGpuCapacity } from '@/shared/composables/useGpuCapacity'
 import { genId } from '@/shared/utils/id'
-import type { Dataset, LLMModel, RunMetricPoint, TrainingJob } from '@/shared/types'
+import type { Dataset, DatasetVersion, LLMModel, RunMetricPoint, TrainingJob } from '@/shared/types'
 import { matchesKeyword, recordLabel } from '@/shared/utils/display'
 import ListPage from '@/shared/components/ListPage.vue'
 import ListLimitNotice from '@/shared/components/ListLimitNotice.vue'
@@ -61,6 +61,8 @@ const finetuneOptions = computed(() => formOptions.finetuneTypes.map((value) => 
 // 下拉候选全部来自后端已有资源：LLM 模型目录、模型版本/训练/实验聚合选项与数据集列表。
 const llmModels = ref<LLMModel[]>([])
 const datasets = ref<Dataset[]>([])
+const datasetVersions = ref<DatasetVersion[]>([])
+const datasetVersionsLoading = ref(false)
 const candidatesLoading = ref(false)
 async function loadCandidates() {
   candidatesLoading.value = true
@@ -93,9 +95,15 @@ const experimentOptions = computed(() => stringOptions([
   ...formOptions.experimentNames,
   ...data.value.map((t: TrainingJob) => t.experimentName),
 ]))
+const imageTagLabel = (image: string) => {
+  if (image.endsWith(':cpu')) return `${image}（CPU 版）`
+  if (image.endsWith(':gpu')) return `${image}（GPU / CUDA 版）`
+  return image
+}
 const imageOptions = computed(() => mergeOptions(
-  [{ value: formOptions.defaultTrainingImage, label: `${formOptions.defaultTrainingImage}（默认训练镜像）` }],
-  stringOptions([...formOptions.trainingImages, ...data.value.map((t: TrainingJob) => t.image)]),
+  [{ value: formOptions.defaultTrainingImage, label: `${formOptions.defaultTrainingImage}（默认 CPU 训练镜像）` }],
+  stringOptions([...formOptions.trainingImages, ...data.value.map((t: TrainingJob) => t.image)])
+    .map((o) => ({ ...o, label: imageTagLabel(o.value) })),
 ))
 const baseModelOptions = computed(() => stringOptions([
   ...llmModels.value.map((m) => m.id),
@@ -106,6 +114,47 @@ const datasetOptions = computed(() => datasets.value.map((ds) => ({
   value: ds.id,
   label: `${ds.name}（${ds.id} · 最新 ${ds.latestVersion || '未上传'}）`,
 })))
+const datasetVersionOptions = computed(() => datasetVersions.value.map((v) => ({
+  value: v.version,
+  label: `${v.version} · ${v.format || '—'} · ${v.rowCount ?? 0} 行${v.status === 'ready' ? '' : `（${v.status}）`}`,
+  disabled: v.status !== 'ready',
+})))
+let datasetVersionReq = 0
+async function loadDatasetVersions(datasetId: string, preferredVersion = '') {
+  const reqId = ++datasetVersionReq
+  datasetVersionsLoading.value = true
+  try {
+    const list = datasetId ? await apiGet.datasetVersions(datasetId, 50) : []
+    if (reqId !== datasetVersionReq || form.datasetId !== datasetId) return
+    datasetVersions.value = list
+    const ready = list.filter((v) => v.status === 'ready')
+    const wanted = preferredVersion || form.datasetVersion
+    if (wanted && ready.some((v) => v.version === wanted)) {
+      form.datasetVersion = wanted
+    } else {
+      form.datasetVersion = ready[0]?.version || ''
+    }
+  } catch (e) {
+    if (reqId === datasetVersionReq) {
+      datasetVersions.value = []
+      message.warning(e instanceof Error ? e.message : '加载数据集版本失败')
+    }
+  } finally {
+    if (reqId === datasetVersionReq) datasetVersionsLoading.value = false
+  }
+}
+watch(() => form.datasetId, (id) => {
+  if (!modalOpen.value) return
+  const preferred = form.datasetVersion
+  datasetVersions.value = []
+  form.datasetVersion = ''
+  void loadDatasetVersions(id || '', preferred)
+})
+const cpuImageSelected = computed(() => {
+  const img = (form.image || formOptions.defaultTrainingImage || '').trim()
+  if (!form.gpuPerWorker) return false
+  return img.endsWith(':cpu') || img === 'mini-ml-trainer:latest' || img === 'mini-ml-trainer'
+})
 const checkpointOptions = computed(() => stringOptions([
   ...data.value.map((t: TrainingJob) => t.checkpointS3Uri),
 ]))
@@ -114,9 +163,10 @@ const checkpointOptions = computed(() => stringOptions([
 const defaultTrainingForm = () => ({
   name: '', modelName: '', experimentName: '', image: '',
   workers: 1, gpuPerWorker: 0, config: '', customConfig: false, timeoutSeconds: 3600,
-  finetuneType: 'lora', baseModel: '', datasetId: '', lr: 0.0002, epochs: 3, batchSize: 8,
+  finetuneType: 'lora', baseModel: '', datasetId: '', datasetVersion: '', lr: 0.0002, epochs: 3, batchSize: 8,
   loraRank: 16, loraAlpha: 32, resume: false, spot: false, checkpointS3Uri: '',
 })
+const advancedOpen = ref<string[]>([])
 
 // buildFinetuneYaml 把微调表单转成后端 validateTrainingConfig 认可的训练 YAML（仍可手工编辑）。
 function buildFinetuneYaml(f: ReturnType<typeof defaultTrainingForm>): string {
@@ -127,7 +177,10 @@ function buildFinetuneYaml(f: ReturnType<typeof defaultTrainingForm>): string {
     `batch_size: ${Math.max(1, Math.round(Number(f.batchSize) || 8))}`,
   ]
   if (f.baseModel.trim()) lines.push(`base_model: ${f.baseModel.trim()}`)
-  if (f.datasetId.trim()) lines.push(`dataset_id: ${f.datasetId.trim()}`)
+  if (f.datasetId.trim()) {
+    lines.push(`dataset_id: ${f.datasetId.trim()}`)
+    if (f.datasetVersion.trim()) lines.push(`dataset_version: ${f.datasetVersion.trim()}`)
+  }
   if (f.finetuneType === 'lora' || f.finetuneType === 'qlora') {
     lines.push(`lora_rank: ${Math.max(1, Math.round(Number(f.loraRank) || 16))}`)
     lines.push(`lora_alpha: ${Math.max(1, Math.round(Number(f.loraAlpha) || 32))}`)
@@ -157,6 +210,8 @@ const { modalOpen, submitting, form, open, close, submit: submitForm } = useForm
       workers: f.workers,
       gpuPerWorker: f.gpuPerWorker,
       config,
+      datasetId: f.datasetId.trim(),
+      datasetVersion: f.datasetId.trim() ? f.datasetVersion.trim() : '',
       timeoutSeconds: f.timeoutSeconds,
       resume: f.resume,
       spot: f.spot,
@@ -167,7 +222,9 @@ const { modalOpen, submitting, form, open, close, submit: submitForm } = useForm
       : await apiPost.createTraining({
         id: newId, name: f.name, modelName: f.modelName, experimentName: f.experimentName,
         image: f.image, workers: f.workers, gpuPerWorker: f.gpuPerWorker,
-        config, timeoutSeconds: f.timeoutSeconds,
+        config, datasetId: f.datasetId.trim() || undefined,
+        datasetVersion: f.datasetId.trim() ? (f.datasetVersion.trim() || undefined) : undefined,
+        timeoutSeconds: f.timeoutSeconds,
         resume: f.resume, spot: f.spot, checkpointS3Uri: f.checkpointS3Uri,
       })
     await reload()
@@ -230,6 +287,8 @@ useAutoRefresh(
 
 function openModal() {
   cloningFrom.value = null
+  advancedOpen.value = []
+  datasetVersions.value = []
   resetGpuCapacity()
   open()
   if (!form.image) form.image = formOptions.defaultTrainingImage
@@ -254,7 +313,8 @@ function openCloneModal(record: TrainingJob) {
     timeoutSeconds: record.timeoutSeconds || 3600,
     finetuneType: finetuneOptions.value.some((o) => o.value === ft) ? ft : 'lora',
     baseModel: configValue(cfg, 'base_model'),
-    datasetId: configValue(cfg, 'dataset_id'),
+    datasetId: record.datasetId || configValue(cfg, 'dataset_id'),
+    datasetVersion: record.datasetVersion || configValue(cfg, 'dataset_version'),
     lr: configNumber(cfg, 'lr', 0.0002),
     epochs: configNumber(cfg, 'epochs', 3),
     batchSize: configNumber(cfg, 'batch_size', 8),
@@ -264,6 +324,9 @@ function openCloneModal(record: TrainingJob) {
     spot: Boolean(record.spot),
     checkpointS3Uri: record.checkpointS3Uri || '',
   })
+  advancedOpen.value = form.customConfig ? ['advanced'] : []
+  datasetVersions.value = []
+  if (form.datasetId) void loadDatasetVersions(form.datasetId, form.datasetVersion)
   resetGpuCapacity()
   void loadGpuCapacity()
 }
@@ -423,6 +486,12 @@ async function openMonitor(record: TrainingJob) {
     <a-table-column key="finetune" title="微调类型" :width="100">
       <template #default="{ record }">{{ finetuneTypeOf(record.config) }}</template>
     </a-table-column>
+    <a-table-column key="dataset" title="数据集" :width="170" ellipsis>
+      <template #default="{ record }">
+        <span v-if="record.datasetId">{{ record.datasetId }}<template v-if="record.datasetVersion"> · {{ record.datasetVersion }}</template></span>
+        <span v-else class="cell-muted">—</span>
+      </template>
+    </a-table-column>
     <a-table-column key="image" title="镜像" data-index="image" ellipsis />
     <a-table-column key="workers" title="Worker" data-index="workers" :width="90" />
     <a-table-column key="op" title="操作" :width="300" fixed="right">
@@ -478,13 +547,21 @@ async function openMonitor(record: TrainingJob) {
               </a-form-item>
             </a-col>
           </a-row>
-          <a-form-item label="训练镜像（可选择已有镜像或输入新镜像）">
+          <a-form-item label="训练镜像（默认 CPU 版；GPU 训练请选择 :gpu 镜像）">
             <a-auto-complete
               v-model:value="form.image"
               :options="imageOptions"
               :filter-option="filterLabelOption"
-              placeholder="选择已有训练镜像，或输入新镜像地址"
+              placeholder="默认 mini-ml-trainer:cpu；GPU 训练请选 mini-ml-trainer:gpu"
               style="width: 100%"
+            />
+            <a-alert
+              v-if="cpuImageSelected"
+              type="warning"
+              show-icon
+              style="margin-top: var(--space-2)"
+              message="已申请 GPU，但当前镜像为 CPU 版（默认 mini-ml-trainer:cpu）"
+              description="CPU 版 PyTorch 不会使用 GPU；请将训练镜像改为 mini-ml-trainer:gpu（或自备 CUDA 镜像）。"
             />
           </a-form-item>
           <a-row :gutter="12">
@@ -528,20 +605,36 @@ async function openMonitor(record: TrainingJob) {
           </a-row>
           <a-row :gutter="12">
             <a-col :span="12">
-              <a-form-item label="数据集（可搜索选择已注册数据集或输入路径）">
-                <a-auto-complete
+              <a-form-item label="数据集（来自「数据集管理」）">
+                <a-select
                   v-model:value="form.datasetId"
                   :options="datasetOptions"
-                  :filter-option="filterLabelOption"
                   :loading="candidatesLoading"
-                  placeholder="选择数据集，或输入 s3://bucket/dataset"
+                  show-search
+                  option-filter-prop="label"
+                  allow-clear
+                  placeholder="选择已上传的数据集（推荐）"
                   style="width: 100%"
                 />
-                <div class="field-hint" style="margin-top: 4px">数据集来自「数据集管理」已注册资源；下拉标签含最新版本。</div>
               </a-form-item>
             </a-col>
-            <a-col :span="12"><a-form-item label="每卡/超参 batch size"><a-input-number v-model:value="form.batchSize" :min="1" style="width: 100%" /></a-form-item></a-col>
+            <a-col :span="12">
+              <a-form-item label="数据集版本">
+                <a-select
+                  v-model:value="form.datasetVersion"
+                  :options="datasetVersionOptions"
+                  :loading="datasetVersionsLoading"
+                  :disabled="!form.datasetId"
+                  placeholder="选择数据集版本"
+                  style="width: 100%"
+                />
+                <div class="field-hint" style="margin-top: 4px">
+                  提交时后端自动解析该版本的对象路径与 SHA-256，并注入训练容器环境变量，无需填写 bucket/key。
+                </div>
+              </a-form-item>
+            </a-col>
           </a-row>
+          <a-form-item label="每卡/超参 batch size"><a-input-number v-model:value="form.batchSize" :min="1" style="width: 100%" /></a-form-item>
           <a-row :gutter="12">
             <a-col :span="8"><a-form-item label="学习率 (lr)"><a-input-number v-model:value="form.lr" :min="0.000001" :max="1" :step="0.0001" style="width: 100%" /></a-form-item></a-col>
             <a-col :span="8"><a-form-item label="Epochs"><a-input-number v-model:value="form.epochs" :min="1" :max="1000" style="width: 100%" /></a-form-item></a-col>
@@ -557,50 +650,46 @@ async function openMonitor(record: TrainingJob) {
               </a-form-item>
             </a-col>
           </a-row>
-          <a-row :gutter="12">
-            <a-col :span="8">
+          <a-collapse v-model:activeKey="advancedOpen" style="margin-top: var(--space-2)">
+            <a-collapse-panel key="advanced" header="高级配置（Checkpoint / Spot / 手动 YAML，一般无需修改）">
               <a-form-item label="Checkpoint 续训">
                 <a-switch v-model:checked="form.resume" checked-children="开启" un-checked-children="关闭" />
               </a-form-item>
-            </a-col>
-            <a-col :span="8">
               <a-form-item label="Spot 抢占式 GPU">
                 <a-switch v-model:checked="form.spot" checked-children="开启" un-checked-children="关闭" />
               </a-form-item>
-            </a-col>
-            <a-col :span="8">
-              <a-form-item label="Checkpoint S3 URI（可选择历史路径或输入）">
+              <a-form-item label="Checkpoint 地址（可选，历史路径）">
                 <a-auto-complete
                   v-model:value="form.checkpointS3Uri"
                   :options="checkpointOptions"
                   :filter-option="filterLabelOption"
-                  placeholder="s3://bucket/ckpt"
+                  placeholder="留空即可，平台自动管理"
                   style="width: 100%"
                 />
               </a-form-item>
-            </a-col>
-          </a-row>
-          <a-form-item label="训练配置">
-            <a-checkbox v-model:checked="form.customConfig">高级：手动编辑训练配置 YAML</a-checkbox>
-            <div class="field-hint" style="margin-top: 4px">
-              关闭时，提交会按上方微调类型、基座模型、数据集和超参数自动生成配置；开启后仅使用下方 YAML，上方微调参数不会写入配置。
-            </div>
-            <a-alert
-              v-if="form.customConfig"
-              type="warning"
-              show-icon
-              style="margin-top: var(--space-2)"
-              message="手动 YAML 模式已开启"
-              description="请确认 YAML 中的 lr、epochs、base_model 等与上方表单保持一致；自定义字段会原样提交。"
-            />
-            <a-textarea
-              v-if="form.customConfig"
-              v-model:value="form.config"
-              :rows="6"
-              class="config-textarea"
-              placeholder="finetune_type: lora&#10;base_model: Qwen/Qwen2.5-7B-Instruct&#10;lr: 0.0002"
-            />
-          </a-form-item>
+              <a-form-item label="训练配置">
+                <a-checkbox v-model:checked="form.customConfig">高级：手动编辑训练配置 YAML</a-checkbox>
+                <div class="field-hint" style="margin-top: 4px">
+                  关闭时，提交会按上方微调类型、基座模型、数据集和超参数自动生成配置；开启后仅使用下方 YAML，上方微调参数不会写入配置。
+                </div>
+                <a-alert
+                  v-if="form.customConfig"
+                  type="warning"
+                  show-icon
+                  style="margin-top: var(--space-2)"
+                  message="手动 YAML 模式已开启"
+                  description="请确认 YAML 中的 lr、epochs、base_model 等与上方表单保持一致；自定义字段会原样提交。"
+                />
+                <a-textarea
+                  v-if="form.customConfig"
+                  v-model:value="form.config"
+                  :rows="6"
+                  class="config-textarea"
+                  placeholder="finetune_type: lora&#10;base_model: Qwen/Qwen2.5-7B-Instruct&#10;lr: 0.0002"
+                />
+              </a-form-item>
+            </a-collapse-panel>
+          </a-collapse>
         </a-form>
       </FormModal>
 

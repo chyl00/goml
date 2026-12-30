@@ -1,0 +1,18 @@
+# Mini ML Platform 训练镜像（GPU/CUDA 版标签：mini-ml-trainer:gpu）
+# 构建：docker build -t mini-ml-trainer:gpu -f training/Dockerfile.gpu training/
+# 说明：默认训练镜像 mini-ml-trainer:cpu 仅含 CPU 版 PyTorch；申请 GPU 训练时必须显式使用本镜像。
+FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime
+
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+
+# 基础镜像已内置 CUDA 版 PyTorch，这里只安装训练脚本其余依赖（完整版 mlflow 提供 pytorch flavor）。
+COPY requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt
+
+COPY train.py ml_model.py ml_preprocess.py prepare_dataset.py config.example.yaml /app/
+WORKDIR /app
+
+ENTRYPOINT ["python", "/app/train.py"]
+CMD ["--config", "/app/config.example.yaml"]

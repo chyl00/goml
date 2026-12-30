@@ -23,6 +23,11 @@ type TrainingJob struct {
 	MLflowRunID        string            `json:"mlflowRunId"`
 	ModelName          string            `json:"modelName"`
 	ModelVersion       string            `json:"modelVersion"`
+	DatasetID          string            `json:"datasetId,omitempty"`
+	DatasetVersion     string            `json:"datasetVersion,omitempty"`
+	DatasetBucket      string            `json:"datasetBucket,omitempty"`
+	DatasetObjectKey   string            `json:"datasetObjectKey,omitempty"`
+	DatasetSHA256      string            `json:"datasetSha256,omitempty"`
 	Phase              Phase             `json:"phase"`
 	Attempt            int32             `json:"attempt"`
 	Message            string            `json:"message"`

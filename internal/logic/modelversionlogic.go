@@ -189,6 +189,37 @@ func (l *ModelVersionLogic) Archive(id string) (*model.ModelVersion, error) {
 	return l.svcCtx.Store.GetModelVersion(l.ctx, mv.ID)
 }
 
+// Delete 删除平台模型版本索引（不影响 MLflow 指标/注册状态）：
+//   - 仍被推理服务引用时拒绝删除，避免推理服务指向不存在的版本；
+//   - 归档到平台目录的本地权重随版本一起清理；外部 s3/http 权重引用不越权删除对象存储中的对象；
+//   - 数据库内联动清理消融基线引用、实验数据版本引用与谱系边。
+func (l *ModelVersionLogic) Delete(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("%w: id is required", ErrInvalidArgument)
+	}
+	mv, err := l.svcCtx.Store.GetModelVersion(l.ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := requireResourceWrite(l.ctx, l.svcCtx.Store, mv.CreatedBy, mv.ProjectID, "model version "+id); err != nil {
+		return err
+	}
+	refs, err := l.svcCtx.Store.CountInferenceServicesByModelVersion(l.ctx, mv.ID, mv.ModelName, mv.Version)
+	if err != nil {
+		return err
+	}
+	if refs > 0 {
+		return fmt.Errorf("%w: 模型版本 %s %s 仍被 %d 个推理服务引用，请先切换或删除推理服务", ErrConflict, mv.ModelName, mv.Version, refs)
+	}
+	if mv.ArchiveStatus == "archived" && mv.WeightArchivePath != "" {
+		if err := removeArchivedModelWeight(mv.WeightArchivePath); err != nil {
+			return err
+		}
+	}
+	return l.svcCtx.Store.DeleteModelVersion(l.ctx, mv.ID)
+}
+
 // ListAblationGroups 查询消融实验组摘要列表。
 func (l *ModelVersionLogic) ListAblationGroups(modelName string, limit int) ([]*types.AblationGroupResp, error) {
 	var (

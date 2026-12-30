@@ -82,6 +82,7 @@ type TrainingConfig struct {
 	CheckpointDir       string `yaml:"checkpointDir" json:"checkpointDir"`             // 本地 checkpoint 目录（AIP_CHECKPOINT_DIR）
 	StorageURI          string `yaml:"storageUri" json:"storageUri"`                   // Vertex AIP_STORAGE_URI（可选）
 	ModelBucket         string `yaml:"modelBucket" json:"modelBucket"`                 // 模型制品对象存储 bucket
+	DatasetBucket       string `yaml:"datasetBucket" json:"datasetBucket"`             // 数据集对象存储 bucket（默认 datasets）
 }
 
 // GatewayConfig 推理网关配置（阶段 C：统一鉴权 / 并发限制 / 超时 / 多厂商路由）
@@ -490,6 +491,7 @@ var envBindings = [][2]string{
 	{"training.checkpointDir", "TRAIN_CHECKPOINT_DIR"},
 	{"training.storageUri", "TRAIN_STORAGE_URI"},
 	{"training.modelBucket", "TRAIN_MODEL_BUCKET"},
+	{"training.datasetBucket", "TRAIN_DATASET_BUCKET"},
 	{"ai.assistModel", "AI_ASSIST_MODEL"},
 	{"ai.assistMaxTokens", "AI_ASSIST_MAX_TOKENS"},
 	{"ai.perUserRpm", "AI_PER_USER_RPM"},
@@ -566,7 +568,7 @@ func Load() (*Config, error) {
 	viper.SetDefault("minio.podEndpoint", "http://172.19.0.100:9000")
 	viper.SetDefault("minio.accessKey", "") // 凭证不得硬编码默认值：由 YAML/env（MINIO_ACCESS_KEY）注入
 	viper.SetDefault("minio.secretKey", "") // 凭证不得硬编码默认值：由 YAML/env（MINIO_SECRET_KEY）注入
-	viper.SetDefault("training.image", "mini-ml-trainer:latest")
+	viper.SetDefault("training.image", "mini-ml-trainer:cpu")
 	viper.SetDefault("training.experimentName", "ml-platform")
 	viper.SetDefault("ai.assistModel", "qwen-7b") // 免费 AI 辅助默认走 60 本地 vLLM（OpenAI 兼容）
 	viper.SetDefault("ai.allowedModels", []string{"qwen-7b"})
@@ -589,6 +591,7 @@ func Load() (*Config, error) {
 	viper.SetDefault("training.checkpointDir", "/opt/ml/checkpoints")
 	viper.SetDefault("training.storageUri", "")
 	viper.SetDefault("training.modelBucket", "models")
+	viper.SetDefault("training.datasetBucket", "datasets")
 	// 阶段 C：推理网关默认配置
 	viper.SetDefault("gateway.apiKeys", "")
 	viper.SetDefault("gateway.allowAnonymous", false)

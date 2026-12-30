@@ -144,6 +144,7 @@ func businessRoutes(svcCtx *svc.ServiceContext, authSvc *auth.Service) []rest.Ro
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/model-versions/ablation-groups", Handler: ModelVersionAblationGroupsHandler(svcCtx)},
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/model-versions/:id/archive", Handler: ModelVersionArchiveHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/model-versions/:id", Handler: ModelVersionGetHandler(svcCtx)},
+		{Method: http.MethodDelete, Path: constants.APIPrefix + "/model-versions/:id", Handler: ModelVersionDeleteHandler(svcCtx)},
 		// ---- M2：实验数据全链路关联 ----
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/experiment-data", Handler: ExperimentDataCreateHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/experiment-data", Handler: ExperimentDataListHandler(svcCtx)},

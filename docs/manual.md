@@ -30,7 +30,7 @@
 | 平台层 | 能力 | 对标 |
 |---|---|---|
 | **通用计算** | 容器化任务提交 → 队列 → K8s Job 执行 → 状态回写；8 态状态机 + 三层幂等 | AWS Batch |
-| **ML 训练** | 单卡/DDP 分布式训练（Gang 调度）、Checkpoint 续训、失败自动退避重试、MLflow 实验追踪、模型注册 | SageMaker Training |
+| **ML 训练** | 数据集+版本下拉直选（自动解析对象路径）、单卡/DDP 分布式训练（Gang 调度）、Checkpoint 续训、失败自动退避重试、MLflow 实验追踪、模型注册 | SageMaker Training |
 | **MaaS 推理** | OpenAI 兼容网关、多厂商路由、Canary 灰度自动门禁、熔断重试、语义缓存、API Key 配额、评测门禁、发布回滚 | OpenRouter / 百炼 |
 | **可观测** | Prometheus 指标 + Grafana 大盘 + OTel 追踪 + SLO 告警 | — |
 
@@ -115,11 +115,16 @@ curl -N http://localhost:8080/api/v1/tasks/task-001/logs
 
 ### 3.2 训练任务（阶段 B）
 
+主路径：先在「数据集」上传 JSONL/CSV 生成版本，再在「训练作业」表单直接下拉选择**数据集 + 版本**；后端自动解析对象路径并注入容器环境变量（无需填写 bucket/key）。默认镜像 `mini-ml-trainer:cpu` 为 CPU 版，GPU 训练请选择 `mini-ml-trainer:gpu`（界面会提示 CPU 镜像与 GPU 申请不匹配）。基础设施参数（Checkpoint/Spot/手动 YAML）折叠在「高级配置」中。
+
 ```bash
+# 也可用 API 直接传 datasetId + datasetVersion（不填 datasetVersion 取最新 ready 版本）
 curl -X POST http://localhost:8080/api/v1/training-jobs \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
-    "id": "train-001", "workers": 2, "experimentName": "ml-platform",
+    "id": "train-001", "workers": 1, "experimentName": "ml-platform",
     "modelName": "synthetic-digits-clf", "spot": false,
+    "image": "mini-ml-trainer:cpu",
+    "datasetId": "ds-demo", "datasetVersion": "v1",
     "config": "epochs: 2\nlr: 0.01\nhidden: 64\n"
   }'
 
@@ -166,7 +171,7 @@ curl -X POST http://localhost:8080/api/v1/inference/playground \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"model":"qwen-plus","messages":[{"role":"user","content":"hello"}]}'
 
-# F2 Quick Start——首次引导（3 步跑通第一个任务）
+# F2 Quick Start——首次引导（5 步北极星路径：上传数据→训练→对比实验→部署推理→API 调用）
 curl http://localhost:8080/api/v1/quickstart
 
 # F3 实时进度流——结构化 SSE（progress/loss/epoch/eta）
@@ -310,7 +315,7 @@ curl -X POST http://localhost:8080/api/v1/ai/assist \
 | 提交返回 422 | 响应 `message` 为字段校验错误 | 对照 [OpenAPI](openapi.yaml) schema 修正请求体 |
 | 返回 429 | `Retry-After` 头 | 并发分组满（任务）或 RPM/TPM/项目预算超限（网关），退避后重试 |
 | 任务卡 Pending | `GET /api/v1/tasks/:id` 看 message | Redis 挂时降级直发；K8s 不可用时平台停止派发，恢复后 5s 对账自动收敛 |
-| 训练 Pod 起不来 | 训练日志（`?rank=0`） | 常见：镜像未 `kind load`、MinIO/MLflow 静态 IP 不可达（`podEndpoint` 配置） |
+| 训练 Pod 起不来 | 训练日志（`?rank=0`） | 常见：训练镜像未在集群就绪（运维参考 `docs/platform-runbook.md`）、训练依赖服务不可达（`podEndpoint` 配置） |
 | 推理 503 | `GET /api/v1/llm/providers` 看 Healthy | 上游熔断中（自动重试 + 主备降级），或冷却期内的 Canary 回滚 |
 | 指标缺失 | Grafana 数据源 | Prometheus 抓 `GET /metrics`（生产需 Bearer Token `OBSERVABILITY_METRICS_TOKEN`；未配置时 fail-closed 403） |
 | 详细诊断 | [故障排查手册](troubleshooting.md) | 日志关键字 → 原因 → 处理黄金三件套 |

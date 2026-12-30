@@ -201,5 +201,44 @@ class EndToEndTrainingTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(tmp, "model", "model_bundle.pt")))
 
 
+class PlatformDatasetTest(unittest.TestCase):
+    def test_platform_dataset_env_downloads_jsonl_and_records_lineage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = base_config(tmp)
+            cfg["paths"]["output_dir"] = tmp
+            train_dir = os.path.join(tmp, "train-channel")
+            os.makedirs(train_dir)
+            cfg["dataset"]["local_path"] = train_dir
+            data = "\n".join(json.dumps({"x1": i, "x2": i * 2, "label": i % 2}) for i in range(6)) + "\n"
+            data_path = os.path.join(train_dir, "sample.jsonl")
+            with open(data_path, "w", encoding="utf-8") as f:
+                f.write(data)
+            sha = train.file_sha256(data_path)
+            env = clean_env(
+                DATASET_ID="ds-demo", DATASET_VERSION="v2", DATASET_BUCKET="datasets",
+                DATASET_KEY="projects/p/datasets/ds-demo/v2/sample.jsonl", DATASET_SHA256=sha,
+            )
+            with mock.patch.dict(os.environ, env, clear=True):
+                loaded = train.load_dataset(cfg, train.ObjectStore())
+            self.assertEqual(loaded["x_train"].shape[1], 2)
+            self.assertEqual(loaded["fingerprint"]["dataset_id"], "ds-demo")
+            self.assertEqual(loaded["fingerprint"]["dataset_version"], "v2")
+            self.assertEqual(loaded["fingerprint"]["file_sha256"], sha)
+            self.assertEqual(len(loaded["y_train"]) + len(loaded["y_val"]), 6)
+            # 校验和不匹配必须拒绝，避免加载损坏/错误版本数据
+            env["DATASET_SHA256"] = "0" * 64
+            with mock.patch.dict(os.environ, env, clear=True):
+                with self.assertRaises(RuntimeError):
+                    train.load_dataset(cfg, train.ObjectStore())
+
+    def test_tabular_dataset_requires_label_column(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "bad.csv")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("x1,x2\n1,2\n3,4\n")
+            with self.assertRaises(ValueError):
+                train._load_tabular_dataset(path)
+
+
 if __name__ == "__main__":
     unittest.main()

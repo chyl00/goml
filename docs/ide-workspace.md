@@ -300,7 +300,7 @@ ai:
 
 **POST `/api/v1/workspaces/:id/repos`**
 
-- 请求体：`{ "id": "repo-001", "name": "train-project", "description": "可选", "language": "python", "config": { "pythonVersion": "3.11", "dependencies": ["torch==2.11"], "env": { "CUDA_VISIBLE_DEVICES": "0" }, "gpu": "auto", "image": "mini-ml-trainer:latest" } }`
+- 请求体：`{ "id": "repo-001", "name": "train-project", "description": "可选", "language": "python", "config": { "pythonVersion": "3.11", "dependencies": ["torch==2.11"], "env": { "CUDA_VISIBLE_DEVICES": "0" }, "gpu": "auto", "image": "mini-ml-trainer:cpu" } }`
 - `id`、`name` 必填；`id` 幂等：同空间重复创建返回既有仓库，已属于其他空间返回 `422`；同空间重名返回 `422`；`language` 缺省为 `python`。
 - 响应 `201`：`RepositoryResp { id, workspaceId, name, description, language, config, createdAt, updatedAt }`。
 
@@ -441,7 +441,7 @@ ai:
   "modelWeight": "models/gprnet/best.pt",
   "params": { "lr": 0.001, "epochs": 10, "batch_size": 16, "command": "python train.py" },
   "envConfig": {
-    "image": "mini-ml-trainer:latest", "workers": 1, "gpuPerWorker": 1,
+    "image": "mini-ml-trainer:gpu", "workers": 1, "gpuPerWorker": 1,
     "timeoutSeconds": 3600, "experimentName": "gprnet-abl",
     "env": { "CUDA_VISIBLE_DEVICES": "0" }
   }

@@ -241,6 +241,8 @@ type SubmitTrainingReq struct {
 	CheckpointS3URI string            `json:"checkpointS3Uri,optional"` // 可选：指定续训 checkpoint
 	ExperimentName  string            `json:"experimentName,optional"`  // 可选：MLflow 实验名
 	ModelName       string            `json:"modelName,optional"`       // 可选：非空时自动注册模型
+	DatasetID       string            `json:"datasetId,optional"`       // 可选：已注册数据集 ID（也兼容 config.dataset_id）
+	DatasetVersion  string            `json:"datasetVersion,optional"`  // 可选：数据集版本（空 = 最新 ready 版本）
 	Submitter       string            `json:"submitter,optional"`       // 可选：提交人
 }
 
@@ -272,6 +274,11 @@ type TrainingJobResp struct {
 	MLflowRunID        string            `json:"mlflowRunId,omitempty"`
 	ModelName          string            `json:"modelName,omitempty"`
 	ModelVersion       string            `json:"modelVersion,omitempty"`
+	DatasetID          string            `json:"datasetId,omitempty"`
+	DatasetVersion     string            `json:"datasetVersion,omitempty"`
+	DatasetBucket      string            `json:"datasetBucket,omitempty"`
+	DatasetObjectKey   string            `json:"datasetObjectKey,omitempty"`
+	DatasetSHA256      string            `json:"datasetSha256,omitempty"`
 	Phase              string            `json:"phase"`
 	Attempt            int32             `json:"attempt"`
 	Message            string            `json:"message"`
@@ -746,11 +753,11 @@ type FavoriteResp struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-// ---- F2：Quick Start 向导（3 步上手）----
+// ---- F2：Quick Start 向导（5 步北极星主路径）----
 
-// QuickStartReq GET /api/v1/quickstart —— action 指定要查看的步骤（create-task/training/inference）
+// QuickStartReq GET /api/v1/quickstart —— action 指定要查看的步骤（upload-dataset/training/compare-experiment/deploy-inference/api-call）
 type QuickStartReq struct {
-	Action string `form:"action"` // 可选：create-task | training | inference（空 = 返回全部步骤）
+	Action string `form:"action"` // 可选：upload-dataset | training | compare-experiment | deploy-inference | api-call（空 = 返回全部步骤）
 }
 
 // QuickStartResp Quick Start 向导响应
@@ -760,10 +767,11 @@ type QuickStartResp struct {
 
 // QuickStartStep 单个向导步骤
 type QuickStartStep struct {
-	Action      string `json:"action"`      // 步骤标识（create-task/training/inference）
-	Title       string `json:"title"`       // 步骤标题
-	Message     string `json:"message"`     // 步骤说明
-	ExampleSpec any    `json:"exampleSpec"` // 该步骤的示例 spec（JSON）
+	Action      string `json:"action"`          // 步骤标识（upload-dataset/training/compare-experiment/deploy-inference/api-call）
+	Title       string `json:"title"`           // 步骤标题
+	Message     string `json:"message"`         // 步骤说明
+	Route       string `json:"route,omitempty"` // 前端可跳转的页面路由
+	ExampleSpec any    `json:"exampleSpec"`     // 该步骤的示例 spec（JSON）
 }
 
 // ---- F3：实时进度流（结构化 SSE）----

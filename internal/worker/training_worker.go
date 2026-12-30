@@ -62,6 +62,22 @@ func trainingPodEnv(cfg *config.Config, t *model.TrainingJob) map[string]string 
 	if cfg.Training.StorageURI != "" {
 		env["AIP_STORAGE_URI"] = cfg.Training.StorageURI
 	}
+	// P0-1：平台已解析的数据集版本快照注入容器，训练脚本/自定义代码直接读取对象路径，无需手填 bucket/key。
+	if t.DatasetID != "" && t.DatasetObjectKey != "" {
+		bucket := t.DatasetBucket
+		if bucket == "" {
+			bucket = cfg.Training.DatasetBucket
+		}
+		if bucket == "" {
+			bucket = "datasets"
+		}
+		env["DATASET_ID"] = t.DatasetID
+		env["DATASET_VERSION"] = t.DatasetVersion
+		env["DATASET_BUCKET"] = bucket
+		env["DATASET_KEY"] = t.DatasetObjectKey
+		env["DATASET_SHA256"] = t.DatasetSHA256
+		env["DATASET_S3_URI"] = "s3://" + bucket + "/" + t.DatasetObjectKey
+	}
 	return env
 }
 

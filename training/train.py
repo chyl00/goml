@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import signal
@@ -59,6 +60,8 @@ except ImportError:  # pragma: no cover - 可选依赖
     ModelSignature = None
 
 REQUIRED_TOP_KEYS = ("seed", "epochs", "batch_size", "lr", "hidden", "device", "dataset", "checkpoint", "mlflow", "model", "paths")
+DEFAULT_CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.example.yaml")
+DATASET_LABEL_COLUMNS = ("label", "target", "y", "class")
 RESUME_EXIT_CODE = 143
 
 
@@ -191,7 +194,14 @@ def load_config(path: str) -> dict[str, Any]:
         raw = yaml.safe_load(f) or {}
     if not isinstance(raw, dict):
         raise ValueError("training config root must be a mapping")
-    cfg = deep_merge({}, raw)
+    # 平台训练表单只提交微调相关字段；缺失的结构化段落用镜像内置示例默认值补齐。
+    defaults: dict[str, Any] = {}
+    if os.path.isfile(DEFAULT_CONFIG_FILE):
+        with open(DEFAULT_CONFIG_FILE, "r", encoding="utf-8") as f:
+            loaded_defaults = yaml.safe_load(f) or {}
+        if isinstance(loaded_defaults, dict):
+            defaults = loaded_defaults
+    cfg = deep_merge(defaults, raw)
 
     # SageMaker 超参：支持标准 SM_HP_<NAME> 环境变量与平台生成的 SM_HYPERPARAMETERS 文件
     sm_hp_env: dict[str, Any] = {}
@@ -334,21 +344,139 @@ def _load_npz_dataset(path: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np
     return data["x_train"], data["y_train"], data["x_val"], data["y_val"]
 
 
+def _iter_tabular_rows(path: str):
+    """读取平台上传的 JSONL / CSV 行（返回 (dict 行, 行号)）。"""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".jsonl":
+        with open(path, "r", encoding="utf-8") as f:
+            for lineno, line in enumerate(f, start=1):
+                line = line.strip()
+                if not line:
+                    continue
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError(f"dataset row {lineno} must be a JSON object")
+                yield row, lineno
+        return
+    if ext == ".csv":
+        with open(path, "r", encoding="utf-8", newline="") as f:
+            reader = csv.DictReader(f)
+            if not reader.fieldnames:
+                raise ValueError(f"dataset {path} has no header")
+            for lineno, row in enumerate(reader, start=2):
+                yield dict(row), lineno
+        return
+    raise ValueError(f"unsupported dataset format {ext or '<none>'} (support .npz/.jsonl/.csv)")
+
+
+def _parse_label(value: Any, label_map: dict[str, int]) -> int:
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (int, np.integer)):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        if float(value).is_integer():
+            return int(value)
+        raise ValueError(f"label value {value!r} is not an integer")
+    text = str(value).strip()
+    try:
+        return int(text)
+    except ValueError:
+        if text not in label_map:
+            label_map[text] = len(label_map)
+        return label_map[text]
+
+
+def _load_tabular_dataset(path: str, seed: int = 42) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """把带标签的 JSONL/CSV 转为数值特征矩阵；自动跳过非数值列，标签列支持 label/target/y/class。"""
+    rows = list(_iter_tabular_rows(path))
+    if len(rows) < 2:
+        raise ValueError(f"tabular dataset {path} must contain at least 2 rows")
+    first = rows[0][0]
+    label_col = next((c for c in DATASET_LABEL_COLUMNS if c in first), "")
+    if not label_col:
+        raise ValueError(f"tabular dataset {path} must include a label column (label/target/y/class)")
+
+    def is_number(raw: Any) -> bool:
+        if isinstance(raw, bool) or raw is None:
+            return False
+        try:
+            float(raw)
+            return True
+        except (TypeError, ValueError):
+            return False
+
+    feature_cols = [c for c in first.keys() if c != label_col and all(is_number(row.get(c)) for row in rows)]
+    if not feature_cols:
+        raise ValueError(f"tabular dataset {path} has no numeric feature columns besides {label_col!r}")
+    features = np.asarray([[float(row.get(c)) for c in feature_cols] for row in rows], dtype=np.float32)
+    label_map: dict[str, int] = {}
+    labels = np.asarray([_parse_label(row.get(label_col), label_map) for row in rows], dtype=np.int64)
+    rng = np.random.default_rng(seed)
+    order = rng.permutation(len(labels))
+    val_count = max(1, int(round(len(labels) * 0.2)))
+    if len(labels) - val_count < 1:
+        val_count = 1
+    val_idx, train_idx = order[:val_count], order[val_count:]
+    return features[train_idx], labels[train_idx], features[val_idx], labels[val_idx]
+
+
+def _load_dataset_file(path: str, seed: int = 42) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".npz":
+        return _load_npz_dataset(path)
+    if ext in (".jsonl", ".csv"):
+        return _load_tabular_dataset(path, seed=seed)
+    raise ValueError(f"unsupported dataset file format: {path} (support .npz/.jsonl/.csv)")
+
+
+def _platform_dataset_destination(local_path: str, key: str, cfg: dict) -> str:
+    """把平台数据集对象落到本地文件：通道目录/空路径自动拼接对象文件名。"""
+    filename = os.path.basename(key) or "dataset"
+    text = (local_path or "").strip()
+    if not text:
+        base = (cfg.get("paths") or {}).get("output_dir") or tempfile.gettempdir()
+        text = os.path.join(base, "dataset")
+    if os.path.isdir(text) or text.endswith(os.sep) or not os.path.splitext(text)[1]:
+        return os.path.join(text, filename)
+    return text
+
+
 def load_dataset(cfg: dict, store: ObjectStore):
-    """按配置加载数据集：MinIO → 本地缓存 → 合成数据兜底，并生成数据集指纹。"""
+    """按配置加载数据集：平台数据集环境变量 / MinIO / 本地缓存 / 合成数据兜底，并生成数据集指纹。"""
     ds = cfg["dataset"]
     source = ds.get("source", "auto")
     local_path = ds.get("local_path") or ""
     x_train = y_train = x_val = y_val = None
     source_desc = "synthetic"
     dataset_file_sha = ""
+    dataset_version = os.environ.get("DATASET_VERSION", "").strip()
+    dataset_id = os.environ.get("DATASET_ID", "").strip()
+    dataset_object_key = os.environ.get("DATASET_KEY", "").strip()
 
-    if source in ("auto", "minio", "local") and local_path:
-        ok = os.path.exists(local_path)
+    platform_bucket = os.environ.get("DATASET_BUCKET", "").strip()
+    platform_key = os.environ.get("DATASET_KEY", "").strip()
+    platform_sha = os.environ.get("DATASET_SHA256", "").strip()
+    if platform_bucket and platform_key:
+        dest = _platform_dataset_destination(local_path, platform_key, cfg)
+        ok = os.path.isfile(dest)
+        if not ok and store.enabled:
+            ok = store.download(platform_bucket, platform_key, dest)
+        if not ok:
+            raise RuntimeError(f"failed to download platform dataset s3://{platform_bucket}/{platform_key}")
+        actual_sha = file_sha256(dest)
+        if platform_sha and actual_sha != platform_sha:
+            raise RuntimeError(f"dataset checksum mismatch: expected {platform_sha}, got {actual_sha}")
+        x_train, y_train, x_val, y_val = _load_dataset_file(dest, seed=int(cfg.get("seed", 42)))
+        dataset_file_sha = actual_sha
+        source_desc = f"platform:s3://{platform_bucket}/{platform_key}"
+        print(f"[train] dataset loaded from {dest}: train={len(y_train)} val={len(y_val)}", flush=True)
+    elif source in ("auto", "minio", "local") and local_path:
+        ok = os.path.isfile(local_path)
         if not ok and source in ("auto", "minio") and store.enabled and ds.get("bucket") and ds.get("key"):
             ok = store.download(ds["bucket"], ds["key"], local_path)
         if ok:
-            x_train, y_train, x_val, y_val = _load_npz_dataset(local_path)
+            x_train, y_train, x_val, y_val = _load_dataset_file(local_path, seed=int(cfg.get("seed", 42)))
             dataset_file_sha = file_sha256(local_path)
             source_desc = f"local:{local_path}"
             print(f"[train] dataset loaded from {local_path}: train={len(y_train)} val={len(y_val)}", flush=True)
@@ -366,7 +494,7 @@ def load_dataset(cfg: dict, store: ObjectStore):
         print(f"[train] synthetic dataset: train={len(y_train)} val={len(y_val)}", flush=True)
 
     val_path = ds.get("val_local_path") or ""
-    if val_path and os.path.isfile(val_path):
+    if val_path and os.path.isfile(val_path) and os.path.splitext(val_path)[1].lower() == ".npz":
         data = np.load(val_path)
         if "x_val" in data.files and "y_val" in data.files:
             x_val, y_val = data["x_val"], data["y_val"]
@@ -385,6 +513,10 @@ def load_dataset(cfg: dict, store: ObjectStore):
         "name": ds.get("name", "dataset"),
         "source": source_desc,
         "file_sha256": dataset_file_sha,
+        "format": os.path.splitext(dataset_object_key or "")[1].lstrip(".") or ds.get("format", ""),
+        "dataset_id": dataset_id,
+        "dataset_version": dataset_version,
+        "object_key": dataset_object_key,
     })
     return {
         "x_train": x_train, "y_train": y_train,
@@ -525,6 +657,12 @@ class Tracker:
         self._safe_tag("dataset_hash", digest)
         self._safe_tag("dataset_file_sha256", fingerprint.get("file_sha256", ""))
         self._safe_tag("dataset_source", fingerprint.get("source", ""))
+        if fingerprint.get("dataset_id"):
+            self._safe_tag("dataset_id", fingerprint.get("dataset_id", ""))
+        if fingerprint.get("dataset_version"):
+            self._safe_tag("dataset_version", fingerprint.get("dataset_version", ""))
+        if fingerprint.get("object_key"):
+            self._safe_tag("dataset_object_key", fingerprint.get("object_key", ""))
         try:
             dataset = mlflow.data.from_numpy(
                 x_train, targets=y_train,

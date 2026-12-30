@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
-import { CopyOutlined, ReloadOutlined, RocketOutlined } from '@ant-design/icons-vue'
+import { useRouter } from 'vue-router'
+import { ArrowRightOutlined, CopyOutlined, ReloadOutlined, RocketOutlined } from '@ant-design/icons-vue'
 import { apiGet } from '@/shared/api/endpoints'
 import type { QuickStartStep } from '@/shared/types'
 import { useAsyncData } from '@/shared/composables/useAsyncData'
@@ -16,6 +17,7 @@ const { data, loading, error, reload } = useAsyncData(
   { notify: false },
 )
 
+const router = useRouter()
 const steps = computed(() => data.value.steps)
 
 function stepDesc(s: QuickStartStep): string {
@@ -52,7 +54,7 @@ onMounted(() => reload())
     <header class="qs-header">
       <div class="qs-heading">
         <h1 id="quickstart-title" class="qs-title"><RocketOutlined aria-hidden="true" /> 快速上手</h1>
-        <p class="qs-sub">从注册模型版本、上传数据集到发布在线推理服务，按引导快速跑通第一个 MaaS 工作流。</p>
+        <p class="qs-sub">5 步跑通核心闭环：上传数据集 → 发起训练 → 对比实验 → 一键部署推理 → API 调用。</p>
       </div>
       <a-button :loading="loading" @click="reload()">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
@@ -82,6 +84,9 @@ onMounted(() => reload())
             <div class="qs-step-title-row">
               <h2 class="qs-step-title">{{ s.title }}</h2>
               <code v-if="s.action" class="qs-step-action">{{ s.action }}</code>
+              <a-button v-if="s.route" size="small" type="link" class="qs-step-go" @click="router.push(s.route)">
+                前往操作 <ArrowRightOutlined aria-hidden="true" />
+              </a-button>
             </div>
             <p v-if="stepDesc(s)" class="qs-step-desc">{{ stepDesc(s) }}</p>
           </div>

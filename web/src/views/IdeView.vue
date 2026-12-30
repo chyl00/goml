@@ -858,7 +858,7 @@ const runForm = reactive({
   epochs: undefined as number | undefined,
   batchSize: undefined as number | undefined,
   extraParams: '{}',
-  image: 'mini-ml-trainer:latest',
+  image: 'mini-ml-trainer:cpu',
   workers: 1,
   gpuPerWorker: 0,
   timeoutSeconds: 3600,

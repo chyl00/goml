@@ -735,6 +735,13 @@ func buildExperimentLaunch(er *model.ExperimentRun, repo *model.Repository, snap
 		ModelName:      modelName,
 		Submitter:      author,
 	}
+	// 仓库 config.yaml 中的 dataset_id/dataset_version 同样走平台数据集解析与容器环境变量注入。
+	if v, ok := params["dataset_id"]; ok {
+		req.DatasetID = strings.TrimSpace(fmt.Sprint(v))
+	}
+	if v, ok := params["dataset_version"]; ok {
+		req.DatasetVersion = strings.TrimSpace(fmt.Sprint(v))
+	}
 	if v, ok := envCfg["spot"].(bool); ok {
 		req.Spot = v
 	}

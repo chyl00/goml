@@ -151,6 +151,15 @@ func (l *TrainingLogic) Submit(req *types.SubmitTrainingReq) (*types.TrainingJob
 			return nil, 422, err
 		}
 	}
+	// P0-1：训练提交表单/请求指定数据集与版本后，后端解析对象路径并固化快照，容器由 worker 注入环境变量。
+	datasetSnapshot, err := resolveTrainingDataset(l.ctx, l.svcCtx, cfg, req.DatasetID, req.DatasetVersion)
+	if err != nil {
+		status := 422
+		if errors.Is(err, ErrForbidden) || errors.Is(err, ErrUnauthorized) {
+			status = 403
+		}
+		return nil, status, err
+	}
 
 	// MLflow：预创建实验与 Run，Run ID 注入训练 Pod，实现平台任务 ↔ 实验追踪关联
 	expID, runID := "", ""
@@ -171,10 +180,20 @@ func (l *TrainingLogic) Submit(req *types.SubmitTrainingReq) (*types.TrainingJob
 				"experiment_name": req.ExperimentName,
 			}
 			// 把微调类型/基座/数据集写入 MLflow tags，便于按微调协议筛选与对比 Run。
-			for _, key := range []string{"finetune_type", "base_model", "dataset_id"} {
+			for _, key := range []string{"finetune_type", "base_model", "dataset_id", "dataset_version"} {
 				if v, ok := cfg[key]; ok && fmt.Sprint(v) != "" {
 					tags[key] = fmt.Sprint(v)
 				}
+			}
+			if datasetSnapshot != nil {
+				tags["dataset_id"] = datasetSnapshot.ID
+				tags["dataset_version"] = datasetSnapshot.Version
+			}
+			if req.ModelName != "" {
+				tags["model_name"] = req.ModelName
+			}
+			if req.Image != "" {
+				tags["training_image"] = req.Image
 			}
 			id, err := l.svcCtx.MLflow.CreateRun(l.ctx, expID, runName, tags)
 			if err != nil {
@@ -203,6 +222,11 @@ func (l *TrainingLogic) Submit(req *types.SubmitTrainingReq) (*types.TrainingJob
 		MLflowExperimentID: expID,
 		MLflowRunID:        runID,
 		ModelName:          req.ModelName,
+		DatasetID:          datasetSnapshotField(datasetSnapshot, func(d *trainingDatasetSnapshot) string { return d.ID }),
+		DatasetVersion:     datasetSnapshotField(datasetSnapshot, func(d *trainingDatasetSnapshot) string { return d.Version }),
+		DatasetBucket:      datasetSnapshotField(datasetSnapshot, func(d *trainingDatasetSnapshot) string { return d.Bucket }),
+		DatasetObjectKey:   datasetSnapshotField(datasetSnapshot, func(d *trainingDatasetSnapshot) string { return d.ObjectKey }),
+		DatasetSHA256:      datasetSnapshotField(datasetSnapshot, func(d *trainingDatasetSnapshot) string { return d.SHA256 }),
 		Phase:              model.PhasePending,
 		Submitter:          req.Submitter,
 	}
@@ -662,6 +686,8 @@ func convertTrainingJob(t *model.TrainingJob) *types.TrainingJobResp {
 		Resume: t.Resume, Spot: t.Spot, CheckpointS3URI: t.CheckpointS3URI,
 		ExperimentName: t.ExperimentName, MLflowExperimentID: t.MLflowExperimentID,
 		MLflowRunID: t.MLflowRunID, ModelName: t.ModelName, ModelVersion: t.ModelVersion,
+		DatasetID: t.DatasetID, DatasetVersion: t.DatasetVersion, DatasetBucket: t.DatasetBucket,
+		DatasetObjectKey: t.DatasetObjectKey, DatasetSHA256: t.DatasetSHA256,
 		Phase: string(t.Phase), Attempt: t.Attempt, Message: t.Message, JobName: t.JobName,
 		CancelRequested: t.CancelRequested,
 		Submitter:       t.Submitter, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
@@ -728,6 +754,8 @@ func (l *TrainingLogic) Clone(req *types.CloneTrainingReq) (*types.TrainingJobRe
 		CheckpointS3URI: src.CheckpointS3URI,
 		ExperimentName:  src.ExperimentName,
 		ModelName:       src.ModelName,
+		DatasetID:       src.DatasetID,
+		DatasetVersion:  src.DatasetVersion,
 		Submitter:       src.Submitter,
 	}
 	// 覆盖 overrides 中的字段
@@ -762,6 +790,12 @@ func (l *TrainingLogic) Clone(req *types.CloneTrainingReq) (*types.TrainingJobRe
 		if v, ok := req.Overrides["modelName"]; ok {
 			newReq.ModelName = toString(v)
 		}
+		if v, ok := req.Overrides["datasetId"]; ok {
+			newReq.DatasetID = toString(v)
+		}
+		if v, ok := req.Overrides["datasetVersion"]; ok {
+			newReq.DatasetVersion = toString(v)
+		}
 	}
 	return l.Submit(newReq)
 }
@@ -793,4 +827,12 @@ func toStrSlice(v any) []string {
 		return out
 	}
 	return nil
+}
+
+// datasetSnapshotField 安全读取可为空的数据集快照字段。
+func datasetSnapshotField(d *trainingDatasetSnapshot, pick func(*trainingDatasetSnapshot) string) string {
+	if d == nil {
+		return ""
+	}
+	return pick(d)
 }

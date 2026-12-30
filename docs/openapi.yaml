@@ -2556,12 +2556,15 @@ components:
           type: string
         message:
           type: string
+        route:
+          type: string
         title:
           type: string
       required:
       - action
       - exampleSpec
       - message
+      - route
       - title
       type: object
     RegisterModelReq:
@@ -2944,6 +2947,10 @@ components:
           type: array
         config:
           type: string
+        datasetId:
+          type: string
+        datasetVersion:
+          type: string
         experimentName:
           type: string
         gpuPerWorker:
@@ -3226,6 +3233,16 @@ components:
         createdAt:
           format: date-time
           type: string
+        datasetBucket:
+          type: string
+        datasetId:
+          type: string
+        datasetObjectKey:
+          type: string
+        datasetSha256:
+          type: string
+        datasetVersion:
+          type: string
         diagnosis:
           $ref: '#/components/schemas/TrainingDiagnosis'
         experimentName:
@@ -3280,6 +3297,11 @@ components:
       - command
       - config
       - createdAt
+      - datasetBucket
+      - datasetId
+      - datasetObjectKey
+      - datasetSha256
+      - datasetVersion
       - diagnosis
       - experimentName
       - gpuPerWorker
@@ -7111,6 +7133,48 @@ paths:
       tags:
       - model-versions
   /api/v1/model-versions/{id}:
+    delete:
+      operationId: delete_api_v1_model-versions_id
+      parameters:
+      - description: Bearer <JWT>（viewer/submit 角色）
+        in: header
+        name: Authorization
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  code:
+                    type: integer
+                  data:
+                    additionalProperties:
+                      type: boolean
+                    type: object
+                  msg:
+                    type: string
+                required:
+                - code
+                - data
+                type: object
+          description: 成功
+        "401":
+          description: 未认证 / token 过期
+        "403":
+          description: 权限不足
+        "422":
+          description: 请求参数校验失败
+      summary: 删除平台模型版本并联动清理归档权重/血缘引用
+      tags:
+      - model-versions
     get:
       operationId: get_api_v1_model-versions_id
       parameters:

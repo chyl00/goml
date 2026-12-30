@@ -53,6 +53,10 @@ func (f *fakeDatasetStore) ListDatasetsScoped(_ context.Context, _, _ string, _,
 	return out, nil
 }
 
+func (f *fakeDatasetStore) HasActiveTrainingJobsByDataset(_ context.Context, _ string) (bool, error) {
+	return false, nil
+}
+
 func (f *fakeDatasetStore) DeleteDataset(_ context.Context, id string) error {
 	delete(f.datasets, id)
 	delete(f.versions, id)

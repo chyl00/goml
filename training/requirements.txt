@@ -1,5 +1,5 @@
-# Mini ML Platform 训练镜像依赖（CPU 版 PyTorch，GPU 环境可替换为 CUDA wheel）
-# torch 需从官方 CPU index 安装：--index-url https://download.pytorch.org/whl/cpu
+# Mini ML Platform 训练镜像公共依赖（PyTorch 由 Dockerfile / Dockerfile.gpu 分别安装 CPU/CUDA wheel）
+# 完整版 mlflow==2.17.2 提供 tracking、Registry 与 pytorch flavor（train.py 的 mlflow.pytorch.log_model 依赖）。
 numpy==1.26.4
 pyyaml==6.0.2
 boto3==1.35.36

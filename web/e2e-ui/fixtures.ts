@@ -34,7 +34,7 @@ const commit = {
 const run = {
   id: 'run-1', repoId: 'repo-1', commitHash: 'abc123def456', type: 'training', modelWeight: 'weights/best.pt',
   params: { name: 'gprnet-abl-lr', lr: 0.001, epochs: 10, batch_size: 16 },
-  envConfig: { image: 'mini-ml-trainer:latest', workers: 1, gpuPerWorker: 1, timeoutSeconds: 3600 },
+  envConfig: { image: 'mini-ml-trainer:cpu', workers: 1, gpuPerWorker: 1, timeoutSeconds: 3600 },
   trainingJobId: 'train-ide-run-1', status: 'running', result: { command: 'python src/train.py', jobPhase: 'Running' },
   createdAt: NOW, updatedAt: NOW,
 }

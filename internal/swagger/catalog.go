@@ -143,6 +143,7 @@ var Catalog = []Route{
 	{Method: "GET", Path: "/api/v1/model-versions/ablation-groups", Summary: "消融实验组摘要列表", Resp: reflect.TypeOf([]types.AblationGroupResp{}), Role: "viewer"},
 	{Method: "POST", Path: "/api/v1/model-versions/:id/archive", Summary: "重新归档模型权重", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.ModelVersionResp)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/model-versions/:id", Summary: "查模型版本详情", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.ModelVersionResp)(nil)), Role: "viewer"},
+	{Method: "DELETE", Path: "/api/v1/model-versions/:id", Summary: "删除平台模型版本并联动清理归档权重/血缘引用", Req: tp((*types.GetReq)(nil)), Resp: reflect.TypeOf(map[string]bool{}), Role: "submit"},
 	{Method: "POST", Path: "/api/v1/experiment-data", Summary: "创建实验数据", Req: tp((*types.CreateExperimentDataReq)(nil)), Resp: tp((*types.ExperimentDataResp)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/experiment-data", Summary: "列出实验数据", Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/experiment-data/by-model", Summary: "按模型查实验数据", Role: "viewer"},

@@ -150,6 +150,7 @@ var RoleTable = auth.RoleTable{
 	"GET /api/v1/model-versions/ablation-groups": {"viewer"},
 	"POST /api/v1/model-versions/:id/archive":    {"submit"},
 	"GET /api/v1/model-versions/:id":             {"viewer"},
+	"DELETE /api/v1/model-versions/:id":          {"submit"},
 	// ---- M2：实验数据全链路关联 ----
 	"POST /api/v1/experiment-data":            {"submit"},
 	"GET /api/v1/experiment-data":             {"viewer"},

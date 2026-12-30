@@ -76,7 +76,7 @@ minio:
 
 # 训练工作负载默认值
 training:
-  image: "mini-ml-trainer:latest" # 默认训练镜像（须先 kind load docker-image）
+  image: "mini-ml-trainer:cpu" # 默认 CPU 训练镜像；GPU 训练请显式选择 mini-ml-trainer:gpu
   namespace: "" # 空 = 复用 k8s.namespace
   timeoutSeconds: 3600
   defaultBackoffLimit: 2
@@ -88,6 +88,7 @@ training:
   checkpointDir: "/opt/ml/checkpoints" # AIP_CHECKPOINT_DIR
   storageUri: "" # AIP_STORAGE_URI（Vertex 可选）
   modelBucket: "models" # 模型制品对象存储 bucket
+  datasetBucket: "datasets" # 数据集对象存储 bucket（平台提交时自动解析数据集版本对象路径）
 
 # 阶段 C：推理网关（OpenAI 兼容入口 /v1/*）
 gateway:

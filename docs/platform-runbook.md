@@ -240,7 +240,8 @@ curl -fsS http://100.74.90.37:8088/web/ >/dev/null && echo "web ok"
 
 ```bash
 # 训练镜像（构建上下文必须是 training/，与既有 Makefile/部署约定一致）
-docker build -f training/Dockerfile -t mini-ml-trainer:latest training/
+docker build -f training/Dockerfile -t mini-ml-trainer:cpu training/
+docker build -f training/Dockerfile.gpu -t mini-ml-trainer:gpu training/
 
 # 模型推理镜像（构建上下文为仓库根目录）
 docker build -f inference/Dockerfile.model -t mini-ml-model-server:latest .
@@ -314,7 +315,8 @@ curl -fsS http://127.0.0.1:5000/api/2.0/mlflow/experiments/search?max_results=10
 # 在 mlflow UI 核对 Run 的 dataset_hash/code_version/staged 指标与 Model Version Signature
 
 # V-02 镜像真实构建
-docker build -f training/Dockerfile -t mini-ml-trainer:latest training/
+docker build -f training/Dockerfile -t mini-ml-trainer:cpu training/
+docker build -f training/Dockerfile.gpu -t mini-ml-trainer:gpu training/
 docker build -f inference/Dockerfile.model -t mini-ml-model-server:latest .
 
 # V-03 kind/K8s 提交训练与推理服务，检查：

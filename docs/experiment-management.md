@@ -4,6 +4,8 @@
 
 本模块解决研究生日常实验中的三大核心痛点：**版本迭代混乱、权重难以追溯、变量控制困难**，并补齐**实验数据全链路血缘、反向查询与真实归档导出**能力。
 
+> 事实源分工与删除联动清理约定见 [模型、权重与数据集：单一事实源与删除清理约定](asset-sources.md)：MLflow 管指标与注册状态，MinIO 管物理权重/数据集对象，平台 DB 管权限、版本索引与血缘。
+
 ---
 
 ## 1. 模块总览
@@ -190,6 +192,7 @@ experiment-data/<数据版本>/
 | POST | `/model-versions` | 注册模型版本（自动 ID/版本/归档/消融差异） |
 | GET | `/model-versions` | 多维筛选模型版本列表 |
 | GET | `/model-versions/:id` | 模型版本详情（兼容 `?id=`） |
+| DELETE | `/model-versions/:id` | 删除平台模型版本（被推理服务引用时 409；联动清理归档权重、基线/血缘引用） |
 | GET | `/model-versions/compare` | 消融实验组对比（`group` 必填） |
 | GET | `/model-versions/ablation-groups` | 消融实验组摘要列表 |
 | POST | `/model-versions/:id/archive` | 重新归档指定版本权重 |
@@ -472,7 +475,8 @@ GET /api/v1/exports/:id/download
    系统默认以组内最早创建的版本为基线；如需显式指定，可在创建版本 API 中传 `baselineVersionId`。对比接口始终按组内最早版本计算基线对比，`baselineVersionId` 字段保存了各版本记录的基线关系，便于追溯。
 
 7. **数据/模型版本可以删除或修改吗？**
-   当前模块聚焦“追加式”版本追溯：不提供删除接口，避免破坏已有实验血缘与导出记录。如需更正元数据，建议注册新版本并在说明中标注修订原因。
+   数据集版本为追加式不可变快照；删除整个数据集时会清理 MinIO 对象前缀，但若仍有进行中的训练作业引用会返回 409 拦截。
+   平台模型版本支持 `DELETE /api/v1/model-versions/:id`：仍被推理服务引用时返回 409；删除时联动清理 `MODEL_ARCHIVE_DIR` 内的归档权重、消融基线与血缘引用，但不会删除 MLflow Run/Registry 记录或外部 s3/http 权重对象。完整约定见 [asset-sources.md](asset-sources.md)。
 
 8. **迁移与测试**
    - 迁移在后端启动时按文件名自动执行（`migrations/*.sql`）；

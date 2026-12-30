@@ -103,6 +103,7 @@ type TrainingStore interface {
 	ResetTrainingJobForAutoRetry(ctx context.Context, id string) error
 	UpdateTrainingJobArtifacts(ctx context.Context, id, checkpointURI, modelName, modelVersion string) error
 	CountTrainingJobsByPhase(ctx context.Context) (map[string]int, error)
+	HasActiveTrainingJobsByDataset(ctx context.Context, datasetID string) (bool, error)
 }
 
 // PipelineStore 训练流水线仓储。
@@ -125,6 +126,7 @@ type InferenceStore interface {
 	GetInferenceService(ctx context.Context, id string) (*model.InferenceService, error)
 	GetInferenceServiceByModel(ctx context.Context, modelName string) (*model.InferenceService, error)
 	ListInferenceServices(ctx context.Context, phase string, limit, offset int) ([]*model.InferenceService, error)
+	CountInferenceServicesByModelVersion(ctx context.Context, ref, modelName, version string) (int, error)
 	ListActiveInferenceServices(ctx context.Context) ([]*model.InferenceService, error)
 	ListPendingInferenceServices(ctx context.Context, limit int) ([]*model.InferenceService, error)
 	UpdateInferenceServiceSpec(ctx context.Context, svc *model.InferenceService) error
@@ -227,6 +229,7 @@ type ModelVersionStore interface {
 	GetAblationBaseline(ctx context.Context, group string) (*model.ModelVersion, error)
 	NextModelVersionNumber(ctx context.Context, modelName string) (int, error)
 	UpdateModelVersionArchive(ctx context.Context, id, archivePath, sha256, status string, size int64) error
+	DeleteModelVersion(ctx context.Context, id string) error
 }
 
 // ExperimentDataStore 实验数据全链路关联仓储。

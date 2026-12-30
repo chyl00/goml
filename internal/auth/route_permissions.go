@@ -117,6 +117,7 @@ var RoutePermissions = map[string][]string{
 	"GET /api/v1/model-versions/ablation-groups": {"models:view"},
 	"POST /api/v1/model-versions/:id/archive":    {"models:write"},
 	"GET /api/v1/model-versions/:id":             {"models:view"},
+	"DELETE /api/v1/model-versions/:id":          {"models:write"},
 	// ---- 实验数据 ----
 	"POST /api/v1/experiment-data":            {"experiments:write"},
 	"GET /api/v1/experiment-data":             {"experiments:view"},

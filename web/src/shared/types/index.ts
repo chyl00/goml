@@ -46,6 +46,11 @@ export interface TrainingJob {
   mlflowRunId?: string
   modelName?: string
   modelVersion?: string
+  datasetId?: string
+  datasetVersion?: string
+  datasetBucket?: string
+  datasetObjectKey?: string
+  datasetSha256?: string
   phase: string
   attempt?: number
   message?: string
@@ -745,6 +750,7 @@ export interface QuickStartStep {
   message?: string
   exampleSpec?: Record<string, unknown> | string
   action?: string
+  route?: string
   config?: Record<string, unknown> | string
 }
 

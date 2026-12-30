@@ -4,8 +4,8 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { DownloadOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import message from '@/shared/utils/message'
 import { useAuthStore } from '@/stores/auth'
-import { apiGet, apiPost } from '@/shared/api/endpoints'
-import { useList } from '@/shared/composables/useCrud'
+import { apiDel, apiGet, apiPost } from '@/shared/api/endpoints'
+import { useConfirm, useList } from '@/shared/composables/useCrud'
 import { notifyOk, useFormModal } from '@/shared/composables/useFormModal'
 import { formatJsonCell } from '@/shared/utils/format'
 import { parseJsonField } from '@/shared/utils/json'
@@ -25,6 +25,8 @@ const auth = useAuthStore()
 const canWrite = computed(() => auth.hasPermission('models:write'))
 const canExport = computed(() => auth.hasPermission('exports:write') || auth.hasPermission('models:write'))
 const { options: formOptions } = useFormOptions()
+const confirm = useConfirm()
+const deletingId = ref('')
 
 // 筛选条件：所有字段均可选，空值不会发送到后端。
 const emptyFilters = () => ({
@@ -228,6 +230,25 @@ async function archive(record: ModelVersion) {
   }
 }
 
+// 删除平台模型版本：被推理服务引用时后端返回 409；归档权重与血缘引用由后端联动清理
+async function removeVersion(record: ModelVersion) {
+  const label = `${record.modelName} ${record.version}`
+  await confirm('删除模型版本', `确定删除平台模型版本 ${label} 吗？归档权重与血缘引用会联动清理（不影响 MLflow 指标与外部对象存储权重），且不可恢复。`, async () => {
+    if (deletingId.value) return false
+    deletingId.value = record.id
+    try {
+      await apiDel.deleteModelVersion(record.id)
+      notifyOk(`已删除平台模型版本 ${label}`)
+      await reload({ limit: LIST_LIMIT, silent: true })
+    } catch (e) {
+      message.error(getErrorMessage(e, '删除模型版本失败'))
+      return false
+    } finally {
+      deletingId.value = ''
+    }
+  }, { successMessage: false })
+}
+
 // 单条 / 批量导出
 const exportFormat = ref('zip')
 const exporting = ref(false)
@@ -269,7 +290,7 @@ onMounted(() => {
     :pagination="{ pageSize: 20 }"
     row-key="id"
     :row-selection="rowSelection"
-    description="管理模型版本、指标与消融实验组，支持多版本对比、权重归档与批量导出。"
+    description="管理平台模型版本、指标与消融实验组，支持多版本对比、权重归档与批量导出。指标与注册阶段以 MLflow 为准，物理权重存于对象存储/归档目录。"
     :empty-text="filtersActive ? '没有匹配的模型版本' : '暂无模型版本'"
     :empty-hint="filtersActive ? '试试调整或重置筛选条件' : '注册第一个模型版本并关联实验数据'"
     :empty-action-text="canWrite && !filtersActive ? '注册版本' : ''"
@@ -295,6 +316,12 @@ onMounted(() => {
 
     <template #before-table>
       <ListLimitNotice :count="data.length" :limit="LIST_LIMIT" label="模型版本" />
+      <a-alert
+        type="info"
+        show-icon
+        style="margin-bottom: var(--space-3)"
+        message="事实源分工：MLflow 管实验指标与 Model Registry 阶段；MinIO/归档目录存物理权重；本页平台模型版本管权限、版本索引、消融对比与血缘。"
+      />
       <a-form layout="inline" class="filter-bar">
         <a-form-item label="模型名">
           <ResourceSelect v-model:value="filters.modelName" :options="filterModelOptions" placeholder="全部模型" style="width: 150px" />
@@ -356,12 +383,13 @@ onMounted(() => {
     <a-table-column key="weightPath" title="权重路径" data-index="weightPath" ellipsis>
       <template #default="{ record }">{{ record.weightArchivePath || record.weightPath || '-' }}</template>
     </a-table-column>
-    <a-table-column key="actions" title="操作" :width="210" fixed="right">
+    <a-table-column key="actions" title="操作" :width="260" fixed="right">
       <template #default="{ record }">
         <a-space size="small">
           <a-button v-if="canWrite" type="link" size="small" :loading="archivingId === record.id" @click="archive(record)">归档</a-button>
           <a-button v-if="record.ablationGroup" type="link" size="small" @click="openCompare(record.ablationGroup)">对比</a-button>
           <a-button v-if="canExport" type="link" size="small" @click="exportVersions([record.id])">导出</a-button>
+          <a-button v-if="canWrite" type="link" size="small" danger :loading="deletingId === record.id" @click="removeVersion(record)">删除</a-button>
         </a-space>
       </template>
     </a-table-column>
