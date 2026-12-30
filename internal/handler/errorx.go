@@ -84,6 +84,8 @@ func cleanLogicErrorMessage(err, sentinel error) string {
 		fallback = "请先登录或重新登录"
 	case logic.ErrAIQuotaExceeded:
 		fallback = "AI 助手使用额度或频率已达上限，请稍后再试"
+	case logic.ErrAIContextExceeded:
+		fallback = "输入内容超过模型上下文窗口，请减少引用文件或缩短代码后重试"
 	case logic.ErrAIUnavailable:
 		fallback = "AI 助手暂时不可用，请稍后重试"
 	}
@@ -129,6 +131,8 @@ func WriteLogicError(w http.ResponseWriter, err error, defaultMsg, source string
 		errcode.WriteError(w, errcode.ErrServiceUnavailable, "文件存储服务暂时不可用，请稍后重试")
 	case errors.Is(err, logic.ErrAIQuotaExceeded):
 		errcode.WriteError(w, errcode.ErrRateLimited, cleanLogicErrorMessage(err, logic.ErrAIQuotaExceeded))
+	case errors.Is(err, logic.ErrAIContextExceeded):
+		errcode.WriteError(w, errcode.ErrInvalidRequest, cleanLogicErrorMessage(err, logic.ErrAIContextExceeded))
 	case errors.Is(err, logic.ErrAIUnavailable):
 		log.Printf("%s: %v", source, err)
 		errcode.WriteError(w, errcode.ErrServiceUnavailable, "AI 助手暂时不可用，请稍后重试")

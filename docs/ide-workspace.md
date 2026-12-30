@@ -525,7 +525,7 @@ ai:
 ```json
 {
   "defaultModel": "qwen-7b",
-  "models": [ { "id": "qwen-7b", "capabilities": ["chat"], "contextWindow": 4096, "providers": ["vllm"], "hasLocal": true } ],
+  "models": [ { "id": "qwen-7b", "capabilities": ["chat"], "contextWindow": 8192, "providers": ["vllm"], "hasLocal": true } ],
   "providers": [ { "name": "vllm", "type": "openai-compatible", "baseUrl": "http://vllm:8000", "hasKey": true, "disabled": false, "configured": true } ],
   "webSearchEnabled": true,
   "webSearchEndpoint": "https://cn.bing.com/search",

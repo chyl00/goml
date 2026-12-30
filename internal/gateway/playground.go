@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -82,10 +83,10 @@ func (g *Gateway) PlaygroundCall(ctx context.Context, req types.PlaygroundReq) (
 			continue
 		}
 		if resp.StatusCode >= 400 {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 			_ = resp.Body.Close()
 			cancel()
-			lastErr = fmt.Sprintf("upstream status %d", resp.StatusCode)
+			lastErr = formatUpstreamHTTPError(resp.StatusCode, errBody)
 			if isRetryableStatus(resp.StatusCode) {
 				if st := g.breaker.RecordFailureStatus(route.Provider, modelName, resp.StatusCode); st == provider.BreakerOpen {
 					g.updateCircuitMetric(route.Provider, modelName, st)
@@ -149,6 +150,47 @@ func (g *Gateway) PlaygroundCall(ctx context.Context, req types.PlaygroundReq) (
 		CompletionTokens: completionTokens,
 		TotalCost:        totalCost,
 	}, nil
+}
+
+// formatUpstreamHTTPError 保留上游错误响应中的可读错误信息，避免只返回状态码导致排查失真。
+func formatUpstreamHTTPError(status int, body []byte) string {
+	msg := extractUpstreamErrorMessage(body)
+	if msg == "" {
+		return fmt.Sprintf("upstream status %d", status)
+	}
+	return fmt.Sprintf("upstream status %d: %s", status, msg)
+}
+
+func extractUpstreamErrorMessage(body []byte) string {
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
+		return ""
+	}
+	var payload struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &payload) == nil {
+		if msg := strings.TrimSpace(payload.Error.Message); msg != "" {
+			return truncateGatewayErrorText(msg)
+		}
+		if msg := strings.TrimSpace(payload.Message); msg != "" {
+			return truncateGatewayErrorText(msg)
+		}
+	}
+	raw := strings.Join(strings.Fields(string(body)), " ")
+	return truncateGatewayErrorText(raw)
+}
+
+func truncateGatewayErrorText(text string) string {
+	text = strings.TrimSpace(text)
+	runes := []rune(text)
+	if len(runes) > 512 {
+		return string(runes[:512]) + "…"
+	}
+	return text
 }
 
 var (

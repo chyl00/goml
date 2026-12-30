@@ -377,7 +377,43 @@ function removeReferencedFile(path: string) {
   referencedFiles.value = referencedFiles.value.filter((f) => f.path !== path)
 }
 
-function currentCodeFor(action: AiAction): { code: string; context: string } {
+function activePathLabel(): string {
+  return props.activePath || '当前文件'
+}
+
+function codeWillCarryActive(action: AiAction): boolean {
+  if (attachedSnippet.value) return attachedSnippet.value.path === activePathLabel()
+  if (!(props.code ?? '').trim()) return false
+  if (action === 'generate' || action === 'chat') return includeCode.value
+  return true
+}
+
+function codeSliceLimit(): number {
+  const maxCodeBytes = config.value?.maxCodeBytes || 65536
+  const contextWindow = selectedModelInfo.value?.contextWindow || 8192
+  const reserveOutput = Math.max(128, Math.min(maxTokens.value || 2048, contextWindow - 512))
+  const promptBudget = Math.max(1024, contextWindow - reserveOutput - 384)
+  // 保守按 2 字符/token 估算，预留系统提示与上下文空间。
+  return Math.max(4000, Math.min(maxCodeBytes, promptBudget * 2))
+}
+
+function sliceAroundCursor(text: string, cursorLine: number, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  const lines = text.split('\n')
+  const lineIdx = Math.max(0, Math.min((cursorLine || 1) - 1, lines.length - 1))
+  let offset = 0
+  for (let i = 0; i < lineIdx; i += 1) offset += lines[i].length + 1
+  offset += Math.floor((lines[lineIdx]?.length ?? 0) / 2)
+  const half = Math.floor(maxChars / 2)
+  let start = Math.max(0, offset - half)
+  let end = Math.min(text.length, start + maxChars)
+  start = Math.max(0, end - maxChars)
+  const prefix = start > 0 ? '…（已截断）\n' : ''
+  const suffix = end < text.length ? '\n…（已截断）' : ''
+  return prefix + text.slice(start, end) + suffix
+}
+
+function currentCodeFor(action: AiAction, excludeReferencePath = ''): { code: string; context: string } {
   const snippet = attachedSnippet.value
   const fullCode = props.code ?? ''
   const snippetCode = snippet?.code || ''
@@ -388,6 +424,11 @@ function currentCodeFor(action: AiAction): { code: string; context: string } {
   } else {
     code = snippetCode || fullCode
   }
+  const limit = codeSliceLimit()
+  code = snippet ? code.slice(0, limit) : sliceAroundCursor(code, props.cursorLine || 1, limit)
+  const referencedPaths = referencedFiles.value
+    .filter((f) => f.path !== excludeReferencePath)
+    .map((f) => f.path)
   const contextParts: string[] = []
   if (snippet) {
     const range = snippet.startLine
@@ -397,10 +438,10 @@ function currentCodeFor(action: AiAction): { code: string; context: string } {
   } else {
     contextParts.push(`当前文件：${pathLabel}`)
   }
-  if (referencedFiles.value.length) {
-    contextParts.push(`引用文件：${referencedFiles.value.map((f) => f.path).join('、')}`)
+  if (referencedPaths.length) {
+    contextParts.push(`引用文件：${referencedPaths.join('、')}`)
   }
-  return { code: code.slice(0, 60000), context: contextParts.join('；') }
+  return { code, context: contextParts.join('；') }
 }
 
 function buildHistory(): ChatMessage[] {
@@ -450,11 +491,19 @@ function truncateBytes(text: string, maxBytes: number): string {
   return new TextDecoder().decode(bytes.slice(0, maxBytes))
 }
 
-function collectReferences(): { refs: AiReference[]; truncated: boolean } {
+function collectReferences(excludePath = ''): { refs: AiReference[]; truncated: boolean; skippedActive: boolean } {
   const refs: AiReference[] = []
   let remaining = maxReferenceBytes.value
   let truncated = false
-  for (const item of referencedFiles.value.slice(0, maxReferenceFiles.value)) {
+  let skippedActive = false
+  const candidates = referencedFiles.value.filter((item) => {
+    if (excludePath && item.path === excludePath) {
+      skippedActive = true
+      return false
+    }
+    return true
+  }).slice(0, maxReferenceFiles.value)
+  for (const item of candidates) {
     if (remaining <= 0) {
       truncated = true
       break
@@ -469,7 +518,7 @@ function collectReferences(): { refs: AiReference[]; truncated: boolean } {
     remaining -= byteLen(content)
     refs.push({ path: item.path, content, language: item.language || detectLanguage(item.path) })
   }
-  return { refs, truncated }
+  return { refs, truncated, skippedActive }
 }
 
 function runSkill(skill: AiSkillOption) {
@@ -507,10 +556,12 @@ async function runAction(action: AiAction) {
     return
   }
   const history = action === 'chat' ? buildHistory() : undefined
-  const raw = currentCodeFor(action)
+  const excludeReferencePath = codeWillCarryActive(action) ? activePathLabel() : ''
+  const raw = currentCodeFor(action, excludeReferencePath)
   const maxCodeBytes = config.value?.maxCodeBytes || 65536
   const code = truncateBytes(raw.code, maxCodeBytes)
-  const { refs, truncated } = collectReferences()
+  const { refs, truncated, skippedActive } = collectReferences(excludeReferencePath)
+  if (skippedActive) message.info('当前文件已作为代码上下文携带，已自动忽略重复引用')
   if (truncated) message.info('引用文件内容超出长度上限，已自动截断')
   const context = truncateBytes(raw.context, maxContextBytes)
   const userVisible = describeUserMessage(action, promptText) + attachmentSummary(refs)

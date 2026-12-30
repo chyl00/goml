@@ -20,7 +20,7 @@ func GetClusterGPUCapacity(ctx context.Context, svcCtx *svc.ServiceContext) (*ty
 	}
 	resp := &types.ClusterGPUCapacityResp{
 		Supported:       false,
-		Reason:          "kubernetes client is not configured",
+		Reason:          "当前为单机部署，未启用 Kubernetes 集群；GPU 按 0-8 卡提供选择，提交时由平台校验",
 		Namespace:       ns,
 		MaxGPUPerWorker: 8,
 	}

@@ -150,7 +150,7 @@ gateway:
       description: "本地 vLLM 部署的 Qwen2 7B 对话模型，适合私有化推理与成本敏感场景"
       modelType: chat
       capabilities: [chat, completion]
-      contextWindow: 4096
+      contextWindow: 8192
       maxOutput: 2048
       rateLimitRpm: 60
       version: "qwen2-7b-instruct"

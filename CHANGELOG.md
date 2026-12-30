@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased] — 2026-12-30 本地模型长上下文与 IDE 运行时提示修复
+
+### 本地 qwen-7b 长上下文支持
+- 将 60 服务器生产 compose 的 vLLM `--max-model-len` 从 4096 调整为 8192（KV Cache 约 38K tokens，兼顾显存与首字延迟），并同步 `configs/config.yml` 中 `qwen-7b` 的 `contextWindow` 与 `docs/ide-workspace.md` 示例，避免前端按 4096 估算、后端 vLLM 仍按 4096 拒绝的错位。
+- 新增 `internal/logic/aiassist_context.go`：按目标模型 `contextWindow` 做保守 token 预算（ASCII 3 字符/token、非 ASCII 1 字符/token）与分层压缩，依次压缩联网检索结果 → 早期历史（保留最近两轮，较早回复代码块规则省略）→ 引用文件 → 当前代码 → 上下文/提示词，最后钳制 `maxTokens`，保证 `promptTokens + maxTokens <= contextWindow - 128`；所有压缩通过 `Warnings` 提示用户。
+- `AIAssistLogic.Assist` 接入预算裁剪并新增 `ErrAIContextExceeded`，上游上下文超限错误识别后映射为 422「输入内容超过模型上下文窗口，请减少引用文件或缩短代码后重试」，不再误报为 503 服务不可用；指标归为 invalid 降级。
+
+### 上游错误透传与 IDE 体验
+- `internal/gateway/playground.go` 保留最多 1MB 上游错误响应体，解析 `{error:{message}}` 或 `{message}` 提取可读错误（否则压缩空白保留原文，截断 512 字符），错误形如 `upstream status 500: <上游信息>`，便于区分上下文超长与上游故障。
+- `AiAssistantPanel.vue` 避免当前打开文件同时进入 `code` 与 `references`；整文件超过前端上下文预算时按光标附近切片并标注「…（已截断）」，忽略重复引用时给出轻量提示。
+- 修复代码编辑页「选择运行时」弹窗在单机部署显示 `kubernetes client is not configured`：`GetClusterGPUCapacity` 无 K8s 时返回中文单机部署说明，前端 `IdeView.vue` 概览、字段提示与读取失败兜底均改为友好的单机部署文案，不再暴露基础设施英文报错。
+
+### 验证
+- 后端 `gofmt`、`go vet -tags embed_web ./...`、`go build -tags embed_web ./services/... ./cmd/openapi-gen`、OpenAPI 漂移检查、架构依赖检查、重复扫描与全量 `go test -race -tags embed_web ./services/... ./cmd/... ./internal/... -count=1` 全部通过；新增上下文预算/错误分类、上游错误体保留、无 K8s 算力文案单测。
+- 前端 `vue-tsc -b`、`vitest run`（31 文件 / 145 用例）、`vite build` 全部通过。
+
 ## [Unreleased] — 2026-12-30 产品化审计第四轮：密码找回闭环、删除权限与列表体验补齐
 
 ### 稳定性与用户承诺闭环

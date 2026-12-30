@@ -16,17 +16,18 @@ import (
 )
 
 const (
-	maxAIAssistCodeBytes       = 64 * 1024 // 单次代码片段上限 64KB
-	maxAIAssistContextBytes    = 8 * 1024  // 上下文/提示词上限 8KB
-	maxAIAssistReferenceFiles  = 8         // 单次请求最多引用文件数
-	maxAIAssistReferenceBytes  = 48 * 1024 // 引用文件内容总字节上限
-	maxAIAssistReferencePath   = 512       // 单个引用文件路径字节上限
-	maxAIAssistHistoryMessages = 12        // 多轮对话最多携带 12 条历史
-	maxAIAssistHistoryBytes    = 32 * 1024 // 历史消息总字节上限
-	maxAIAssistTokens          = 8192      // 单次输出 token 硬上限
-	defaultAIAssistTokens      = 2048
-	defaultAIAssistModel       = "qwen-7b" // 免费 AI 辅助默认走本地 vLLM
-	defaultAIAssistTimeoutSec  = 90
+	maxAIAssistCodeBytes         = 64 * 1024 // 单次代码片段上限 64KB
+	maxAIAssistContextBytes      = 8 * 1024  // 上下文/提示词上限 8KB
+	maxAIAssistReferenceFiles    = 8         // 单次请求最多引用文件数
+	maxAIAssistReferenceBytes    = 48 * 1024 // 引用文件内容总字节上限
+	maxAIAssistReferencePath     = 512       // 单个引用文件路径字节上限
+	maxAIAssistHistoryMessages   = 12        // 多轮对话最多携带 12 条历史
+	maxAIAssistHistoryBytes      = 32 * 1024 // 历史消息总字节上限
+	maxAIAssistTokens            = 8192      // 单次输出 token 硬上限
+	defaultAIAssistTokens        = 2048
+	defaultAIAssistModel         = "qwen-7b" // 免费 AI 辅助默认走本地 vLLM
+	defaultAIAssistContextWindow = 8192      // 与 vLLM --max-model-len 保持同步
+	defaultAIAssistTimeoutSec    = 90
 )
 
 // ErrAIUnavailable AI 辅助依赖不可用（网关未初始化/上游 vLLM 不可达/超时/熔断），handler 映射 503。
@@ -34,6 +35,9 @@ var ErrAIUnavailable = errors.New("ai assist unavailable")
 
 // ErrAIQuotaExceeded 免费 AI 辅助超过每用户限流/并发/日 token 配额，handler 映射 429。
 var ErrAIQuotaExceeded = errors.New("ai assist quota exceeded")
+
+// ErrAIContextExceeded 模型上下文窗口不足，handler 映射 422 并提示用户精简输入。
+var ErrAIContextExceeded = errors.New("ai assist context exceeded")
 
 // AIAssistLogic AI 智能辅助编辑（代码补全/错误修复/逻辑生成/解释/审查/对话/联网检索）
 // 复用推理网关 PlaygroundCall 走真实 LLM 调用；支持模型选择与可选联网检索增强。
@@ -156,7 +160,7 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 			status = "degraded"
 		case err == nil:
 			status = "ok"
-		case errors.Is(err, ErrInvalidArgument):
+		case errors.Is(err, ErrInvalidArgument), errors.Is(err, ErrAIContextExceeded):
 			status = "invalid"
 		case errors.Is(err, ErrAIQuotaExceeded):
 			status = "rate_limited"
@@ -307,7 +311,6 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 		}
 	}
 
-	messages := l.buildMessages(action, req, history, sources)
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = l.svcCtx.Config.AI.AssistMaxTokens
@@ -318,12 +321,20 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 	if maxTokens > maxAIAssistTokens {
 		maxTokens = maxAIAssistTokens
 	}
+	fitReq, fitHistory, promptSources, fitMaxTokens, budgetWarnings := l.fitAssistContext(
+		action, req, history, sources, maxTokens, l.modelContextWindow(modelName),
+	)
+	if len(budgetWarnings) > 0 {
+		warnings = append(warnings, budgetWarnings...)
+		metrics.IncAIAssistDegradation("context_compressed")
+	}
+	messages := l.buildMessages(action, fitReq, fitHistory, promptSources)
 	start := time.Now()
 	playgroundReq := types.PlaygroundReq{
 		Model:       modelName,
 		Messages:    messages,
 		Temperature: req.Temperature,
-		MaxTokens:   intPtr(maxTokens),
+		MaxTokens:   intPtr(fitMaxTokens),
 	}
 	callCtx := l.ctx
 	cancelCall := func() {}
@@ -332,10 +343,10 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 	}
 	var callResp *types.PlaygroundResp
 	if customProvider != nil {
-		customResp, callErr := l.callCustomProvider(callCtx, customProvider, messages, req.Temperature, maxTokens)
+		customResp, callErr := l.callCustomProvider(callCtx, customProvider, messages, req.Temperature, fitMaxTokens)
 		cancelCall()
 		if callErr != nil {
-			return nil, fmt.Errorf("%w: AI assist call failed: %v", ErrAIUnavailable, callErr)
+			return nil, classifyAIAssistCallError(callErr)
 		}
 		if customResp == nil {
 			return nil, fmt.Errorf("%w: AI assist call failed: empty custom model response", ErrAIUnavailable)
@@ -353,7 +364,7 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 		callResp, callErr = l.svcCtx.Gateway.PlaygroundCall(callCtx, playgroundReq)
 		cancelCall()
 		if callErr != nil {
-			return nil, fmt.Errorf("%w: AI assist call failed: %v", ErrAIUnavailable, callErr)
+			return nil, classifyAIAssistCallError(callErr)
 		}
 		if callResp == nil {
 			return nil, fmt.Errorf("%w: AI assist call failed: empty gateway response", ErrAIUnavailable)
@@ -433,6 +444,31 @@ func validateAssistHistory(history []types.ChatMessage) ([]types.ChatMessage, er
 		out = append(out, types.ChatMessage{Role: role, Content: content})
 	}
 	return out, nil
+}
+
+// classifyAIAssistCallError 区分“上下文超长”与真正的上游不可用，避免把用户输入问题误报成服务故障。
+func classifyAIAssistCallError(callErr error) error {
+	if isAssistContextLengthError(callErr) {
+		return fmt.Errorf("%w: 输入内容超过模型上下文窗口，请减少引用文件或缩短代码后重试", ErrAIContextExceeded)
+	}
+	return fmt.Errorf("%w: AI assist call failed: %v", ErrAIUnavailable, callErr)
+}
+
+func isAssistContextLengthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"maximum context length", "context length", "context window", "max_model_len",
+		"input length", "too many tokens", "prompt is too long", "input is too long",
+		"token limit", "exceeds the maximum", "上下文窗口", "上下文长度", "超出最大",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *AIAssistLogic) resolveModel(requested string) (string, error) {

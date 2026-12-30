@@ -855,9 +855,9 @@ async function loadGpuCapacity() {
   gpuCapacityError.value = ''
   try {
     gpuCapacity.value = await apiGet.gpuCapacity()
-  } catch (e) {
+  } catch {
     gpuCapacity.value = null
-    gpuCapacityError.value = getErrorMessage(e, '读取集群 GPU 算力失败')
+    gpuCapacityError.value = '当前无法读取集群算力信息，已按 0–8 卡兜底范围处理'
   } finally {
     gpuCapacityLoading.value = false
   }
@@ -1778,7 +1778,7 @@ function goRepos() {
             </div>
           </div>
           <div v-else class="gpu-overview-hint">
-            {{ gpuCapacityError || (gpuCapacity?.reason ? `当前环境暂不可查询集群算力：${gpuCapacity.reason}` : '当前环境未启用 Kubernetes，GPU 仍按 0-8 卡校验，提交时由平台侧兜底检查。') }}
+            {{ gpuCapacityError || gpuCapacity?.reason || '当前为单机部署，未启用 Kubernetes 集群；GPU 按 0–8 卡提供选择，提交时由平台校验。' }}
           </div>
         </div>
         <div class="form-grid">
@@ -1865,7 +1865,7 @@ function goRepos() {
             <div class="field-hint">
               {{ gpuCapacitySupported
                 ? `总计可申请 ${myRemainingGpus} 卡，当前 Worker 数 ${runForm.workers} 下每 Worker 最多 ${runGpuOptions[runGpuOptions.length - 1]?.value ?? 0} 卡。`
-                : '算力概览不可用，保留 0-8 卡兜底范围。' }}
+                : '当前为单机部署，未启用 Kubernetes 集群；每 Worker 可选 0–8 卡，提交时由平台校验。' }}
             </div>
           </a-form-item>
         </div>

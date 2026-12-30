@@ -409,7 +409,7 @@ services:
       - --dtype
       - bfloat16
       - --max-model-len
-      - "4096"
+      - "8192" # Qwen2-7B 支持 32K，当前 KV Cache 约 38K tokens，8192 兼顾长上下文与首字延迟
       - --gpu-memory-utilization
       - "0.72" # 共享 GPU：同机其他 GPU 进程占 ~6.4GB，0.72×23.56≈16.9GB < 空闲 17.1GB
       - --enable-prefix-caching

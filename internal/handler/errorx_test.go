@@ -49,6 +49,7 @@ func TestWriteLogicErrorAIAssistMapping(t *testing.T) {
 		want   string
 	}{
 		{"quota exceeded", fmt.Errorf("%w: per-user rate limit exceeded", logic.ErrAIQuotaExceeded), http.StatusTooManyRequests, "AI 助手使用额度或频率已达上限，请稍后再试"},
+		{"context exceeded", fmt.Errorf("%w: 输入内容超过模型上下文窗口，请减少引用文件或缩短代码后重试", logic.ErrAIContextExceeded), http.StatusUnprocessableEntity, "输入内容超过模型上下文窗口"},
 		{"upstream unavailable", fmt.Errorf("%w: AI assist call failed: dial tcp vllm:8000: connection refused", logic.ErrAIUnavailable), http.StatusServiceUnavailable, "AI 助手暂时不可用，请稍后重试"},
 		{"not found", fmt.Errorf("%w: project not found", domainerr.ErrNotFound), http.StatusNotFound, "请求的资源不存在或已被删除"},
 		{"internal fallback", errors.New("db connection refused"), http.StatusInternalServerError, "服务器内部错误，请稍后重试"},
