@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 用户管理（users:view）：分页用户列表 + 新建用户 + 角色分配（写操作需 users:write）
+// 用户管理（users:view）：分页用户列表 + 新建用户 + 角色分配 + 软删除（写操作需 users:write）
 import { computed, onMounted, reactive, ref } from 'vue'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import { useRouter } from 'vue-router'
@@ -8,7 +8,8 @@ import { getErrorMessage } from '@/shared/utils/error'
 import { formatDateTime } from '@/shared/utils/format'
 import PageContainer from '@/shared/components/PageContainer.vue'
 import FormModal from '@/shared/components/FormModal.vue'
-import { apiGet, apiPost, apiPut } from '@/shared/api/endpoints'
+import { apiDel, apiGet, apiPost, apiPut } from '@/shared/api/endpoints'
+import { useConfirm } from '@/shared/composables/useCrud'
 import type { CreateUserReq, UpdateUserReq, User } from '@/shared/types'
 import type { FormInstance, Rule } from 'ant-design-vue/es/form'
 import { useAuthStore } from '@/stores/auth'
@@ -29,6 +30,7 @@ import {
 const auth = useAuthStore()
 const router = useRouter()
 const canWrite = computed(() => auth.hasPermission('users:write'))
+const confirm = useConfirm()
 
 const users = ref<User[]>([])
 const loading = ref(false)
@@ -211,6 +213,25 @@ async function onSaveEdit() {
   }
 }
 
+// ---- 软删除 ----
+async function remove(u: User) {
+  await confirm(
+    '删除用户',
+    `确定删除用户「${u.username}」吗？删除后该账号将无法登录并从用户列表中隐藏；用户名、邮箱和手机号仍保留占位，审计与历史归属记录会保留。`,
+    async () => {
+      try {
+        await apiDel.deleteUser(u.id)
+        if (users.value.length === 1 && page.value > 1) page.value -= 1
+        await load()
+      } catch (e) {
+        message.error(getErrorMessage(e, '删除失败'))
+        throw e
+      }
+    },
+    { okText: '删除', successMessage: `用户 ${u.username} 已删除` },
+  )
+}
+
 // ---- 角色分配 ----
 const roleTarget = ref<User | null>(null)
 const roleSubmitting = ref(false)
@@ -321,11 +342,15 @@ async function onSaveRoles() {
           <span :title="record.createdAt">{{ formatDateTime(record.createdAt) }}</span>
         </template>
       </a-table-column>
-      <a-table-column v-if="canWrite" key="action" title="操作" :width="200">
+      <a-table-column v-if="canWrite" key="action" title="操作" :width="260">
         <template #default="{ record }">
           <a-space>
             <a-button size="small" @click="openEdit(record)">编辑</a-button>
             <a-button size="small" @click="openRoles(record)">分配角色</a-button>
+            <a-tooltip v-if="record.username === auth.user?.username" title="不能删除当前登录账号">
+              <span><a-button size="small" danger disabled>删除</a-button></span>
+            </a-tooltip>
+            <a-button v-else size="small" danger @click="remove(record)">删除</a-button>
           </a-space>
         </template>
       </a-table-column>

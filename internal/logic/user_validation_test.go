@@ -1,11 +1,13 @@
 package logic
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
 
+	"base/internal/auth"
 	"base/internal/store"
 	"base/internal/types"
 )
@@ -141,6 +143,48 @@ func TestAuthenticateRejectsDisabledUser(t *testing.T) {
 	// 密码错误时仍返回通用凭据错误，不泄露账号状态
 	if _, err := l.Authenticate("disabled1", "wrongpwd"); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("wrong password err = %v, want ErrInvalidCredentials", err)
+	}
+}
+
+func TestDeleteUserSoftDeleteGuardsAndListing(t *testing.T) {
+	st := newP0RBACStore()
+	svcCtx := newP0UserSvc(st)
+	admin := NewUserLogic(p0RolesCtx("root", "admin"), svcCtx)
+
+	if err := admin.DeleteUser("4"); err != nil {
+		t.Fatalf("delete viewer: %v", err)
+	}
+	if _, err := st.GetUserByID(context.Background(), 4); !errors.Is(err, store.ErrUserNotFound) {
+		t.Fatalf("deleted user still queryable: %v", err)
+	}
+	items, total, err := admin.ListUsers(50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 3 || len(items) != 3 {
+		t.Fatalf("after delete total=%d items=%d, want 3/3", total, len(items))
+	}
+	for _, u := range items {
+		if u.ID == 4 {
+			t.Fatal("deleted user still listed")
+		}
+	}
+	if err := admin.DeleteUser("4"); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("delete twice err=%v, want ErrUserNotFound", err)
+	}
+	if err := admin.DeleteUser("abc"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("invalid id err=%v, want ErrInvalidArgument", err)
+	}
+	if err := admin.DeleteUser("1"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("delete self err=%v, want ErrConflict", err)
+	}
+	// 内部主体删除最后一个 admin 必须被拒绝，保证平台仍有一个管理员。
+	lastAdmin := NewUserLogic(auth.WithInternal(context.Background()), svcCtx)
+	if err := lastAdmin.DeleteUser("1"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("delete last admin err=%v, want ErrConflict", err)
+	}
+	if _, err := st.GetUserByID(context.Background(), 1); err != nil {
+		t.Fatalf("last admin should remain: %v", err)
 	}
 }
 

@@ -194,6 +194,7 @@ export const apiDel = {
   revokeApiKey: (id: string) => api.del<DeleteResp>(`/inference/api-keys/${encodeURIComponent(id)}`),
   repoFile: (repoId: string, path: string) =>
     api.del<{ deleted: boolean }>(`/repos/${encodeURIComponent(repoId)}/file?path=${encodeURIComponent(path)}`),
+  deleteUser: (userId: number) => api.del<DeleteResp>(`/users/${userId}`),
   deleteRole: (name: string) => api.del<DeleteResp>(`/roles/${encodeURIComponent(name)}`),
   deleteAiProvider: (id: number) => api.del<{ deleted: boolean }>(`/ai/providers/${id}`),
 }

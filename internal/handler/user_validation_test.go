@@ -234,6 +234,66 @@ func (s *handlerUpdateStore) GetUserByID(context.Context, int64) (*store.UserRow
 	return nil, store.ErrUserNotFound
 }
 
+type handlerDeleteStore struct {
+	*handlerUserStore
+	target    *store.UserRow
+	deletedID int64
+}
+
+func (s *handlerDeleteStore) GetUserByID(context.Context, int64) (*store.UserRow, error) {
+	if s.target == nil {
+		return nil, store.ErrUserNotFound
+	}
+	cp := *s.target
+	return &cp, nil
+}
+
+func (s *handlerDeleteStore) DeleteUser(_ context.Context, id int64) error {
+	if s.target == nil {
+		return store.ErrUserNotFound
+	}
+	s.deletedID = id
+	return nil
+}
+
+func TestUserDeleteHandlerPathAndResponse(t *testing.T) {
+	st := &handlerDeleteStore{
+		handlerUserStore: &handlerUserStore{},
+		target:           &store.UserRow{ID: 4, Username: "carol", Roles: []string{"viewer"}},
+	}
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/users/4", nil)
+	req = pathvar.WithVars(req, map[string]string{"id": "4"})
+	rec := httptest.NewRecorder()
+	UserDeleteHandler(newHandlerUserSvc(st))(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	env := decodeEnvelope(t, rec.Body.Bytes())
+	data := env["data"].(map[string]any)
+	if data["deleted"] != true || st.deletedID != 4 {
+		t.Fatalf("unexpected delete response=%v deletedID=%d", env, st.deletedID)
+	}
+
+	// 非法用户 ID -> 400
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/users/abc", nil)
+	req = pathvar.WithVars(req, map[string]string{"id": "abc"})
+	rec = httptest.NewRecorder()
+	UserDeleteHandler(newHandlerUserSvc(st))(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid id status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 已不存在/已删除 -> 404
+	missing := &handlerDeleteStore{handlerUserStore: &handlerUserStore{}}
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/users/99", nil)
+	req = pathvar.WithVars(req, map[string]string{"id": "99"})
+	rec = httptest.NewRecorder()
+	UserDeleteHandler(newHandlerUserSvc(missing))(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing user status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestAuthHandlersValidationReturns400(t *testing.T) {
 	cases := []struct {
 		name string

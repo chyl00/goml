@@ -82,6 +82,8 @@ type UserStore interface {
 	CreateUserWithProfile(ctx context.Context, in CreateUserInput) (int64, error)
 	// UpdateUserProfile 更新用户资料/状态；账号不存在返回 ErrUserNotFound，唯一冲突返回对应哨兵错误
 	UpdateUserProfile(ctx context.Context, id int64, in UpdateUserProfileInput) error
+	// DeleteUser 软删除用户（写入 deleted_at 并递增 token_version）；不存在或已删除返回 ErrUserNotFound
+	DeleteUser(ctx context.Context, id int64) error
 	// ListUsers 分页列出用户（id 升序）：limit<=0 时取默认 50
 	ListUsers(ctx context.Context, limit, offset int) ([]UserRow, error)
 	// UpdateUserRoles 更新用户角色（角色名不做白名单校验，交由 handler 层保证）
@@ -133,25 +135,25 @@ const userColumns = `id, username, password_hash, roles, COALESCE(email,''), COA
 
 // GetUserByUsername 按 username 查 users 表
 func (s *pgUserStore) GetUserByUsername(ctx context.Context, username string) (*UserRow, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE username = $1`, username)
+	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE username = $1 AND deleted_at IS NULL`, username)
 	return scanUser(row)
 }
 
 // GetUserByID 按 id 查 users 表
 func (s *pgUserStore) GetUserByID(ctx context.Context, id int64) (*UserRow, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE id = $1`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE id = $1 AND deleted_at IS NULL`, id)
 	return scanUser(row)
 }
 
 // GetUserByEmail 按小写邮箱查用户（唯一性业务校验）。
 func (s *pgUserStore) GetUserByEmail(ctx context.Context, email string) (*UserRow, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE lower(email) = lower($1)`, email)
+	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE lower(email) = lower($1) AND deleted_at IS NULL`, email)
 	return scanUser(row)
 }
 
 // GetUserByPhone 按手机号查用户（唯一性业务校验）。
 func (s *pgUserStore) GetUserByPhone(ctx context.Context, phone string) (*UserRow, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE phone = $1`, phone)
+	row := s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE phone = $1 AND deleted_at IS NULL`, phone)
 	return scanUser(row)
 }
 
@@ -257,11 +259,26 @@ func (s *pgUserStore) UpdateUserProfile(ctx context.Context, id int64, in Update
 			status = COALESCE($5::text, status),
 			token_version = token_version + CASE WHEN $5::text = 'disabled' THEN 1 ELSE 0 END,
 			updated_at = now()
-		 WHERE id = $6`,
+		 WHERE id = $6 AND deleted_at IS NULL`,
 		email, phone, age, gender, status, id,
 	)
 	if err != nil {
 		return mapUserUniqueError(fmt.Errorf("update user %d: %w", id, err))
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrUserNotFound
+	}
+	return nil
+}
+
+// DeleteUser 软删除用户：保留用户行与用户名占位，写入 deleted_at 并递增 token_version。
+func (s *pgUserStore) DeleteUser(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE users SET deleted_at = now(), token_version = token_version + 1, updated_at = now()
+		 WHERE id = $1 AND deleted_at IS NULL`, id)
+	if err != nil {
+		return fmt.Errorf("delete user %d: %w", id, err)
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
@@ -295,7 +312,7 @@ func (s *pgUserStore) ListUsers(ctx context.Context, limit, offset int) ([]UserR
 		offset = 0
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+userColumns+` FROM users ORDER BY id LIMIT $1 OFFSET $2`,
+		`SELECT `+userColumns+` FROM users WHERE deleted_at IS NULL ORDER BY id LIMIT $1 OFFSET $2`,
 		limit, offset,
 	)
 	if err != nil {
@@ -327,7 +344,7 @@ func (s *pgUserStore) UpdateUserRoles(ctx context.Context, id int64, roles []str
 		roles = []string{}
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE users SET roles = $1, token_version = token_version + 1, updated_at = now() WHERE id = $2`,
+		`UPDATE users SET roles = $1, token_version = token_version + 1, updated_at = now() WHERE id = $2 AND deleted_at IS NULL`,
 		roles, id,
 	)
 	if err != nil {
@@ -343,7 +360,7 @@ func (s *pgUserStore) UpdateUserRoles(ctx context.Context, id int64, roles []str
 // UpdateUserPassword 更新密码（找回密码流程）
 func (s *pgUserStore) UpdateUserPassword(ctx context.Context, username, passwordHash string) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE users SET password_hash = $1, token_version = token_version + 1, updated_at = now() WHERE username = $2`,
+		`UPDATE users SET password_hash = $1, token_version = token_version + 1, updated_at = now() WHERE username = $2 AND deleted_at IS NULL`,
 		passwordHash, username,
 	)
 	if err != nil {
@@ -391,7 +408,7 @@ func (s *pgUserStore) ConsumeResetToken(ctx context.Context, token string) (stri
 // GetTokenVersion 查询用户当前 token_version。
 func (s *pgUserStore) GetTokenVersion(ctx context.Context, username string) (int, error) {
 	var v int
-	err := s.db.QueryRowContext(ctx, `SELECT token_version FROM users WHERE username = $1`, username).Scan(&v)
+	err := s.db.QueryRowContext(ctx, `SELECT token_version FROM users WHERE username = $1 AND deleted_at IS NULL`, username).Scan(&v)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, ErrUserNotFound
@@ -431,7 +448,7 @@ func (s *pgUserStore) ListRoles(ctx context.Context) ([]RoleRow, error) {
 // CountUsers 返回用户总数（分页 total 语义）
 func (s *pgUserStore) CountUsers(ctx context.Context) (int, error) {
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE deleted_at IS NULL`).Scan(&total); err != nil {
 		return 0, fmt.Errorf("count users: %w", err)
 	}
 	return total, nil
@@ -551,7 +568,7 @@ func (s *pgUserStore) DeleteRole(ctx context.Context, name string) error {
 		return ErrRoleBuiltin
 	}
 	var inUse bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE $1 = ANY(roles))`, name).Scan(&inUse); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE $1 = ANY(roles) AND deleted_at IS NULL)`, name).Scan(&inUse); err != nil {
 		return fmt.Errorf("check role %s in use: %w", name, err)
 	}
 	if inUse {

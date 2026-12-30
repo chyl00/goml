@@ -179,6 +179,7 @@ var RoutePermissions = map[string][]string{
 	"GET /api/v1/users":           {"users:view"},
 	"POST /api/v1/users":          {"users:write"},
 	"PUT /api/v1/users/:id":       {"users:write"},
+	"DELETE /api/v1/users/:id":    {"users:write"},
 	"PUT /api/v1/users/:id/roles": {"users:write"},
 	"GET /api/v1/roles":           {"roles:view", "users:view"},
 	"GET /api/v1/permissions":     {"roles:view", "roles:write"},

@@ -214,6 +214,7 @@ var RoleTable = auth.RoleTable{
 	"GET /api/v1/users":           {"admin"},
 	"POST /api/v1/users":          {"admin"},
 	"PUT /api/v1/users/:id":       {"admin"},
+	"DELETE /api/v1/users/:id":    {"admin"},
 	"PUT /api/v1/users/:id/roles": {"admin"},
 	"GET /api/v1/roles":           {"viewer"},
 	"GET /api/v1/permissions":     {"admin"},

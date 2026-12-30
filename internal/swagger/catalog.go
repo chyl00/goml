@@ -204,6 +204,7 @@ var Catalog = []Route{
 	{Method: "GET", Path: "/api/v1/users", Summary: "列出用户", Req: tp((*types.UserListReq)(nil)), Resp: tp((*types.UserListResp)(nil)), Role: "admin"},
 	{Method: "POST", Path: "/api/v1/users", Summary: "创建用户", Req: tp((*types.CreateUserReq)(nil)), Resp: tp((*types.RegisterResp)(nil)), Role: "admin"},
 	{Method: "PUT", Path: "/api/v1/users/:id", Summary: "更新用户资料与状态", Req: tp((*types.UpdateUserReq)(nil)), Role: "admin"},
+	{Method: "DELETE", Path: "/api/v1/users/:id", Summary: "软删除用户", Role: "admin"},
 	{Method: "PUT", Path: "/api/v1/users/:id/roles", Summary: "更新用户角色", Req: tp((*types.UpdateRolesReq)(nil)), Role: "admin"},
 	{Method: "GET", Path: "/api/v1/roles", Summary: "列出角色（含权限码）", Resp: tp((*types.RoleRowResp)(nil)), Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/permissions", Summary: "列出权限目录", Resp: tp((*types.PermissionDef)(nil)), Role: "admin"},

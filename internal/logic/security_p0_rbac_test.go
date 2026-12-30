@@ -184,6 +184,14 @@ func (f *p0RBACStore) UpdateUserRoles(_ context.Context, id int64, roles []strin
 	return nil
 }
 
+func (f *p0RBACStore) DeleteUser(_ context.Context, id int64) error {
+	if _, ok := f.users[id]; !ok {
+		return store.ErrUserNotFound
+	}
+	delete(f.users, id)
+	return nil
+}
+
 func (f *p0RBACStore) ListUsers(_ context.Context, limit, offset int) ([]store.UserRow, error) {
 	if limit <= 0 {
 		limit = 50
@@ -256,6 +264,9 @@ func TestP0RBCAPreventsUsersWriteAdminEscalation(t *testing.T) {
 	}
 	if err := l.UpdateUserRoles("1", []string{"viewer"}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("non-admin modifying admin user want ErrForbidden, got %v", err)
+	}
+	if err := l.DeleteUser("1"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("non-admin deleting admin user want ErrForbidden, got %v", err)
 	}
 	// 标准内置只读/提交角色仍可分配
 	if _, err := l.CreateUser("newviewer", "password123", "", []string{"viewer"}); err != nil {

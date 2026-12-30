@@ -150,4 +150,14 @@ describe('endpoints query encoding', () => {
     expect(urls[2]).toBe('/api/v1/experiment-data/ed%2F1/lineage')
     expect(urls[3]).toBe('/api/v1/model-versions/mv%201/archive')
   })
+
+  it('用户软删除端点使用 DELETE /users/:id', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okResponse({ deleted: true }))
+    vi.stubGlobal('fetch', fetchMock)
+    const res = await apiDel.deleteUser(42)
+    expect(res).toEqual({ deleted: true })
+    const call = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(call[0]).toBe('/api/v1/users/42')
+    expect(call[1]?.method).toBe('DELETE')
+  })
 })

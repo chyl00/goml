@@ -336,6 +336,42 @@ func (l *UserLogic) UpdateUserProfile(idStr string, req *types.UpdateUserReq) er
 	return nil
 }
 
+// DeleteUser 管理员软删除用户：保留历史归属与用户名占位，阻止删除自己或最后一个管理员。
+func (l *UserLogic) DeleteUser(idStr string) error {
+	if l.svcCtx.UserStore == nil {
+		return ErrUserStoreUnavailable
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(idStr), 10, 64)
+	if err != nil || id <= 0 {
+		return fmt.Errorf("%w: 用户 ID 不合法", ErrInvalidArgument)
+	}
+	target, err := l.svcCtx.UserStore.GetUserByID(l.ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrUserNotFound) {
+			return ErrUserNotFound
+		}
+		return err
+	}
+	if claims := auth.FromContext(l.ctx); claims != nil && claims.Subject == target.Username {
+		return fmt.Errorf("%w: 不能删除当前登录账号", ErrConflict)
+	}
+	if !isAdminRequest(l.ctx) && containsRole(target.Roles, "admin") {
+		return fmt.Errorf("%w: 仅管理员可以删除管理员账号", ErrForbidden)
+	}
+	if containsRole(target.Roles, "admin") {
+		if err := l.ensureNotLastAdmin(id); err != nil {
+			return err
+		}
+	}
+	if err := l.svcCtx.UserStore.DeleteUser(l.ctx, id); err != nil {
+		if errors.Is(err, store.ErrUserNotFound) {
+			return ErrUserNotFound
+		}
+		return err
+	}
+	return nil
+}
+
 // checkUserFieldsUnique 唯一性业务校验：用户名/邮箱/手机号；excludeID 用于更新时排除自身。
 func (l *UserLogic) checkUserFieldsUnique(excludeID int64, username, email, phone string) error {
 	if username != "" {
@@ -533,7 +569,7 @@ func (l *UserLogic) ensureNotLastAdmin(targetID int64) error {
 		}
 	}
 	if admins == 0 {
-		return fmt.Errorf("%w: cannot remove the last admin", ErrConflict)
+		return fmt.Errorf("%w: 不能移除或删除最后一个管理员", ErrConflict)
 	}
 	return nil
 }

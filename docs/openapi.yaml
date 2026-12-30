@@ -9757,6 +9757,46 @@ paths:
       tags:
       - users
   /api/v1/users/{id}:
+    delete:
+      operationId: delete_api_v1_users_id
+      parameters:
+      - description: Bearer <JWT>（viewer/submit 角色）
+        in: header
+        name: Authorization
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  code:
+                    type: integer
+                  data:
+                    type: object
+                  msg:
+                    type: string
+                required:
+                - code
+                - data
+                type: object
+          description: 成功
+        "401":
+          description: 未认证 / token 过期
+        "403":
+          description: 权限不足
+        "422":
+          description: 请求参数校验失败
+      summary: 软删除用户
+      tags:
+      - users
     put:
       operationId: put_api_v1_users_id
       parameters:

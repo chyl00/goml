@@ -97,6 +97,32 @@ func UserUpdateHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	}
 }
 
+// UserDeleteHandler DELETE /api/v1/users/:id —— 管理员软删除用户
+func UserDeleteHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := pathvar.Vars(r)["id"]
+		if err := logic.NewUserLogic(r.Context(), svcCtx).DeleteUser(id); err != nil {
+			switch {
+			case errors.Is(err, logic.ErrInvalidArgument):
+				errcode.WriteError(w, errcode.ErrValidation, cleanLogicErrorMessage(err, logic.ErrInvalidArgument))
+			case errors.Is(err, logic.ErrForbidden):
+				errcode.WriteError(w, errcode.ErrForbidden, cleanLogicErrorMessage(err, logic.ErrForbidden))
+			case errors.Is(err, logic.ErrConflict):
+				errcode.WriteError(w, errcode.ErrConflict, cleanLogicErrorMessage(err, logic.ErrConflict))
+			case errors.Is(err, logic.ErrUserNotFound):
+				errcode.WriteError(w, errcode.ErrNotFound, "用户不存在")
+			case errors.Is(err, logic.ErrUserStoreUnavailable):
+				errcode.WriteError(w, errcode.ErrServiceUnavailable, "用户服务暂时不可用，请稍后重试")
+			default:
+				log.Printf("delete user: %v", err)
+				errcode.WriteError(w, errcode.ErrInternal, "删除用户失败，请稍后重试")
+			}
+			return
+		}
+		errcode.WriteOK(w, http.StatusOK, map[string]bool{"deleted": true})
+	}
+}
+
 // UserRolesHandler PUT /api/v1/users/:id/roles —— 更新用户角色
 func UserRolesHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

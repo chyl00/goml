@@ -213,6 +213,7 @@ func businessRoutes(svcCtx *svc.ServiceContext, authSvc *auth.Service) []rest.Ro
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/users", Handler: UserListHandler(svcCtx)},
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/users", Handler: UserCreateHandler(svcCtx)},
 		{Method: http.MethodPut, Path: constants.APIPrefix + "/users/:id", Handler: UserUpdateHandler(svcCtx)},
+		{Method: http.MethodDelete, Path: constants.APIPrefix + "/users/:id", Handler: UserDeleteHandler(svcCtx)},
 		{Method: http.MethodPut, Path: constants.APIPrefix + "/users/:id/roles", Handler: UserRolesHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/roles", Handler: RolesHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/permissions", Handler: PermissionsHandler(svcCtx)},

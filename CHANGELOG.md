@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased] — 2026-12-30 用户软删除
+
+### 用户管理
+- 新增软删除：`DELETE /api/v1/users/:id`（`users:write`）。迁移 `047_user_soft_delete.sql` 为 `users` 增加 `deleted_at` 与活跃用户部分索引；删除仅写入 `deleted_at` 并递增 `token_version`，保留用户行与用户名/邮箱/手机号唯一占位，旧 JWT 立即失效。
+- 登录、用户列表/总数、按 ID/用户名/邮箱/手机号查询、资料更新、角色更新、密码重置与 `token_version` 校验统一过滤 `deleted_at IS NULL`；角色占用检查同步忽略已删除用户。
+- 删除保护：禁止删除当前登录账号；非 admin 不得删除 admin 账号；不得删除最后一个管理员。
+- 用户管理页新增「删除」按钮与危险操作二次确认（展示用户名与软删除影响说明），当前登录账号按钮禁用并提示。
+
+### 验证
+- 后端 `gofmt`、`go vet -tags embed_web ./...`、`CGO_ENABLED=0 go build -tags embed_web ./services/... ./cmd/openapi-gen`、`go run ./cmd/openapi-gen -check`、架构依赖检查与重复扫描、全量 `go test -race -tags embed_web ./services/... ./cmd/... ./internal/... -count=1` 通过；新增逻辑/Handler/Store 软删除与删除保护回归测试。
+- 前端 `npx vue-tsc -b`、`npx vitest run`（31 文件 / 146 用例）、`npx vite build` 通过；新增用户软删除端点测试。
+- `docs/openapi.yaml` 已随 `swagger.Catalog` 同步生成。
+
 ## [Unreleased] — 2026-12-30 本地模型长上下文与 IDE 运行时提示修复
 
 ### 本地 qwen-7b 长上下文支持
