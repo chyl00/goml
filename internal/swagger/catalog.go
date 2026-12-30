@@ -23,11 +23,11 @@ var Catalog = []Route{
 	{Method: "POST", Path: "/api/v1/auth/forgot-password", Summary: "忘记密码（发起重置）", Req: tp((*types.ForgotReq)(nil)), Resp: tp((*types.ForgotResp)(nil))},
 	{Method: "POST", Path: "/api/v1/auth/reset-password", Summary: "重置密码", Req: tp((*types.ResetReq)(nil))},
 
-	// ---- 任务（核心资源）----
-	{Method: "POST", Path: "/api/v1/tasks", Summary: "幂等提交任务", Req: tp((*types.SubmitReq)(nil)), Resp: tp((*types.TaskResp)(nil)), Role: "submit"},
-	{Method: "GET", Path: "/api/v1/tasks", Summary: "分页列出任务（phase/limit/offset/labels）", Resp: tp((*types.TaskResp)(nil)), Role: "viewer"},
-	{Method: "GET", Path: "/api/v1/tasks/:id", Summary: "查任务详情", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.TaskResp)(nil)), Role: "viewer"},
-	{Method: "POST", Path: "/api/v1/tasks/:id/cancel", Summary: "幂等取消任务", Req: tp((*types.CancelReq)(nil)), Resp: tp((*types.TaskResp)(nil)), Role: "submit"},
+	// ---- 通用任务（任意容器镜像的批处理 / 脚本任务）----
+	{Method: "POST", Path: "/api/v1/tasks", Summary: "幂等提交通用任务（任意容器镜像）", Req: tp((*types.SubmitReq)(nil)), Resp: tp((*types.TaskResp)(nil)), Role: "submit"},
+	{Method: "GET", Path: "/api/v1/tasks", Summary: "分页列出通用任务（phase/limit/offset/labels）", Resp: tp((*types.TaskResp)(nil)), Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/tasks/:id", Summary: "查通用任务详情", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.TaskResp)(nil)), Role: "viewer"},
+	{Method: "POST", Path: "/api/v1/tasks/:id/cancel", Summary: "幂等取消通用任务", Req: tp((*types.CancelReq)(nil)), Resp: tp((*types.TaskResp)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/tasks/:id/logs", Summary: "流式查看任务日志（SSE）", Req: tp((*types.GetReq)(nil)), SSE: true, Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/tasks/:id/dag", Summary: "查任务依赖 DAG 图", Req: tp((*types.GetReq)(nil)), Resp: tp((*types.DAGResp)(nil)), Role: "viewer"},
 	{Method: "GET", Path: "/api/v1/tasks/:id/progress", Summary: "实时进度流（结构化 SSE）", Req: tp((*types.GetReq)(nil)), SSE: true, Role: "viewer"},

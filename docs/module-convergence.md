@@ -31,7 +31,7 @@
 | 字段 | 说明 |
 |---|---|
 | `id` / `path` | 模块唯一标识，同时作为路由 path、菜单 key 与 `name`（当前约定 `id === path`） |
-| `title` / `label` | 浏览器标题与侧栏显示名（如 `tasks` → 通用任务） |
+| `title` / `label` | 浏览器标题与侧栏显示名（收敛后保持一致，如 `tasks` → 通用任务） |
 | `icon` | Ant Design Vue 图标组件名，需在 `AppNav.vue` 的 `ICON_MAP` 中有映射 |
 | `permission` | 访问所需权限码；必须存在于后端 `PermissionCatalog` 或为已登记权限 |
 | `group` / `tier` | 所属分组与 `core`/`extension` 分层，模块 tier 必须与分组 tier 一致 |

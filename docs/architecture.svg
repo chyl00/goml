@@ -29,9 +29,9 @@
     <rect x="240" y="80" width="200" height="86" rx="10" fill="#1e3a8a" stroke="#60a5fa" stroke-width="1.5"/>
   </g>
   <text x="340" y="104" text-anchor="middle" fill="#e2e8f0" font-size="15" font-weight="700">API / 领域服务</text>
-  <text x="340" y="122" text-anchor="middle" fill="#bfdbfe" font-size="11">go-zero · 权限码 RBAC（45 个）</text>
+  <text x="340" y="122" text-anchor="middle" fill="#bfdbfe" font-size="11">go-zero · 权限码 RBAC（46 个）</text>
   <text x="340" y="138" text-anchor="middle" fill="#bfdbfe" font-size="11">BFF :8088 · 独立服务容器</text>
-  <text x="340" y="154" text-anchor="middle" fill="#93c5fd" font-size="11">PostgreSQL · 46 迁移 / 40 表</text>
+  <text x="340" y="154" text-anchor="middle" fill="#93c5fd" font-size="11">PostgreSQL · 54 迁移 / 44 表</text>
 
   <!-- Redis -->
   <g filter="url(#shadow)">
@@ -78,7 +78,7 @@
   <g filter="url(#shadow)">
     <rect x="240" y="360" width="200" height="66" rx="10" fill="#164e63" stroke="#22d3ee" stroke-width="1.5"/>
   </g>
-  <text x="340" y="384" text-anchor="middle" fill="#cffafe" font-size="13" font-weight="700">PostgreSQL · 46 迁移 / 40 表</text>
+  <text x="340" y="384" text-anchor="middle" fill="#cffafe" font-size="13" font-weight="700">PostgreSQL · 54 迁移 / 44 表</text>
   <text x="340" y="402" text-anchor="middle" fill="#a5f3fc" font-size="11">8 态 + 乐观锁 · task_event 审计</text>
   <text x="340" y="416" text-anchor="middle" fill="#a5f3fc" font-size="11">Cron / 模板 / 审计 / 集群</text>
 
@@ -87,7 +87,7 @@
     <rect x="30" y="360" width="180" height="66" rx="10" fill="#312e81" stroke="#818cf8" stroke-width="1.5"/>
   </g>
   <text x="120" y="384" text-anchor="middle" fill="#e0e7ff" font-size="13" font-weight="700">Prometheus + Grafana</text>
-  <text x="120" y="402" text-anchor="middle" fill="#c7d2fe" font-size="11">9 指标 · 10 面板大盘</text>
+  <text x="120" y="402" text-anchor="middle" fill="#c7d2fe" font-size="11">核心指标 · 19 面板大盘</text>
   <text x="120" y="416" text-anchor="middle" fill="#c7d2fe" font-size="11">对账吞吐 / 错误率 / 队列</text>
 
   <!-- 连线 -->

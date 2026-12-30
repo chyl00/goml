@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased] — 2026-12-31 文档与工程产物清理：移除重复/过时内容并对齐代码与文档
+
+### 删除的过时/中间产物
+- 删除重复且过时的 Helm Chart 副本 `deployments/helm/`（根目录 `helm/` 为唯一 Chart），`Makefile` 的 `helm-template` 目标改指向 `helm/`。
+- 删除已废弃的 `web/e2e/` 旧 Playwright JS 套件（依赖已移除的默认账号与旧表单字段）；保留并统一使用 `web/e2e-ui/`，`web/package.json` 补齐 `test:e2e` 脚本，`.gitignore` 同步 Playwright 报告/结果目录。
+- 移除误入库的 5 个 `.pyc` 字节码文件并清理本地 `__pycache__/` 缓存。
+
+### 文档刷新
+- `README.md` 重构为当前产品形态：核心 5 分钟主路径 vs 扩展模块、通用任务 vs 训练作业边界、当前架构/端口/配置/验证命令/文档索引，移除阶段化历史叙述与重复 API 细节。
+- 重写 `docs/integration.md`：补充通用任务新字段与校验约束、资源 requests+limits 语义、Cron TaskSpec 新字段、当前权限数（46）、迁移/表数（54/44）、Redis 键与 19 面板监控；移除已不存在的队列/Sensors 接口与旧手工灌 SQL 列表，修正无免鉴权模式、arraySize 上限 1000、无默认账号口令等描述。
+- 同步更新 `docs/manual.md`、`docs/microservice-split.md`、`docs/ide-workspace.md`、`docs/troubleshooting.md`、`docs/platform-runbook.md`、`docs/module-convergence.md`、`web/README.md`、`docs/architecture.svg` 中的计数、链接、Helm 路径与测试说明；修正手册中失效的绝对链接与旧登录示例。
+
+### 代码一致性
+- `TaskLogic.CreateCron` 对 `TaskSpec` 复用与 `Submit` 相同的 `name` / `workingDir` / `env` / `entrypoint` / `command` 校验（新增共享 helper 与单测）。
+- Swagger 目录中的任务摘要统一为「通用任务（任意容器镜像）」并重新生成 `docs/openapi.yaml`。
+
 ## [Unreleased] — 2026-12-31 通用任务去训练化：任意容器任务入口与运行时参数补齐
 
 ### 后端运行参数

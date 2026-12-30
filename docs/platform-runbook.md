@@ -2,7 +2,7 @@
 
 > 工作目录：`/home/<deploy-user>/goproject/src/base`（WSL Ubuntu）；以下命令在 WSL 中执行。  
 > 工具路径（本机实际环境）：Go `export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"`；Node `export PATH="$HOME/.nvm/versions/node/v24.18.1/bin:$PATH"`。  
-> 说明：`Makefile` 的 `helm-template` 目标仍指向旧目录，本命令集直接给出当前仓库 `helm/` 下的可执行命令。
+> 说明：根目录 `helm/` 为唯一 Helm Chart，`make helm-template` 与下文手工命令等价。
 
 ## 1. 环境准备
 
@@ -267,7 +267,7 @@ helm upgrade --install mini-ml-platform ./helm \
   --set server.image.tag=<tag>
 ```
 
-> 注意：`Makefile` 的 `helm-template` 目标仍指向 `deployments/helm/...`（与当前根目录 `helm/` 不一致），请以上述 `helm template ./helm` 命令为准。
+> 说明：`make helm-template` 已指向根目录 `helm/`；上述 `helm template mini-ml-platform ./helm` 为等价手工命令。
 
 ## 6. 网关协议冒烟（需要 server + 网关 API Key）
 

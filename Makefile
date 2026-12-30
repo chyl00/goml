@@ -60,9 +60,9 @@ build:
 	cd web && npm run build
 	CGO_ENABLED=0 go build -tags embed_web -o bin/server ./services/server
 
-# Helm 模板校验
+# Helm 模板校验（Chart 位于仓库根目录 helm/）
 helm-template:
-	helm template deployments/helm/mini-ml-platform/ --debug
+	helm template helm/ --debug
 
 # 部署（手动应急通道，优先使用 GitHub Actions 方案 A self-hosted runner）
 # 主机/用户/路径/私钥必须通过环境变量显式注入，禁止硬编码生产地址

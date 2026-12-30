@@ -1,7 +1,7 @@
 # Mini ML Platform 使用手册
 
-> 版本：2.4（2026-12-30，BFF + 微服务角色运行形态）· 适用读者：终端用户（运营/算法工程师）与开发者（二次开发/维护）
-> 交叉引用：[微服务拆分与数据归属方案](microservice-split.md) · [共享模块规范](architecture/SHARED_MODULE_GUIDELINES.md) · [OpenAPI 契约](openapi.yaml) · [CHANGELOG](/CHANGELOG.md)
+> 版本：2.5（2026-12-31，BFF + 微服务角色运行形态）· 适用读者：终端用户（运营/算法工程师）与开发者（二次开发/维护）
+> 交叉引用：[微服务拆分与数据归属方案](microservice-split.md) · [共享模块规范](architecture/SHARED_MODULE_GUIDELINES.md) · [OpenAPI 契约](openapi.yaml) · [CHANGELOG](../CHANGELOG.md)
 
 **目录**
 
@@ -71,7 +71,7 @@ go build ./services/...                    # 构建全部角色（server/bff 默
 
 ### 方式四：生产微服务部署（Docker Compose，10 角色，现行生产形态）
 
-生产编排 `deployments/docker-compose.prod.yml` 为每个角色使用独立 Dockerfile（`services/<role>/Dockerfile`）与独立镜像 `mini-compute-platform/<role>:latest`，分别启动 10 个角色容器；统一入口为 BFF `http://<host>:8088/web/`（同时代理 `/api/v1/**`、`/v1/**`、`/v2/**`），7 个领域服务 + `gateway` 映射宿主机 8081–8089，`worker` 映射 8090 健康端口。详细端口、地址与 CI 流程见 [README「60 服务器生产部署」](../README.md#60-服务器生产部署)。
+生产编排 `deployments/docker-compose.prod.yml` 为每个角色使用独立 Dockerfile（`services/<role>/Dockerfile`）与独立镜像 `mini-compute-platform/<role>:latest`，分别启动 10 个角色容器；统一入口为 BFF `http://<host>:8088/web/`（同时代理 `/api/v1/**`、`/v1/**`、`/v2/**`），7 个领域服务 + `gateway` 映射宿主机 8081–8089，`worker` 映射 8090 健康端口。详细端口、地址与 CI 流程见 [README 生产部署与 CI](../README.md#9-生产部署与-ci) 与 [运维命令手册](platform-runbook.md)。
 
 ```bash
 cd /home/<deploy-user>/goproject
@@ -96,10 +96,10 @@ docker compose --env-file deployments/.env -f deployments/docker-compose.prod.ym
 通用任务用于运行**任意容器镜像**的批处理、脚本或数据处理作业，不绑定数据集、模型或 MLflow；训练模型请使用「训练作业」。提交时除镜像外可配置启动参数（`command`）、可选覆盖入口命令（`entrypoint`）、工作目录（`workingDir`）、环境变量（`env`）、资源规格（`resources.cpu/memory/nvidia.com/gpu`）、超时与失败重试次数。
 
 ```bash
-# 登录获取 JWT
+# 登录获取 JWT（使用管理员创建或 bootstrap 的账号，不存在默认口令）
 TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"admin"}' | jq -r .data.token)
+  -d '{"username":"<用户名>","password":"<密码>"}' | jq -r .data.token)
 
 # 幂等提交（id 客户端生成，重复提交返回同一任务）
 curl -X POST http://localhost:8080/api/v1/tasks \
@@ -113,12 +113,12 @@ curl -X POST http://localhost:8080/api/v1/tasks \
   }'
 
 # 查询状态 / 取消 / 流式日志
-curl http://localhost:8080/api/v1/tasks/task-001
-curl -X POST http://localhost:8080/api/v1/tasks/task-001/cancel
-curl -N http://localhost:8080/api/v1/tasks/task-001/logs
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/tasks/task-001
+curl -X POST -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/tasks/task-001/cancel
+curl -N -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/tasks/task-001/logs
 ```
 
-### 3.2 训练任务（阶段 B）
+### 3.2 训练作业
 
 主路径：先在「数据集」上传 JSONL/CSV 生成版本，再在「训练作业」表单直接下拉选择**数据集 + 版本**；后端自动解析对象路径并注入容器环境变量（无需填写 bucket/key）。默认镜像 `mini-ml-trainer:cpu` 为 CPU 版，GPU 训练请选择 `mini-ml-trainer:gpu`（界面会提示 CPU 镜像与 GPU 申请不匹配）。基础设施参数（Checkpoint/Spot/手动 YAML）折叠在「高级配置」中。
 
@@ -140,7 +140,7 @@ curl -X POST http://localhost:8080/api/v1/training-jobs/train-001/retry
 
 `spot: true` 使用 Spot 抢占式 GPU：中断自动续训（训练脚本从 MinIO `latest.pt` 恢复 epoch/优化器，复用同一 MLflow Run）。
 
-### 3.3 推理网关（阶段 C）
+### 3.3 推理网关与用量
 
 ```bash
 # 创建 API Key（仅创建时返回一次明文，存储只留哈希）
@@ -168,7 +168,7 @@ curl -X POST http://localhost:8080/api/v1/inference-services/svc-001/release   #
 curl -X POST http://localhost:8080/api/v1/inference-services/svc-001/rollback # 一键回滚
 ```
 
-### 3.5 用户体验增强（12 项）
+### 3.5 扩展能力与快捷入口（12 项）
 
 ```bash
 # F1 推理 Playground——在线试模型（不部署服务）
@@ -303,7 +303,7 @@ curl -X POST http://localhost:8080/api/v1/ai/assist \
 - **训练作业配置规则**：默认由上方可视化微调参数（微调类型、基座模型、数据集、lr/epochs/batch_size、LoRA 参数等）自动生成训练配置 YAML；只有勾选「高级：手动编辑训练配置 YAML」后才以手写 YAML 为准。克隆历史作业时会解析原 YAML 回填表单，并默认进入手动模式以保留自定义字段，可取消勾选切回可视化参数生成。
 - **统一日志查看器**：任务日志、训练日志与 IDE 训练日志弹窗均支持自动跟随最新日志、上滚暂停自动滚动并一键回到底部、复制、下载 txt 与失败重试；单次最多保留最近约 512KB 日志并在截断时提示，避免长时间训练导致页面卡顿。
 - **IDE 未保存保护**：关闭未保存文件或切换代码仓库前会提示未保存修改数量，确认后才放弃修改；数据集样本预览在快速切换版本或翻页时只展示最新请求结果。
-- **导航分组**：调用与用量归入「访问治理」与 API Key 同组；开发工具以代码编辑为首项，可直接在编辑器内选择工作空间/仓库。
+- **导航分组**：按模块注册表收敛为「开始 / 核心流程 / 开发环境 / 扩展模块 / 系统管理」；核心流程固定为数据集、训练作业、模型版本、推理服务、API Key、网关用量，扩展能力默认折叠在「扩展模块」。开发工具以代码编辑为首项，可直接在编辑器内选择工作空间/仓库。
 - **审计日志筛选**：操作人、资源、资源 ID、时间范围均可筛选（服务端过滤），支持一键重置；筛选无结果时引导重置。
 - **训练流水线详情**：列表支持打开详情抽屉查看步骤时间线、失败消息、关联训练作业/计算任务与训练日志，并可在抽屉内重试；失败原因与重试权限提示一一对应。
 - **结构化配置表单**：环境变量统一使用「名称 + 值」逐行编辑器；额外运行参数、其它配置等自定义 JSON 收进高级折叠区，常规配置使用可视化表单（IDE 仓库设置支持 Python 版本、默认镜像、依赖包与环境变量）。
@@ -329,7 +329,7 @@ curl -X POST http://localhost:8080/api/v1/ai/assist \
 
 ## 1.5 功能边界说明
 
-- **平台不做**：代码开发（只执行容器化任务）、模型训练逻辑（训练脚本在用户镜像内）、数据标注
+- **平台不做**：训练脚本/算法逻辑正确性（由用户镜像负责）、数据标注、GPU 集群物理运维；在线 IDE 与 AI 助手只提供辅助开发能力，不替代完整本地/云端 IDE
 - **Spot 任务**：适合可中断训练；`checkpoint.interval` 建议 ≥1 epoch，否则中断丢失进度
 - **语义缓存**：仅非流式请求；命中返回缓存响应（`X-Cache: HIT`），敏感数据场景请关闭（`gateway` 配置）
 - **配额**：API Key 级（RPM/TPM/Token 预算）+ 项目级（`projectQuota` 日预算按天重置），超限 429
@@ -394,7 +394,7 @@ internal/
   logic/            业务逻辑（编排 store + 校验，返回哨兵错误）
   store/            仓储层（唯一写 SQL；接口在 task.go，实现按资源分文件）
   model/            领域模型（Task/TrainingJob/InferenceService，无 IO）
-  gateway/          推理网关（7 文件：路由/安全/熔断/缓存/熔断器/canary/评测）
+  gateway/          推理网关（路由/安全/配额/熔断/缓存/canary/评测/playground/triton 等）
   provider/         多厂商 Provider Registry
   k8s/              CRD 类型 + 两个 Controller（Task/TrainingJob/InferenceService）
   scheduler/        事件驱动 + 5s 对账
@@ -402,8 +402,8 @@ internal/
   queue/ limiter/ cache/ redisx/ config/ constants/ errcode/ svc/ cron/
   util/             公共工具（分页/JSON/请求 ID；准入：≥3 处调用、仅标准库）
 training/           PyTorch 训练项目（train.py / Dockerfile / config 示例）
-migrations/         SQL 迁移（46 个，go:embed 内嵌；40 张表）
-deployments/        docker-compose.prod.yml（10 角色独立镜像）/ CRD / Grafana / Airflow DAG
+migrations/         SQL 迁移（54 个，go:embed 内嵌；44 张表）
+deployments/        docker-compose.prod.yml（10 角色独立镜像）/ CRD / Grafana / Prometheus / MinIO / MLflow / Airflow DAG
 helm/               Chart（server/PG/Redis/HPA/Alertmanager/PDB/备份/迁移 hook）
 tests/              集成测试（REST + PG 状态机 + 训练降级）
 docs/               使用手册 / 接入 / 故障排查 / 微服务拆分 / gRPC / IDE / 实验管理 / OpenAPI
@@ -413,23 +413,23 @@ docs/               使用手册 / 接入 / 故障排查 / 微服务拆分 / gRP
 
 | 模块 | 入口文件 | 核心逻辑 |
 |---|---|---|
-| 状态机 | [store/task.go](/internal/store/task.go) | 乐观锁 UPDATE（WHERE phase=前态）+ 事件同事务；8 态合法转移表 |
+| 状态机 | [store/task.go](../internal/store/task.go) | 乐观锁 UPDATE（WHERE phase=前态）+ 事件同事务；8 态合法转移表 |
 | 幂等 | store/task.go `Create` | PG `ON CONFLICT (id) DO NOTHING`；CRD 存在即跳过；Transition 乐观锁 |
-| 调度 | [scheduler](/internal/scheduler) | 事件驱动 + 5s 对账兜底，双状态机漂移留痕 `task_event` |
-| 训练 | [traininglogic.go](/internal/logic/traininglogic.go) | MLflow Run 预创建注入 env；配额硬隔离（429）；Spot 续训 |
-| 网关路由 | [gateway.go](/internal/gateway/gateway.go) `resolveRoutes` | model → 本地服务 + 厂商路由（顺序即 fallback，canary+weight） |
-| 熔断重试 | [provider/circuitbreaker.go](/internal/provider) | closed/open/half-open；仅首字节前重试；主备降级 |
-| Canary 门禁 | [canary.go](/internal/gateway/canary.go) | 窗口错误率/延迟超阈值 → 权重归零 + 冷却期 + 审计 |
+| 调度 | [scheduler](../internal/scheduler) | 事件驱动 + 5s 对账兜底，双状态机漂移留痕 `task_event` |
+| 训练 | [traininglogic.go](../internal/logic/traininglogic.go) | MLflow Run 预创建注入 env；配额硬隔离（429）；Spot 续训 |
+| 网关路由 | [gateway.go](../internal/gateway/gateway.go) `resolveRoutes` | model → 本地服务 + 厂商路由（顺序即 fallback，canary+weight） |
+| 熔断重试 | [provider/circuitbreaker.go](../internal/provider) | closed/open/half-open；仅首字节前重试；主备降级 |
+| Canary 门禁 | [canary.go](../internal/gateway/canary.go) | 窗口错误率/延迟超阈值 → 权重归零 + 冷却期 + 审计 |
 | 语义缓存 | [cache.go](../internal/gateway/semcache/cache.go) | sha256(model+messages+采样参数) → Redis/内存 LRU |
-| 配额 | [security.go](/internal/gateway/security.go) | API Key 级滑窗 + 项目级日预算（按天重置） |
-| 错误出口 | [errcode](/internal/errcode) + [handler/errorx.go](/internal/handler/errorx.go) | logic 哨兵错误 → `WriteLogicError` 统一映射（唯一出口） |
+| 配额 | [security.go](../internal/gateway/security.go) | API Key 级滑窗 + 项目级日预算（按天重置） |
+| 错误出口 | [errcode](../internal/errcode) + [handler/errorx.go](../internal/handler/errorx.go) | logic 哨兵错误 → `WriteLogicError` 统一映射（唯一出口） |
 
 ## 2.4 开发环境配置
 
 ```bash
 # 依赖：Go 1.26+、Docker（PG/Redis service 容器）、kubectl + kind（可选）
 go run ./services/server                    # 启动（读 configs/config.yml）
-go test ./tests/ -v -count=1           # 集成测试（自动起 PG/Redis 容器）
+TEST_PG_DSN=postgres://... go test ./tests/... -count=1  # 集成测试（需 TEST_PG_DSN；未设置时跳过）
 go test -race ./...                    # 全量竞态测试
 
 # 配置优先级：环境变量 > configs/config.yml > 默认值
@@ -456,7 +456,7 @@ AUTH_SECRET=xxx DB_HOST=localhost go run ./services/server
 | 网关路由 | 响应头 `X-Provider` / `X-Canary` / `X-Cache`；`GET /api/v1/llm/providers` |
 | 配额拒绝 | 429 响应 `message`（区分 API Key 级 / 项目级） |
 | 训练失败 | `?rank=N` 日志流 + MLflow Run 指标 + MinIO checkpoint |
-| 指标 | `GET /metrics`（llm_* / compute_* / reconcile_* 指标族） |
+| 指标 | `GET /metrics`（`http_*` / `llm_*` / `ai_assist_*` / `reconcile_*` 指标族） |
 
 ## 2.7 版本迭代规范
 

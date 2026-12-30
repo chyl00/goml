@@ -27,7 +27,7 @@ export interface ModuleDef {
   path: string
   /** 浏览器标题 / 面包屑当前页名称 */
   title: string
-  /** 侧栏菜单显示名（可与 title 不同，如 tasks → 通用任务） */
+  /** 侧栏菜单显示名（当前收敛后与 title 保持一致） */
   label: string
   /** Ant Design Vue 图标组件名 */
   icon: string

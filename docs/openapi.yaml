@@ -9449,7 +9449,7 @@ paths:
           description: 权限不足
         "422":
           description: 请求参数校验失败
-      summary: 分页列出任务（phase/limit/offset/labels）
+      summary: 分页列出通用任务（phase/limit/offset/labels）
       tags:
       - tasks
     post:
@@ -9490,7 +9490,7 @@ paths:
           description: 权限不足
         "422":
           description: 请求参数校验失败
-      summary: 幂等提交任务
+      summary: 幂等提交通用任务（任意容器镜像）
       tags:
       - tasks
   /api/v1/tasks/{id}:
@@ -9531,7 +9531,7 @@ paths:
           description: 权限不足
         "422":
           description: 请求参数校验失败
-      summary: 查任务详情
+      summary: 查通用任务详情
       tags:
       - tasks
   /api/v1/tasks/{id}/cancel:
@@ -9572,7 +9572,7 @@ paths:
           description: 权限不足
         "422":
           description: 请求参数校验失败
-      summary: 幂等取消任务
+      summary: 幂等取消通用任务
       tags:
       - tasks
   /api/v1/tasks/{id}/dag:

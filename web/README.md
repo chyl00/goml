@@ -18,7 +18,7 @@ Vue 3 + Vite + TypeScript + Ant Design Vue 4 + Pinia + Vue Router 构建的企�
 web/
 ├── index.html                 # SPA 入口 HTML（标题、主题色、挂载点）
 ├── vite.config.ts             # base=/web/、AntDV 自动按需引入、/api 开发代理、Vitest 配置
-├── tsconfig.json / tsconfig.tsbuildinfo
+├── tsconfig.json             # TypeScript 配置
 ├── package.json               # 依赖与 dev/build/test/lighthouse 脚本
 ├── embed.go                   # Go go:embed all:dist，挂载 dist 为 /web
 ├── e2e-ui/                    # Playwright UI 冒烟/响应式/无障碍用例与 Mock API fixtures
@@ -193,7 +193,7 @@ EXPOSE 80
 
 - `/web/` 可直接打开且刷新任意子路由（如 `/web/roles`、`/web/users`）不返回 404。
 - 静态资源路径以 `/web/assets/` 开头，`index.html` 无缓存，带 hash 资源可长缓存。
-- `/api/v1` 反向代理保留 `Authorization` 头且不走缓存；后端全部迁移（`bff -migrate=all`，当前 46 个）已执行。
+- `/api/v1` 反向代理保留 `Authorization` 头且不走缓存；后端全部迁移（`bff -migrate=all`，当前 54 个）已执行。
 - 首次登录后 `/api/v1/auth/me` 返回 `permissions`，菜单按角色动态展示；`viewer` 不展示写入按钮与系统管理入口，直接访问 `/web/roles` 应跳转 `/web/403`。
 - 移动端（≤768px）抽屉导航、表格横向滚动与弹窗宽度正常。
 
@@ -201,4 +201,4 @@ EXPOSE 80
 
 - 当前构建仍有 CodeMirror 及语言包形成的大 chunk（>700 kB）警告；该包仅在进入 IDE 路由时按需加载，不在首屏加载，后续可继续按语言包拆分。
 - 认证 token 沿用现有后端契约保存在 `localStorage.mcp_token`；如需更高 XSS 防护，可在后端支持后迁移至 `HttpOnly` Cookie + CSRF 防护。
-- 前端测试覆盖了权限菜单工具函数、请求层、格式化/响应式等单元测试；`web/e2e-ui/` 需在安装 Playwright 浏览器后运行，CI 环境建议将 `npm test`、`npm run build` 与 E2E 纳入流水线。
+- 前端测试覆盖了权限菜单工具函数、请求层、格式化/响应式等单元测试；`web/e2e-ui/` 为当前 Playwright 测试套件，安装浏览器后运行 `npm run test:e2e`（默认使用本地 preview 与 Mock API，不需内网地址）。

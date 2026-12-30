@@ -17,7 +17,7 @@
 
 - 北向（客户端→平台）：继续使用现有 REST `/api/v1/**` 与 OpenAI 兼容 `/v1/**`，**URL、请求体、响应体、错误码保持兼容**。
 - 东向（服务间）：使用 gRPC（`proto/**` 包含 7 个服务包 + 公共包、8 个 proto 文件，当前保留 28 个跨服务 RPC，`gen/**` 已生成 Go 桩代码）；BFF 对外 REST 仍以 HTTP 反代为主，gRPC 用于服务端实现、worker→modelasset 调用与 BFF `/readyz` 探活，后续按领域逐步迁移 BFF 调用。
-- 数据：每个服务独占自己的表（**共 40 张表、46 个迁移，单一写入方**），禁止跨服务直接 JOIN 或跨库事务，跨服务一致性通过幂等 + 事件最终一致实现（尚共用单个 PostgreSQL `compute` 库）。
+- 数据：每个服务独占自己的表（**共 44 张表、54 个迁移，单一写入方**），禁止跨服务直接 JOIN 或跨库事务，跨服务一致性通过幂等 + 事件最终一致实现（尚共用单个 PostgreSQL `compute` 库）。
 - 通信基线：`internal/grpcx` 提供服务发现（DNS / 静态 Endpoints）、round_robin 负载均衡、超时、幂等重试、TLS/mTLS、keepalive、健康检查与 panic 恢复。
 
 ### 1.2 已落地 vs 目标态
@@ -25,8 +25,8 @@
 | 项目 | 当前状态（2026-12-29） | 后续演进 |
 |---|---|---|
 | 进程形态 | 已物理拆分：BFF + 7 个领域服务 + gateway + worker 共 10 个生产容器；`services/server` 保留 all-in-one 兼容模式 | K8s 独立 Deployment/Service/HPA（目前仅 Compose 生产编排落地） |
-| 领域边界 | 独立服务目录 `services/<role>`（`main.go` + `grpcserver/` + 独立 Dockerfile）；`internal/routing` 路由单一事实源；`business_routes.go` 153 条业务路由 | 持续收敛跨域调用，新增路由同步权限表与 OpenAPI |
-| 数据存储 | 单个 PostgreSQL `compute` 库、40 张表、46 个迁移（001–046） | 按服务拆 schema/实例、Outbox 事件与只读投影（当前仅按表归属逻辑隔离） |
+| 领域边界 | 独立服务目录 `services/<role>`（`main.go` + `grpcserver/` + 独立 Dockerfile）；`internal/routing` 路由单一事实源；`business_routes.go` 路由同步登记权限与 OpenAPI | 持续收敛跨域调用，新增路由同步权限表与 OpenAPI |
+| 数据存储 | 单个 PostgreSQL `compute` 库、44 张表、54 个迁移（001–054） | 按服务拆 schema/实例、Outbox 事件与只读投影（当前仅按表归属逻辑隔离） |
 | 服务间调用 | gRPC 已启用：8 个下游 gRPC health、worker→modelasset `RegisterModelFromRun`；BFF REST 仍为 HTTP 反向代理 | 按领域把 BFF 业务路由切到 gRPC 客户端 |
 | Proto 契约 | 8 个 proto 文件 / 7 个服务包 + common，28 个跨服务 RPC，buf lint/breaking 门禁与生成物漂移校验 | 随业务演进增量新增 RPC，遵循 gRPC 规范 |
 | gRPC 通信基础能力 | `internal/grpcx` + 服务端拦截器（`x-internal-token` 内部令牌、Bearer JWT、health 免鉴权）、生产 mTLS、OTel 传播 | gRPC 指标与结构化日志完善 |
@@ -42,7 +42,7 @@
 1. **按业务能力而非技术层拆**：不以“一个 handler 一个服务”拆分，按限界上下文（任务、训练、模型资产、推理、IDE、治理、身份）拆分。
 2. **高内聚低耦合**：把同时变化的数据与规则放在同一服务；跨服务只通过稳定 gRPC 契约交互。
 3. **数据所有权唯一**：一张表只属于一个服务，只有该服务可写；其他服务持逻辑 ID 引用，不建跨服务外键。
-4. **先保兼容再演进**：BFF 维持对外 REST/OpenAI 契约稳定（当前 `docs/openapi.yaml` 118 paths / 161 ops），内部逐步替换为 gRPC，前端无感知。
+4. **先保兼容再演进**：BFF 维持对外 REST/OpenAI 契约稳定（当前 `docs/openapi.yaml` 122 paths / 168 ops），内部逐步替换为 gRPC，前端无感知。
 5. **无循环依赖**：依赖方向固定为 `BFF → 领域服务` 与 `ide → training → modelasset`、`inference → modelasset`、`governance → inference/modelasset`。
 6. **可观测、可回滚**：每个阶段支持按服务/按路由灰度开关；出现 5xx、延迟或数据不一致可一键切回进程内实现。
 7. **不引入不必要重型依赖**：复用现有 Go 技术栈、PostgreSQL、Redis/队列与 Protobuf，不为了微服务而额外引入服务网格（mTLS/NetworkPolicy 可按部署需要再启用）。
@@ -131,7 +131,7 @@
 | ide-service | 在线 IDE：工作空间、仓库、文件/提交、实验运行、AI 辅助与用户 AI Provider | `workspace`、`repository`、`repo_file`、`repo_commit`、`experiment_run`、`user_ai_provider`（6） | `IdeService`（2：工作空间查询/列表） | `/api/v1/workspaces/**`、`/api/v1/repos/**`、`/api/v1/ai/**` |
 | governance-service | 项目配额、审计、仪表盘、收藏、Webhook 模板、推理评测编排 | `project`、`project_members`、`audit_log`、`dashboard`、`favorite`、`webhook_template`、`sensor`、`inference_evaluation`（8） | `GovernanceService`（3：项目/快速开始） | `/api/v1/projects/**`、`/api/v1/audit`、`/api/v1/dashboards/**`、`/api/v1/favorites/**`、`/api/v1/webhook-templates/**` |
 
-> 北向路由按 `internal/routing.ClassifyPath` 与 `swagger.Catalog` 归属；当前 OpenAPI 118 paths / 161 ops、业务路由 153 条。跨服务 gRPC 契约只保留 28 个真实 RPC（见 `docs/grpc-communication-spec.md`），历史全量设计 RPC 已收缩。
+> 北向路由按 `internal/routing.ClassifyPath` 与 `swagger.Catalog` 归属；当前 OpenAPI 122 paths / 168 ops。跨服务 gRPC 契约只保留 28 个真实 RPC（见 `docs/grpc-communication-spec.md`），历史全量设计 RPC 已收缩。
 
 ### 4.2 逐服务职责与边界
 
@@ -188,7 +188,7 @@
 - **依赖关系**：调用 `InferenceService.Evaluate` 执行评测，调用 `ModelAssetService` 关联模型/血缘；审计与仪表盘数据通过事件异步投影写入，不阻塞业务主链路。
 - **数据表**：`project`、`project_members`、`audit_log`、`dashboard`、`favorite`、`webhook_template`、`sensor`、`inference_evaluation`。
 
-### 4.3 40 张表逐一归属
+### 4.3 44 张表逐一归属
 
 | # | 表名 | 归属服务 | 用途说明 |
 |---:|---|---|---|
@@ -232,6 +232,10 @@
 | 38 | `dataset` | modelasset | 数据集注册元数据 |
 | 39 | `dataset_version` | modelasset | 数据集不可变版本快照（MinIO 对象 + Schema/行数/分布） |
 | 40 | `user_ai_provider` | ide | 用户自定义 AI Provider/模型配置（密钥加密/脱敏） |
+| 41 | `ai_conversations` | ide | IDE AI 助手会话元数据 |
+| 42 | `ai_messages` | ide | IDE AI 助手消息与上下文 |
+| 43 | `model_version_counter` | modelasset | 模型版本号原子递增计数 |
+| 44 | `experiment_data_counter` | modelasset | 实验数据版本号原子递增计数 |
 
 **数据归属规则**：
 
@@ -246,7 +250,7 @@
 
 ### 5.1 北向 REST/SSE/OpenAI 兼容
 
-- BFF 保留现有 `/api/v1/**` 全部对外语义（当前 `docs/openapi.yaml` 118 paths / 161 ops），以及 `/v1/**` OpenAI 兼容网关。
+- BFF 保留现有 `/api/v1/**` 全部对外语义（当前 `docs/openapi.yaml` 122 paths / 168 ops），以及 `/v1/**` OpenAI 兼容网关。
 - `StreamTaskLogs`、`StreamTaskProgress`、`StreamTrainingLogs`、`ChatCompletions`、`DownloadExport` 在 gRPC 层为 server stream，BFF 转为 SSE 或 HTTP chunked 响应，保持前端现有流式消费方式。
 - 鉴权：BFF 与各服务对 REST 请求执行 JWT/权限码 RBAC（`internal/auth/route_permissions.go`）；gRPC 服务端拦截器支持 `x-internal-token` 内部服务令牌与 `Authorization: Bearer <JWT>` 用户令牌，并按方法级权限表做二次校验（health 免鉴权；当前 BFF 的反向代理仍透传原始请求与 Authorization，由领域服务独立鉴权）。
 
@@ -309,7 +313,7 @@
 
 ### Phase 0：契约对齐与通信地基（已完成）
 
-- 路由/权限表/Catalog 三向一致，OpenAPI 生成器与 `docs/openapi.yaml` 同步（当前 118 paths / 161 ops）。
+- 路由/权限表/Catalog 三向一致，OpenAPI 生成器与 `docs/openapi.yaml` 同步（当前 122 paths / 168 ops）。
 - 8 个 proto 文件、7 个服务包 + common、28 个跨服务 RPC 通过 `protoc`/buf 校验并生成 `gen/**` 桩代码。
 - `internal/grpcx` 客户端/服务端基线能力与单测通过。
 - 构建门禁：`make openapi-check`、`make proto-check`、全量 Go/前端测试通过。
@@ -368,10 +372,10 @@
 
 ## 8. 验收清单（与拆分目标对应）
 
-- [x] 7 个领域服务边界、职责、数据归属明确，40 张表全部有唯一归属。
+- [x] 7 个领域服务边界、职责、数据归属明确，44 张表全部有唯一归属。
 - [x] 8 个 proto 文件、7 个服务包 + common、28 个跨服务 RPC 的 proto 契约定稿并通过 buf/protoc 检查。
 - [x] `internal/grpcx` 提供服务发现、负载均衡、超时、重试、健康检查、panic 恢复并通过测试。
-- [x] REST 契约（118 paths / 161 ops）由 `docs/openapi.yaml` 固化且可校验漂移。
+- [x] REST 契约（122 paths / 168 ops）由 `docs/openapi.yaml` 固化且可校验漂移。
 - [x] 7 个领域服务 + gateway + worker + BFF 独立进程、独立 Dockerfile/镜像并部署到生产 Compose。
 - [x] 服务间 gRPC 启用（health、worker→modelasset `RegisterModelFromRun`、BFF `/readyz` 探针）。
 - [ ] 每服务独立 schema/实例迁移与 Outbox 事件化（当前仍单库按表归属逻辑隔离）。
@@ -382,7 +386,7 @@
 
 ## 9. v2.1 物理拆分落地记录（2026-12-28，P0–P4）
 
-> 数据基线更新（2026-12-29）：46 个迁移、40 张表（含 dataset/dataset_version/role_permissions/project_members/user_ai_provider）、OpenAPI 118 paths / 161 ops、`business_routes.go` 153 条业务路由。
+> 数据基线更新（2026-12-31）：54 个迁移、44 张表（含 dataset/dataset_version/role_permissions/project_members/user_ai_provider、AI 对话持久化与版本计数表）、OpenAPI 122 paths / 168 ops。
 
 ### 9.1 实际采用方案
 
@@ -413,7 +417,7 @@
 - [x] P1 角色化 bootstrap、BFF 代理、worker 独立健康端口、全角色 `services/*` 入口。
 - [x] P2 7 个领域服务路由隔离与覆盖回归测试（每个领域至少拥有业务路由）。
 - [x] P3 多角色镜像、compose 10 个服务编排、Prometheus 全角色抓取、CI 多命令构建与部署更新。
-- [x] P4 本地 `go build ./services/...`、`go test ./services/... ./cmd/... ./internal/...`、架构门禁与 BFF 启动冒烟通过；文档同步为 40 表 / 118 paths / 161 ops。
+- [x] P4 本地 `go build ./services/...`、`go test ./services/... ./cmd/... ./internal/...`、架构门禁与 BFF 启动冒烟通过；文档同步为 40 表 / 122 paths / 168 ops。
 
 ### 9.4 后续（未在本轮改变）
 

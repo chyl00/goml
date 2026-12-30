@@ -75,16 +75,11 @@ func (l *TaskLogic) Submit(req *types.SubmitReq) (*types.TaskResp, int, error) {
 	}
 	// 通用任务运行参数校验：名称、环境变量、入口/参数、工作目录与资源规格。
 	// 通用任务不绑定数据集/模型，但必须能安全表达任意容器镜像的常见运行配置。
-	req.Name = strings.TrimSpace(req.Name)
-	if len([]rune(req.Name)) > 120 {
-		return nil, 422, fmt.Errorf("%w: name must be <= 120 characters", ErrInvalidArgument)
+	name, workingDir, err := normalizeTaskIdentity(req.Name, req.WorkingDir)
+	if err != nil {
+		return nil, 422, err
 	}
-	req.WorkingDir = strings.TrimSpace(req.WorkingDir)
-	if req.WorkingDir != "" {
-		if len(req.WorkingDir) > 256 || !strings.HasPrefix(req.WorkingDir, "/") || strings.ContainsRune(req.WorkingDir, 0) {
-			return nil, 422, fmt.Errorf("%w: workingDir must be an absolute container path (e.g. /app) and <= 256 characters", ErrInvalidArgument)
-		}
-	}
+	req.Name, req.WorkingDir = name, workingDir
 	env, err := normalizeTaskEnv(req.Env)
 	if err != nil {
 		return nil, 422, err
@@ -389,6 +384,9 @@ func (l *TaskLogic) Stats() (*types.StatsResp, error) {
 func (l *TaskLogic) CreateCron(req *types.CronJobReq) (*types.CronJobResp, error) {
 	if req.ID == "" || req.Expression == "" || req.TaskSpec.Image == "" {
 		return nil, fmt.Errorf("%w: id, expression and taskSpec.image are required", ErrInvalidArgument)
+	}
+	if err := normalizeTaskSpecRuntime(&req.TaskSpec); err != nil {
+		return nil, err
 	}
 	submitter := actorSubmitter(l.ctx, "")
 	if existing, err := l.svcCtx.Store.GetCronJob(l.ctx, req.ID); err == nil {
@@ -816,6 +814,37 @@ var taskResourceAllowlist = map[string]struct{}{
 	"cpu":            {},
 	"memory":         {},
 	"nvidia.com/gpu": {},
+}
+
+// normalizeTaskIdentity 校验并规范化任务名称与容器工作目录（Submit 与 Cron TaskSpec 共用）。
+func normalizeTaskIdentity(name, workingDir string) (string, string, error) {
+	name = strings.TrimSpace(name)
+	if len([]rune(name)) > 120 {
+		return "", "", fmt.Errorf("%w: name must be <= 120 characters", ErrInvalidArgument)
+	}
+	workingDir = strings.TrimSpace(workingDir)
+	if workingDir != "" {
+		if len(workingDir) > 256 || !strings.HasPrefix(workingDir, "/") || strings.ContainsRune(workingDir, 0) {
+			return "", "", fmt.Errorf("%w: workingDir must be an absolute container path (e.g. /app) and <= 256 characters", ErrInvalidArgument)
+		}
+	}
+	return name, workingDir, nil
+}
+
+// normalizeTaskSpecRuntime 对 Cron 到点创建的任务 spec 应用与 Submit 相同的运行参数校验与规范化。
+func normalizeTaskSpecRuntime(spec *types.TaskSpec) error {
+	name, workingDir, err := normalizeTaskIdentity(spec.Name, spec.WorkingDir)
+	if err != nil {
+		return err
+	}
+	env, err := normalizeTaskEnv(spec.Env)
+	if err != nil {
+		return err
+	}
+	spec.Name, spec.WorkingDir, spec.Env = name, workingDir, env
+	spec.Entrypoint = normalizeTaskArgv(spec.Entrypoint)
+	spec.Command = normalizeTaskArgv(spec.Command)
+	return nil
 }
 
 // normalizeTaskEnv 校验并规范化通用任务环境变量：键名必须是合法变量名，限制数量与总大小，

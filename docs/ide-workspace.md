@@ -204,7 +204,7 @@
 |---|---|
 | 构建 | 前端 `npm run build`（`vue-tsc -b && vite build`）；后端 `go build ./...` |
 | 配置 | `configs/config.yml` 的 `ai` 段；模型/供应商在 `gateway.providers`、`gateway.models` 中注册，API Key 通过环境变量注入 |
-| 迁移 | 部署前执行内置迁移 `-migrate=all`（包含 040、046 等全部 46 个幂等迁移） |
+| 迁移 | 部署前执行内置迁移 `-migrate=all`（包含 040、046、054 等全部 54 个幂等迁移） |
 | 运行依赖 | PostgreSQL；训练任务依赖平台 K8s/训练执行器；AI 依赖推理网关；联网检索需服务端可访问 `ai.webSearchEndpoint`（可配置内网代理/关闭开关） |
 | 安全边界 | JWT 鉴权 + RBAC 权限码路由表，fail-closed；路径禁止绝对路径/越界；单文件 1MB；AI 密钥不下发；审计中间件记录 GET 访问 |
 

@@ -52,7 +52,7 @@ curl -s localhost:8080/metrics | grep -E 'tasks_by_phase|queue_depth|reconcile_e
 |---|---|---|---|
 | 进程直接退出 | `load config: ...` | 配置加载失败（YAML 语法/路径错误） | 检查 `configs/config.yml` 或 `CONFIG_PATH`；`docker compose config` 校验 |
 | 进程直接退出 | `open db: ...` / `ping db: ...` | PG 未就绪或 DSN 错误 | 确认 PG 存活：`pg_isready -h <host> -p 5432`；核对 `DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME/DB_SSLMODE` |
-| 进程直接退出 | `ping db: ... 先执行 migrations/...` | 数据库连上但表不存在 | 执行内置迁移（`./server -migrate=all` 或 `bff -migrate=all`，46 个迁移幂等） |
+| 进程直接退出 | `ping db: ... 先执行 migrations/...` | 数据库连上但表不存在 | 执行内置迁移（`./server -migrate=all` 或 `bff -migrate=all`，54 个迁移幂等） |
 | 启动成功但无任务执行 | `redis unavailable` | Redis 连不上 → 队列/限流/幂等缓存禁用，submit 退化为直发 K8s（无集群时任务停在 Pending） | 启动 Redis；确认 `REDIS_ADDR`、compose 服务名 `redis:6379` |
 | 启动成功但无任务执行 | `k8s client unavailable` | 无可用 kubeconfig（KUBECONFIG / ~/.kube/config / in-cluster 均失败） | 本地：确认 `~/.kube/config`；K8s 内：确认 ServiceAccount 与 RBAC 已挂载 |
 | 启动成功但任务不跑 | `controller started` 缺失 | 未连上 K8s → Controller/Reconcile 不启动 | 同上；K8s 可用后再看 Controller |

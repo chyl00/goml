@@ -101,4 +101,13 @@ func TestNormalizeTaskRuntimeHelpers(t *testing.T) {
 	if got := normalizeTaskArgv([]string{" python3 ", "", " job.py "}); len(got) != 2 || got[0] != "python3" || got[1] != "job.py" {
 		t.Fatalf("argv normalization unexpected: %v", got)
 	}
+	// Cron TaskSpec 复用同一套运行参数校验，避免绕过 Submit 写入非法 env/工作目录。
+	l := &TaskLogic{ctx: context.Background(), svcCtx: nil}
+	_, err = l.CreateCron(&types.CronJobReq{
+		ID: "cron-bad", Expression: "0 2 * * *",
+		TaskSpec: types.TaskSpec{Image: "alpine:3.20", Env: map[string]string{"BAD-KEY": "x"}},
+	})
+	if !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("CreateCron invalid env want ErrInvalidArgument, got %v", err)
+	}
 }
