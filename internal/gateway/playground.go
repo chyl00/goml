@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"base/internal/auth"
 	"base/internal/metrics"
 	"base/internal/model"
 	"base/internal/ports"
@@ -197,12 +196,7 @@ func (g *Gateway) saveUsageRecord(ctx context.Context, rec *model.InferenceReque
 	if g.st == nil || rec == nil {
 		return
 	}
-	owner := ""
-	if claims := auth.FromContext(ctx); claims != nil {
-		if sub := strings.TrimSpace(claims.Subject); sub != "" && sub != "anonymous" {
-			owner = sub
-		}
-	}
+	owner := util.UsageOwnerFromContext(ctx)
 	usage := &model.InferenceUsage{
 		RequestID: rec.RequestID, Provider: rec.Provider, Model: rec.Model,
 		ModelVersion: rec.ModelVersion, ServiceID: rec.ServiceID, APIKeyID: rec.APIKeyID,

@@ -67,7 +67,7 @@ func (l *InferenceLogic) PlaygroundStream(req types.PlaygroundReq, w http.Respon
 	req.Messages = ensureDefaultSystemPrompt(req.Messages)
 	requestID := util.NewRequestID("playground")
 	start := time.Now()
-	err := l.svcCtx.Gateway.PlaygroundStream(l.ctx, req, w)
+	err := l.svcCtx.Gateway.PlaygroundStream(util.WithUsageOwner(l.ctx, usageOwnerFromContext(l.ctx)), req, w)
 	if err != nil {
 		// 流开始前的错误（模型不存在、上游不可达等）不会进入网关统计，由逻辑层补记失败流水；
 		// 流已开始后的结果（成功/失败/中断）由网关在流结束时统一写入，避免重复。

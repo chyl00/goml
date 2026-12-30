@@ -632,6 +632,7 @@ func (l *InferenceLogic) CreateEvaluation(req *types.CreateInferenceEvaluationRe
 		// 请求完成后 goroutine 仍可运行 10 分钟。
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(l.ctx), 10*time.Minute)
 		defer cancel()
+		ctx = util.WithUsageOwner(ctx, usageOwnerFromContext(l.ctx))
 		if l.svcCtx.Gateway == nil {
 			upd.Error = "gateway not enabled"
 			upd.UpdatedAt = time.Now()
