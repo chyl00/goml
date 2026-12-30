@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import message from '@/shared/utils/message'
 import { useAuthStore } from '@/stores/auth'
 import { apiGet, apiPost, apiDel } from '@/shared/api/endpoints'
@@ -8,18 +8,23 @@ import { useList, useConfirm } from '@/shared/composables/useCrud'
 import { notifyOk, useFormModal } from '@/shared/composables/useFormModal'
 import { getErrorMessage } from '@/shared/utils/error'
 import { formatDateTime } from '@/shared/utils/format'
+import { matchesKeyword, recordLabel } from '@/shared/utils/display'
 import type { Dataset, DatasetVersion, DatasetPreview, Project } from '@/shared/types'
 import { invalidateFormOptions, mergeOptions } from '@/shared/composables/formOptions'
 import ListPage from '@/shared/components/ListPage.vue'
+import ListLimitNotice from '@/shared/components/ListLimitNotice.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
 import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
+const LIST_LIMIT = 200
 const auth = useAuthStore()
 const canWrite = computed(() => auth.hasPermission('datasets:write'))
-const canDelete = computed(() => auth.hasPermission('datasets:admin'))
-const { loading, data, error, reload } = useList<Dataset>((limit = 50) => apiGet.datasets(limit))
+const isAdmin = computed(() => auth.hasPermission('datasets:admin'))
+const { loading, data, error, reload } = useList<Dataset>((limit = LIST_LIMIT) => apiGet.datasets(limit), { defaultLimit: LIST_LIMIT })
 const confirm = useConfirm()
+const search = ref('')
+const searching = computed(() => search.value.trim() !== '')
 
 // 项目候选：与后端 /projects 可见范围一致，避免手填 projectId 出错。
 const projects = ref<Project[]>([])
@@ -40,6 +45,24 @@ const formatLabels: Record<string, string> = {
   parquet: 'Parquet',
 }
 
+const visibleData = computed(() => data.value.filter((ds) => matchesKeyword(
+  search.value,
+  ds.id,
+  ds.name,
+  formatLabels[ds.format] || ds.format,
+  ds.description,
+  ds.projectId,
+  ds.createdBy,
+  ds.latestVersion,
+  ds.status,
+)))
+
+// 删除权限：管理员可删任意数据集；普通用户仅可删除本人创建且未绑定项目的私有数据集。
+function canDeleteDataset(ds: Dataset): boolean {
+  if (isAdmin.value) return true
+  return canWrite.value && !ds.projectId && !!auth.user?.username && ds.createdBy === auth.user.username
+}
+
 // 注册数据集：名称必填；项目 ID 留空 = 未绑定项目（仅创建者/管理员可见）。
 const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
   () => ({ name: '', projectId: '', description: '' }),
@@ -51,7 +74,7 @@ const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
     })
     notifyOk(`已注册数据集 ${ds.name}（ID: ${ds.id}）`)
     invalidateFormOptions()
-    await reload({ limit: 50, silent: true })
+    await reload({ silent: true })
   },
 )
 
@@ -80,7 +103,7 @@ async function submitUpload() {
     const v = await apiPost.uploadDatasetVersion(ds.id, uploadFile.value, uploadSummary.value.trim() || undefined)
     notifyOk(`已上传版本 ${v.version}：${v.rowCount} 行${v.status === 'failed' ? '（解析失败，见错误信息）' : ''}`)
     uploadOpen.value = false
-    await reload({ limit: 50, silent: true })
+    await reload({ silent: true })
   } catch (e) {
     message.error(getErrorMessage(e, '上传失败'))
   } finally {
@@ -91,15 +114,18 @@ async function submitUpload() {
 // ---- 删除（不可恢复，必须二次确认）----
 const deletingId = ref('')
 async function remove(ds: Dataset) {
-  if (!canDelete.value) return
+  if (!canDeleteDataset(ds)) {
+    message.warning('仅创建者可删除未绑定项目的私有数据集，已绑定项目的数据集请联系管理员删除')
+    return
+  }
   await confirm(
     '删除数据集',
-    `确定删除数据集「${ds.name}」吗？其全部版本与样本将不可访问，该操作不可恢复。`,
+    `确定删除数据集${recordLabel(ds.name, ds.id)}吗？其全部版本与样本将不可访问，该操作不可恢复。`,
     async () => {
       deletingId.value = ds.id
       try {
         await apiDel.deleteDataset(ds.id)
-        await reload({ limit: 50, silent: true })
+        await reload({ silent: true })
       } catch (e) {
         message.error(getErrorMessage(e, '删除失败'))
         throw e
@@ -179,33 +205,39 @@ function previewRowKey(_record: Record<string, unknown>, index?: number): string
 const previewTotalPages = computed(() => Math.max(1, Math.ceil((preview.value?.total ?? 0) / previewPageSize)))
 
 onMounted(() => {
-  reload({ limit: 50 })
+  reload()
   loadProjects()
 })
 </script>
 
 <template>
   <ListPage
-    :data-source="data"
+    :data-source="visibleData"
     :loading="loading"
     :error="error"
     :pagination="{ pageSize: 20 }"
     row-key="id"
     description="注册数据集并上传 JSONL / CSV 版本，自动解析 Schema、行数、标签分布与坏行样本。"
-    empty-text="暂无数据集"
-    empty-hint="注册训练数据集，上传 JSONL/CSV 版本后即可在训练任务中引用"
-    :empty-action-text="canWrite ? '注册数据集' : ''"
-    @retry="reload({ limit: 50 })"
+    :empty-text="searching ? '没有匹配的数据集' : '暂无数据集'"
+    :empty-hint="searching ? '试试更换关键字，或清空搜索查看全部数据集' : '注册训练数据集，上传 JSONL/CSV 版本后即可在训练任务中引用'"
+    :empty-action-text="searching ? '' : canWrite ? '注册数据集' : ''"
+    @retry="reload()"
     @empty-action="open()"
   >
     <template #toolbar>
+      <a-input v-model:value="search" allow-clear placeholder="搜索数据集名称、ID、格式或创建人" class="filter-input" aria-label="搜索数据集">
+        <template #prefix><SearchOutlined aria-hidden="true" /></template>
+      </a-input>
       <span class="toolbar-spacer" />
-      <a-button :loading="loading" @click="reload({ limit: 50 })">
+      <a-button :loading="loading" @click="reload()">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
       </a-button>
       <a-button v-if="canWrite" type="primary" @click="open()">
         <PlusOutlined aria-hidden="true" /> 注册数据集
       </a-button>
+    </template>
+    <template #before-table>
+      <ListLimitNotice :count="data.length" :limit="LIST_LIMIT" label="数据集" />
     </template>
     <a-table-column key="name" title="数据集名称" data-index="name" :width="180" ellipsis />
     <a-table-column key="format" title="格式" data-index="format" :width="90">
@@ -224,7 +256,7 @@ onMounted(() => {
           <a-button v-if="canWrite" type="link" size="small" @click="openUpload(record)">上传版本</a-button>
           <a-button type="link" size="small" @click="openVersions(record)">版本</a-button>
           <a-button
-            v-if="canDelete"
+            v-if="canDeleteDataset(record)"
             type="link"
             size="small"
             danger

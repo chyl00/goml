@@ -34,9 +34,9 @@ type ForgotReq struct {
 	Username string `json:"username,optional"` // 必填：用户名（4-20 位字母数字下划线）
 }
 
-// ForgotResp 找回发起响应：dev 模式直接回传 token（无邮件通道时的降级路径）
+// ForgotResp 找回发起响应：dev 模式直接回传 token（本地演示降级路径）
 type ForgotResp struct {
-	Token string `json:"token,omitempty"` // 仅 dev 模式返回；生产模式为空（走邮件）
+	Token string `json:"token,omitempty"` // 仅 dev 模式返回；邮件模式为空（重置链接通过 SMTP 发送）
 }
 
 // ResetReq POST /api/v1/auth/reset-password —— 凭令牌重置密码

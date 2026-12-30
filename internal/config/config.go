@@ -200,13 +200,35 @@ type RedisConfig struct {
 	DB       int    `yaml:"db" json:"db"`
 }
 
+// SMTPConfig 出站邮件服务配置（用于密码找回邮件等账号通知）。
+type SMTPConfig struct {
+	Host     string `yaml:"host" json:"host"`
+	Port     int    `yaml:"port" json:"port"`
+	Username string `yaml:"username" json:"username"`
+	Password string `yaml:"password" json:"password"`
+	From     string `yaml:"from" json:"from"`
+}
+
+// Configured 是否已具备发信所需的最小配置（主机 + 发件人）。
+func (c SMTPConfig) Configured() bool {
+	return strings.TrimSpace(c.Host) != "" && strings.TrimSpace(c.From) != ""
+}
+
 // AuthConfig 鉴权配置（JWT + RBAC）
 type AuthConfig struct {
 	Secret   string `yaml:"secret" json:"secret"`     // HS256 密钥（空 = dev 模式不鉴权）
 	TTLHours int    `yaml:"ttlHours" json:"ttlHours"` // token 有效期（小时）
 	// DevResetToken dev 模式：密码找回接口直接回传重置令牌（无邮件通道降级）。
-	// 生产必须保持 false——令牌经邮件/内部通道下发，否则任意用户可重置他人密码。
+	// 生产必须保持 false——令牌经邮件下发，否则任意用户可重置他人密码。
 	DevResetToken bool `yaml:"devResetToken" json:"devResetToken"`
+	// ResetPasswordURL 密码重置页面地址（邮件中的链接前缀，token 会作为 query 参数附加）。
+	ResetPasswordURL string     `yaml:"resetPasswordUrl" json:"resetPasswordUrl"`
+	SMTP             SMTPConfig `yaml:"smtp" json:"smtp"`
+}
+
+// PasswordResetEmailConfigured 是否具备发送密码重置邮件的完整配置（SMTP + 重置页面地址）。
+func (c AuthConfig) PasswordResetEmailConfigured() bool {
+	return c.SMTP.Configured() && strings.TrimSpace(c.ResetPasswordURL) != ""
 }
 
 // SchedulerConfig 调度器配置
@@ -375,6 +397,7 @@ func (c *Config) EffectiveLines() []string {
 		fmt.Sprintf("scheduler.concurrencyLimits=%v", c.Scheduler.ConcurrencyLimits),
 		fmt.Sprintf("auth.ttlHours=%d", c.Auth.TTLHours),
 		fmt.Sprintf("auth.devResetToken=%v", c.Auth.DevResetToken),
+		fmt.Sprintf("auth.smtpConfigured=%v", c.Auth.SMTP.Configured()),
 		fmt.Sprintf("observability.metricsTokenConfigured=%v", strings.TrimSpace(c.Observability.MetricsToken) != ""),
 		fmt.Sprintf("observability.docsEnabled=%v", c.Observability.DocsEnabled != nil && *c.Observability.DocsEnabled),
 		fmt.Sprintf("gateway.timeoutSeconds=%d", c.Gateway.TimeoutSeconds),
@@ -416,6 +439,13 @@ var envBindings = [][2]string{
 	{"redis.db", "REDIS_DB"},
 	{"auth.secret", "AUTH_SECRET"},
 	{"auth.ttlHours", "AUTH_TTL_HOURS"},
+	{"auth.devResetToken", "AUTH_DEV_RESET_TOKEN"},
+	{"auth.resetPasswordUrl", "AUTH_RESET_PASSWORD_URL"},
+	{"auth.smtp.host", "AUTH_SMTP_HOST"},
+	{"auth.smtp.port", "AUTH_SMTP_PORT"},
+	{"auth.smtp.username", "AUTH_SMTP_USERNAME"},
+	{"auth.smtp.password", "AUTH_SMTP_PASSWORD"},
+	{"auth.smtp.from", "AUTH_SMTP_FROM"},
 	{"scheduler.simulate", "SCHEDULER_SIMULATE"},
 	{"scheduler.tickInterval", "SCHEDULER_TICK_INTERVAL"},
 	{"scheduler.cronEnabled", "SCHEDULER_CRON_ENABLED"},
@@ -517,7 +547,13 @@ func Load() (*Config, error) {
 	viper.SetDefault("redis.db", 0)
 	viper.SetDefault("auth.secret", "dev-secret-change-in-production") // 生产必须通过 AUTH_SECRET 环境变量覆盖
 	viper.SetDefault("auth.ttlHours", 24)
-	viper.SetDefault("auth.devResetToken", false)      // 密码找回令牌仅 dev 模式回传，生产必须 false
+	viper.SetDefault("auth.devResetToken", false) // 密码找回令牌仅 dev 模式回传，生产必须 false
+	viper.SetDefault("auth.resetPasswordUrl", "") // 生产配 SMTP 时建议显式设置为 https://<host>/web/reset-password
+	viper.SetDefault("auth.smtp.host", "")        // 未配置 SMTP 时生产找回密码返回明确的服务未启用提示
+	viper.SetDefault("auth.smtp.port", 587)       // 默认 SMTP 提交端口（STARTTLS）
+	viper.SetDefault("auth.smtp.username", "")
+	viper.SetDefault("auth.smtp.password", "")
+	viper.SetDefault("auth.smtp.from", "")
 	viper.SetDefault("scheduler.simulate", false)      // 生产默认关闭学习模式
 	viper.SetDefault("scheduler.tickInterval", 500)    // 默认 500ms
 	viper.SetDefault("scheduler.terminalTTLHours", 24) // 终态任务保留 24h

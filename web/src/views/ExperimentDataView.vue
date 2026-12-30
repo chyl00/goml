@@ -17,9 +17,11 @@ import type {
   ModelVersion, Project, TrainingJob,
 } from '@/shared/types'
 import ListPage from '@/shared/components/ListPage.vue'
+import ListLimitNotice from '@/shared/components/ListLimitNotice.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
+const LIST_LIMIT = 200
 const auth = useAuthStore()
 const canWrite = computed(() => auth.hasPermission('experiments:write'))
 const canExport = computed(() => auth.hasPermission('exports:write') || auth.hasPermission('experiments:write'))
@@ -32,12 +34,13 @@ const emptyFilters = () => ({
   metricName: '', metricMin: '', metricMax: '',
 })
 const filters = reactive(emptyFilters())
-const { loading, data, error, reload } = useList<ExperimentData>((limit = 50) => apiGet.experimentData(limit, { ...filters }))
+const { loading, data, error, reload } = useList<ExperimentData>((limit = LIST_LIMIT) => apiGet.experimentData(limit, { ...filters }), { defaultLimit: LIST_LIMIT })
 
-const search = () => reload({ limit: 200 })
+const search = () => reload({ limit: LIST_LIMIT })
+const filtersActive = computed(() => Object.values(filters).some((v) => v !== '' && v !== undefined && v !== null))
 function resetFilters() {
   Object.assign(filters, emptyFilters())
-  reload({ limit: 200 })
+  reload({ limit: LIST_LIMIT })
 }
 
 const selectedRowKeys = ref<string[]>([])
@@ -212,7 +215,7 @@ const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
     const ed = await apiPost.createExperimentData(payload)
     notifyOk(`已创建实验数据版本 ${ed.dataVersion}`)
     invalidateFormOptions()
-    await reload({ limit: 200, silent: true })
+    await reload({ limit: LIST_LIMIT, silent: true })
   },
 )
 
@@ -267,7 +270,7 @@ async function exportData(ids: string[]) {
 }
 
 onMounted(() => {
-  reload({ limit: 200 })
+  reload({ limit: LIST_LIMIT })
   loadCandidates()
 })
 </script>
@@ -281,9 +284,9 @@ onMounted(() => {
     row-key="id"
     :row-selection="rowSelection"
     description="按数据集、模型版本与超参数检索实验记录，查看指标并追踪全链路数据血缘。"
-    empty-text="暂无实验数据"
-    empty-hint="登记第一条实验数据，建立可追溯的实验血缘"
-    :empty-action-text="canWrite ? '创建实验数据' : ''"
+    :empty-text="filtersActive ? '没有匹配的实验数据' : '暂无实验数据'"
+    :empty-hint="filtersActive ? '试试调整或重置筛选条件' : '登记第一条实验数据，建立可追溯的实验血缘'"
+    :empty-action-text="canWrite && !filtersActive ? '创建实验数据' : ''"
     @retry="search"
     @empty-action="openExperimentData"
   >
@@ -301,6 +304,7 @@ onMounted(() => {
     </template>
 
     <template #before-table>
+      <ListLimitNotice :count="data.length" :limit="LIST_LIMIT" label="实验数据" />
       <a-form layout="inline" class="filter-bar">
         <a-form-item label="关键字"><a-input v-model:value="filters.keyword" allow-clear placeholder="版本/数据集/说明" style="width: 140px" @press-enter="search" /></a-form-item>
         <a-form-item label="数据版本">

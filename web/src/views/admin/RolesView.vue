@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // 角色权限管理（roles:view）：角色 CRUD + 权限目录分组分配（写操作需 roles:write）
 import { computed, onMounted, reactive, ref } from 'vue'
-import { PlusOutlined } from '@ant-design/icons-vue'
+import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import message from '@/shared/utils/message'
 import { getErrorMessage } from '@/shared/utils/error'
+import { matchesKeyword } from '@/shared/utils/display'
 import PageContainer from '@/shared/components/PageContainer.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import { apiDel, apiGet, apiPost, apiPut } from '@/shared/api/endpoints'
@@ -50,6 +51,11 @@ function rolePermCount(r: RoleDef): number {
   if (Array.isArray(r.permissions)) return r.permissions.length
   return r.name === 'admin' ? permissions.value.length : 0
 }
+
+const keyword = ref('')
+const visibleRoles = computed(() => roles.value.filter((r) => matchesKeyword(
+  keyword.value, r.name, r.description, r.builtin ? '内置' : '自定义',
+)))
 
 // ---- 新建 / 编辑角色 ----
 type Mode = 'create' | 'edit'
@@ -198,7 +204,12 @@ async function onDelete(r: RoleDef) {
     </a-alert>
 
     <div class="table-card">
-    <a-table :data-source="roles" :pagination="false" :scroll="{ x: 'max-content' }" row-key="name">
+    <div class="table-toolbar">
+      <a-input v-model:value="keyword" allow-clear placeholder="搜索角色名称或描述" class="filter-input" aria-label="搜索角色">
+        <template #prefix><SearchOutlined aria-hidden="true" /></template>
+      </a-input>
+    </div>
+    <a-table :data-source="visibleRoles" :pagination="false" :scroll="{ x: 'max-content' }" row-key="name" :locale="{ emptyText: keyword.trim() ? '没有匹配的角色' : '暂无角色' }">
       <a-table-column key="name" title="角色" :width="180">
         <template #default="{ record }">
           <a-tag :color="record.name === 'admin' ? 'red' : 'blue'">{{ record.name }}</a-tag>
@@ -294,6 +305,10 @@ async function onDelete(r: RoleDef) {
 <style scoped>
 .text-muted {
   color: var(--mcp-text-muted);
+}
+.table-toolbar {
+  margin-bottom: var(--space-3);
+  max-width: 320px;
 }
 .perm-wrap {
   display: block;

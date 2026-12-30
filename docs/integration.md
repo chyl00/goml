@@ -160,6 +160,11 @@ go build ./services/... && go run ./services/bff
 | `grpcTls.caFile` | `GRPC_TLS_CA_FILE` | 空 | 校验对端证书的 CA |
 | `grpcTls.serverName` | `GRPC_TLS_SERVER_NAME` | 空 | 客户端校验服务端证书名；留空按 endpoint 主机名推导 |
 | `auth.ttlHours` | `AUTH_TTL_HOURS` | 24 | token 有效期（小时） |
+| `auth.devResetToken` | `AUTH_DEV_RESET_TOKEN` | false | 仅本地开发/演示：找回密码直接回传令牌；生产强制 false |
+| `auth.resetPasswordUrl` | `AUTH_RESET_PASSWORD_URL` | 空 | 密码重置页面地址（如 `https://ml.example.com/web/reset-password`），邮件将追加 `token` 参数；配置 SMTP 时必填 |
+| `auth.smtp.host` / `port` | `AUTH_SMTP_HOST` / `AUTH_SMTP_PORT` | 空 / 587 | 出站 SMTP 主机与端口（STARTTLS） |
+| `auth.smtp.username` / `password` | `AUTH_SMTP_USERNAME` / `AUTH_SMTP_PASSWORD` | 空 | SMTP 认证账号（可留空表示本地中继） |
+| `auth.smtp.from` | `AUTH_SMTP_FROM` | 空 | 发件人地址（如 `ML 平台 <noreply@example.com>`） |
 | `scheduler.tickInterval` | — | 500 | 调度器轮询间隔（毫秒） |
 | `scheduler.terminalTTLHours` | — | 24 | 终态任务保留时长（小时） |
 | `scheduler.cronEnabled` | — | true | 启用 Cron 定时任务触发（第一梯队-1） |

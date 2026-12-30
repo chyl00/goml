@@ -125,6 +125,40 @@ func TestPermissionCatalogAndRoutePermissions(t *testing.T) {
 	}
 }
 
+// TestPermissionCatalogGroupsAlignedWithMenu 权限目录分组名必须与前端侧边栏分组一致，
+// 避免管理员在角色权限页看到“机器学习/推理服务”等与菜单对不上的分组名。
+func TestPermissionCatalogGroupsAlignedWithMenu(t *testing.T) {
+	allowedGroups := map[string]bool{
+		"工作台": true, "模型中心": true, "训练与推理": true, "数据与资产": true,
+		"开发工具": true, "访问治理": true, "系统管理": true,
+	}
+	for _, p := range PermissionCatalog {
+		if !allowedGroups[p.Group] {
+			t.Errorf("permission %s uses unknown group %q (must match sidebar group label)", p.Key, p.Group)
+		}
+	}
+	expected := map[string]string{
+		"datasets:admin": "数据与资产",
+		"datasets:view":  "数据与资产",
+		"models:view":    "模型中心",
+		"tasks:view":     "训练与推理",
+		"ide:view":       "开发工具",
+		"apikeys:view":   "访问治理",
+		"gateway:view":   "访问治理",
+		"users:view":     "系统管理",
+		"dashboard:view": "工作台",
+	}
+	for key, wantGroup := range expected {
+		def, ok := permissionIndex[key]
+		if !ok {
+			t.Fatalf("permission %s missing from catalog", key)
+		}
+		if def.Group != wantGroup {
+			t.Errorf("permission %s group = %q, want %q", key, def.Group, wantGroup)
+		}
+	}
+}
+
 // TestAuthMiddlewareFailsClosedWhenRoutePermissionMissing 回归：
 // 权限模式下路由未登记 RoutePermissions 时必须拒绝，不能回退旧 RoleTable 放行。
 func TestAuthMiddlewareFailsClosedWhenRoutePermissionMissing(t *testing.T) {

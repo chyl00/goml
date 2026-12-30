@@ -29,6 +29,14 @@ redis:
 auth:
   secret: "dev-secret-change-in-production" # 生产必须通过 AUTH_SECRET 环境变量覆盖；空字符串 = dev 模式免鉴权
   ttlHours: 24
+  devResetToken: false # 仅本地开发/演示可启用：找回密码直接回传令牌；生产必须保持 false
+  resetPasswordUrl: "" # 密码重置页面地址（如 https://ml.example.com/web/reset-password），邮件会把 token 作为 query 参数追加
+  smtp: # 可选：配置后找回密码通过邮件发送重置链接；未配置时接口明确提示“未启用邮件服务”
+    host: ""
+    port: 587
+    username: ""
+    password: ""
+    from: ""
 
 scheduler:
   simulate: false # 学习模式：模拟 Running 任务完成（生产必须关闭，dev 调试时可设 true）

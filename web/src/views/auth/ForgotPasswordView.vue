@@ -26,12 +26,12 @@ async function onSubmit() {
   }
   submitting.value = true
   try {
-    // dev 模式后端直接回传令牌（展示在页面上便于演示；生产走邮件，不回传令牌）
+    // dev 模式后端直接回传令牌（展示在页面上便于演示；生产走 SMTP 邮件，不回传令牌）
     const data = await apiPost.forgotPassword(form.username)
     resetToken.value = data.token ?? ''
     sent.value = true
     if (!data.token) {
-      message.success('如果该账号存在，重置链接已发送至注册邮箱')
+      message.success('如果该账号已注册并绑定邮箱，重置链接已发送，请查收邮件')
     }
   } catch (e) {
     const msg = getErrorMessage(e, '请求失败')
@@ -45,14 +45,14 @@ async function onSubmit() {
 <template>
   <div v-if="!sent" class="auth-heading">
     <h2>找回密码</h2>
-    <p>输入注册用户名，我们将帮助你重置登录密码</p>
+    <p>输入注册用户名，我们会向注册邮箱发送重置链接</p>
   </div>
   <a-form v-if="!sent" ref="formRef" :model="form" :rules="rules" layout="vertical" @finish="onSubmit">
     <a-form-item label="用户名" name="username">
       <a-input v-model:value="form.username" size="large" placeholder="请输入注册时的用户名" autocomplete="username" />
     </a-form-item>
     <a-form-item>
-      <a-button type="primary" size="large" block html-type="submit" :loading="submitting">发送重置令牌</a-button>
+      <a-button type="primary" size="large" block html-type="submit" :loading="submitting">发送重置链接</a-button>
     </a-form-item>
     <div class="auth-links">
       <RouterLink to="/login">返回登录</RouterLink>
@@ -65,8 +65,8 @@ async function onSubmit() {
     status="success"
     :title="resetToken ? '重置令牌已生成' : '重置请求已提交'"
     :sub-title="resetToken
-      ? '开发模式直接展示令牌，请复制并前往重置密码（生产模式通过邮件发送）'
-      : '如果该用户名已注册，重置链接已发送至注册邮箱，请查收邮件并按提示重置密码。'"
+      ? '开发模式直接展示令牌，请复制并前往重置密码（生产模式通过邮件发送重置链接）'
+      : '如果该用户名已注册并绑定邮箱，重置链接已发送至注册邮箱，请查收邮件并按提示在 30 分钟内完成密码重置。'"
   >
     <template #extra>
       <template v-if="resetToken">

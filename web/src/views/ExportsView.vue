@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import message from '@/shared/utils/message'
 import { useAuthStore } from '@/stores/auth'
 import { apiGet, apiPost } from '@/shared/api/endpoints'
@@ -8,24 +8,29 @@ import { useAutoRefresh } from '@/shared/composables/useAutoRefresh'
 import { useList } from '@/shared/composables/useCrud'
 import { notifyOk, useFormModal } from '@/shared/composables/useFormModal'
 import { formatDateTime, joinList } from '@/shared/utils/format'
+import { matchesKeyword } from '@/shared/utils/display'
 import { getErrorMessage } from '@/shared/utils/error'
 import { mergeOptions, useFormOptions } from '@/shared/composables/formOptions'
 import type { ExportJob, ModelVersion, ExperimentData, Project } from '@/shared/types'
 import ListPage from '@/shared/components/ListPage.vue'
+import ListLimitNotice from '@/shared/components/ListLimitNotice.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import StatusTag from '@/shared/components/StatusTag.vue'
 import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
+const LIST_LIMIT = 200
 const auth = useAuthStore()
 const canCreate = computed(() => auth.hasPermission('exports:write') || auth.hasPermission('models:write') || auth.hasPermission('experiments:write'))
-const { loading, data, error, reload } = useList<ExportJob>((limit = 50) => apiGet.exports(limit))
+const { loading, data, error, reload } = useList<ExportJob>((limit = LIST_LIMIT) => apiGet.exports(limit), { defaultLimit: LIST_LIMIT })
 const { options: formOptions } = useFormOptions()
+const search = ref('')
+const searching = computed(() => search.value.trim() !== '')
 
 // 有 pending/running 导出任务时静默轮询刷新，全部完成后自动停止。
 useAutoRefresh(
   data,
   () => data.value.some((job) => job.status === 'pending' || job.status === 'running'),
-  () => reload({ limit: 50, silent: true }),
+  () => reload({ silent: true }),
   3000,
 )
 
@@ -34,6 +39,20 @@ const typeLabels: Record<string, string> = {
   experiment_data: '实验数据',
   batch: '批量混合',
 }
+
+const visibleData = computed(() => data.value.filter((job) => matchesKeyword(
+  search.value,
+  job.id,
+  typeLabels[job.type] || job.type,
+  joinList(job.targetIds),
+  job.format,
+  job.status,
+  job.error,
+  job.destPath,
+  job.resultPath,
+  job.projectId,
+  job.createdBy,
+)))
 
 // 候选资源：模型版本/实验数据/项目均来自后端列表接口，按当前用户可见范围返回。
 const modelVersions = ref<ModelVersion[]>([])
@@ -100,7 +119,7 @@ const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
       projectId: f.projectId || undefined,
     })
     notifyOk(`已创建导出任务 ${job.id}，正在后台打包`)
-    await reload({ limit: 50, silent: true })
+    await reload({ silent: true })
   },
 )
 
@@ -127,33 +146,39 @@ async function download(record: ExportJob) {
 }
 
 onMounted(() => {
-  reload({ limit: 50 })
+  reload()
   loadCandidates()
 })
 </script>
 
 <template>
   <ListPage
-    :data-source="data"
+    :data-source="visibleData"
     :loading="loading"
     :error="error"
     :pagination="{ pageSize: 20 }"
     row-key="id"
     description="创建模型版本与实验数据的离线导出包，任务完成后可下载归档。"
-    empty-text="暂无导出任务"
-    empty-hint="创建第一个导出任务，打包模型元数据与产物"
-    :empty-action-text="canCreate ? '创建导出' : ''"
-    @retry="reload({ limit: 50 })"
+    :empty-text="searching ? '没有匹配的导出任务' : '暂无导出任务'"
+    :empty-hint="searching ? '试试更换关键字，或清空搜索查看全部导出任务' : '创建第一个导出任务，打包模型元数据与产物'"
+    :empty-action-text="searching ? '' : canCreate ? '创建导出' : ''"
+    @retry="reload()"
     @empty-action="openExport"
   >
     <template #toolbar>
+      <a-input v-model:value="search" allow-clear placeholder="搜索导出 ID、类型、目标、状态或目录" class="filter-input" aria-label="搜索导出任务">
+        <template #prefix><SearchOutlined aria-hidden="true" /></template>
+      </a-input>
       <span class="toolbar-spacer" />
-      <a-button :loading="loading" @click="reload({ limit: 50 })">
+      <a-button :loading="loading" @click="reload()">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
       </a-button>
       <a-button v-if="canCreate" type="primary" @click="openExport">
         <PlusOutlined aria-hidden="true" /> 创建导出
       </a-button>
+    </template>
+    <template #before-table>
+      <ListLimitNotice :count="data.length" :limit="LIST_LIMIT" label="导出任务" />
     </template>
     <a-table-column key="id" title="导出 ID" data-index="id" :width="200" ellipsis>
       <template #default="{ record }"><code class="mono">{{ record.id }}</code></template>

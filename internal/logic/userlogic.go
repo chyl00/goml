@@ -24,17 +24,19 @@ import (
 
 // 用户/认证领域哨兵错误（handler 据此映射 HTTP 状态码，不再感知 store 实现细节）。
 var (
-	ErrUserStoreUnavailable = errors.New("user store unavailable")
-	ErrInvalidCredentials   = errors.New("invalid credentials")
-	ErrUserDisabled         = errors.New("user is disabled")
-	ErrUsernameTaken        = errors.New("username already registered")
-	ErrEmailTaken           = errors.New("email already registered")
-	ErrPhoneTaken           = errors.New("phone already registered")
-	ErrUserNotFound         = errors.New("user not found")
-	ErrInvalidPassword      = errors.New("password must be 6-30 chars")
-	ErrInvalidUsername      = errors.New("username must be 4-20 chars (letters/digits/underscore, not all digits)")
-	ErrInvalidResetToken    = errors.New("reset token invalid or expired")
-	ErrUnknownRole          = errors.New("unknown role")
+	ErrUserStoreUnavailable      = errors.New("user store unavailable")
+	ErrInvalidCredentials        = errors.New("invalid credentials")
+	ErrUserDisabled              = errors.New("user is disabled")
+	ErrUsernameTaken             = errors.New("username already registered")
+	ErrEmailTaken                = errors.New("email already registered")
+	ErrPhoneTaken                = errors.New("phone already registered")
+	ErrUserNotFound              = errors.New("user not found")
+	ErrInvalidPassword           = errors.New("password must be 6-30 chars")
+	ErrInvalidUsername           = errors.New("username must be 4-20 chars (letters/digits/underscore, not all digits)")
+	ErrInvalidResetToken         = errors.New("reset token invalid or expired")
+	ErrPasswordResetUnavailable  = errors.New("password reset email service unavailable")
+	ErrPasswordResetEmailMissing = errors.New("account has no email for password reset")
+	ErrUnknownRole               = errors.New("unknown role")
 	// RBAC 角色/权限管理哨兵错误
 	ErrRoleNotFound      = errors.New("role not found")
 	ErrRoleExists        = errors.New("role already exists")
@@ -741,20 +743,31 @@ func (l *UserLogic) DeleteRole(name string) error {
 }
 
 // ForgotPassword 发起密码找回：不泄露用户是否存在（用户不存在返回空 token 且无错误）。
-// 仅当 auth.devResetToken=true 时回传令牌（无邮件通道的演示降级）。
+// - dev 降级：auth.devResetToken=true 时直接回传令牌，不发送邮件；
+// - 邮件模式：必须配置 auth.smtp，否则返回 ErrPasswordResetUnavailable（避免“声称已发送但永远收不到邮件”）；
+// - SMTP 发送失败返回错误，由 handler 统一记为 500 并提示用户稍后重试。
 func (l *UserLogic) ForgotPassword(username string) (string, error) {
 	if l.svcCtx.UserStore == nil {
 		return "", nil
+	}
+	authCfg := l.svcCtx.Config.Auth
+	if !authCfg.DevResetToken && !authCfg.PasswordResetEmailConfigured() {
+		return "", ErrPasswordResetUnavailable
 	}
 	username = strings.TrimSpace(username)
 	if username == "" {
 		return "", nil
 	}
-	if _, err := l.svcCtx.UserStore.GetUserByUsername(l.ctx, username); err != nil {
+	user, err := l.svcCtx.UserStore.GetUserByUsername(l.ctx, username)
+	if err != nil {
 		if errors.Is(err, store.ErrUserNotFound) {
 			return "", nil
 		}
 		return "", err
+	}
+	email := strings.TrimSpace(user.Email)
+	if !authCfg.DevResetToken && email == "" {
+		return "", ErrPasswordResetEmailMissing
 	}
 	token, err := randomToken(32)
 	if err != nil {
@@ -763,8 +776,11 @@ func (l *UserLogic) ForgotPassword(username string) (string, error) {
 	if err := l.svcCtx.UserStore.CreateResetToken(l.ctx, username, token, time.Now().Add(30*time.Minute)); err != nil {
 		return "", fmt.Errorf("create reset token: %w", err)
 	}
-	if l.svcCtx.Config.Auth.DevResetToken {
+	if authCfg.DevResetToken {
 		return token, nil
+	}
+	if err := sendResetPasswordMail(authCfg, email, username, token); err != nil {
+		return "", fmt.Errorf("send password reset email: %w", err)
 	}
 	return "", nil
 }

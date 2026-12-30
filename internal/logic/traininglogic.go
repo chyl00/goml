@@ -564,8 +564,22 @@ func (l *TrainingLogic) GetRun(runID string) (*types.RunDetailResp, error) {
 		wg.Add(1)
 		go func(metricKey string) {
 			defer wg.Done()
-			sem <- struct{}{}
+			// 下游 MLflow 客户端异常不应拖垮整个进程；只跳过当前指标并记录日志。
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("run %s: metric history %s panic: %v", runID, metricKey, r)
+				}
+			}()
+			// 等待并发名额时感知请求取消，客户端断开后不滞留 goroutine。
+			select {
+			case sem <- struct{}{}:
+			case <-l.ctx.Done():
+				return
+			}
 			defer func() { <-sem }()
+			if l.ctx.Err() != nil {
+				return
+			}
 			pts, err := l.svcCtx.MLflow.GetMetricHistory(l.ctx, runID, metricKey)
 			if err != nil {
 				log.Printf("run %s: metric history %s: %v", runID, metricKey, err)

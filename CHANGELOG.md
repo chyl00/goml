@@ -1,5 +1,28 @@
 # Changelog
 
+## [Unreleased] — 2026-12-30 产品化审计第四轮：密码找回闭环、删除权限与列表体验补齐
+
+### 稳定性与用户承诺闭环
+- 找回密码不再“空承诺”：`AuthConfig` 新增 `smtp`（host/port/username/password/from）与 `resetPasswordUrl` 配置及对应环境变量绑定（`AUTH_SMTP_*`、`AUTH_RESET_PASSWORD_URL`、`AUTH_DEV_RESET_TOKEN`）；新增 `internal/logic/resetmail.go` 通过 SMTP + STARTTLS 发送中文重置邮件（30 分钟令牌，链接自动追加 `token` 参数）。
+- 非 dev 模式未配置完整邮件服务时，`ForgotPassword` 直接返回 `ErrPasswordResetUnavailable`，接口返回 503「当前环境未启用邮件服务，请联系管理员重置密码」，不再生成永远不会送达的令牌；账号未绑定邮箱返回明确提示「该账号未绑定邮箱，请联系管理员重置密码」；SMTP 发送失败返回 500「发送重置邮件失败，请稍后重试」；未注册用户名仍统一返回成功防枚举。
+- 前端找回密码页文案与按钮对齐真实邮件流程（「发送重置链接」、成功页提示查收邮件并 30 分钟内完成重置）；开发模式仍保留页面展示令牌的演示路径。
+- 修复 MLflow 指标并发拉取隐患：`GetRun` 每个指标 goroutine 增加 `defer recover()`（异常只跳过当前指标并记日志，不拖垮进程）；等待并发信号量改为 `select` 监听请求上下文取消，客户端断开后不滞留 goroutine。
+- 核实导出任务 panic 落库：`exportlogic.go` 的 `saveExportState` 已使用 `context.WithoutCancel(ctx)` + 独立 10s 超时落库，导出超时/取消后仍能写入失败状态，无需修改。
+
+### 数据集删除权限与权限分组对齐
+- `DELETE /api/v1/datasets/:id` 由仅 `datasets:admin` 放宽为 `datasets:write` 或 `datasets:admin`；`DatasetLogic.Delete` 二次校验：管理员/内部主体可删任意数据集，普通用户仅可删除本人创建且未绑定项目的私有数据集，已绑定项目或非创建者返回 403 及明确中文提示。
+- 数据集页删除按钮按上述规则展示（管理员或本人未绑定项目草稿），删除确认展示「名称（短 ID）」；无权限操作给出中文说明。
+- 权限目录 `PermissionCatalog` 分组名与前端侧边栏完全对齐：工作台、模型中心、训练与推理、数据与资产、开发工具、访问治理、系统管理（原「机器学习/推理服务/在线 IDE/治理/概览/算力任务」已废弃），并新增分组一致性回归测试。
+
+### 列表可找性与上限提示
+- 数据集、导出中心默认拉取上限从 50 提升至 200，并新增关键字搜索框（覆盖名称/ID/类型/状态/创建人等字段）、无结果空态提示与 `ListLimitNotice`「当前仅展示最近 200 条」提示；轮询刷新同步使用 200 上限。
+- 模型资产（模型版本）与实验数据页统一 `LIST_LIMIT=200` 默认值并增加容量上限提示，保留既有服务端筛选，新增「无匹配结果」空态与隐藏新建引导；角色权限页新增角色名称/描述关键字搜索（接口一次返回全量角色，无上限风险）。
+
+### 验证
+- 后端 `gofmt`、`go vet -tags embed_web ./...`、`go build -tags embed_web ./services/... ./cmd/openapi-gen`、全量 `go test -race -tags embed_web ./services/... ./cmd/... ./internal/... -count=1`、OpenAPI 漂移检查、架构依赖检查与重复扫描均通过；新增找回密码/邮件组装、数据集删除权限与权限分组回归单测。
+- 前端 `npx vue-tsc -b`、`npx vitest run`（31 文件 / 145 用例）、`npx vite build` 均通过。
+- 文档同步：`configs/config.yml`、`deployments/docker-compose.prod.yml`、`deployments/.env.example`、`docs/integration.md`、`docs/troubleshooting.md`、`README.md`、`CHANGELOG.md`。
+
 ## [Unreleased] — 2026-12-30 产品化审计第三轮：错误文案、列表契约与可找性
 
 ### 后端错误反馈中文化与契约一致性

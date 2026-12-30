@@ -224,6 +224,9 @@ psql -h localhost -U postgres -d compute -c \
 | 401 token 过期 / token_version 失效 | token 过期或用户角色/密码变更后 `token_version` 递增，客户端重新登录 |
 | 403 权限不足 | 核对用户权限码是否覆盖路由所需权限（见 `docs/integration.md` 第 5 节与 `internal/auth/route_permissions.go`）；admin 全通 |
 | 登录 401 | 用户名/密码错误：`POST /api/v1/auth/login` 查 `users` 表 + bcrypt 比对；迁移不再预置任何默认账号。首次部署先执行 `./server -bootstrap-admin <username>` 创建管理员（密码取 `BOOTSTRAP_ADMIN_PASSWORD`，未设置则随机生成并仅打印一次），其他账号由管理员在用户管理中创建 |
+| 找回密码返回 503「当前环境未启用邮件服务」 | 非 dev 模式需完整配置 `AUTH_SMTP_HOST`、`AUTH_SMTP_FROM`、`AUTH_RESET_PASSWORD_URL`（及认证账号，如服务端需要）；未配置时不会生成无效令牌，请联系管理员重置密码或补齐配置后重启 |
+| 找回密码提示「该账号未绑定邮箱」 | 引导管理员在用户管理中补全邮箱；未注册用户名仍统一返回成功，不泄露账号是否存在 |
+| 找回密码邮件发送失败（500） | 查服务日志 `forgot password:`：核对 SMTP 连通性、587/465 端口、STARTTLS 支持与账号密码；令牌 30 分钟有效，重试会生成新令牌 |
 | 鉴权配置 | 服务启动强制要求 `AUTH_SECRET` 为非空且非公开默认值（`config.Load` 校验），不存在免鉴权 dev 模式 |
 | `/metrics` 是否需要鉴权 | 生产需要：配置 `OBSERVABILITY_METRICS_TOKEN` 后必须带正确 `Authorization: Bearer <token>`，未配置时 fail-closed 返回 403；Prometheus 使用 `deployments/.prometheus_metrics_token` |
 

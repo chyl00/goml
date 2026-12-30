@@ -47,6 +47,13 @@ x-domain-env: &domain-env
   ADDR: ":8080"
   GRPC_ADDR: ":9090"
   AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET is required (use a long random string)}
+  # 可选：找回密码邮件（未配置 SMTP 时接口明确返回“当前环境未启用邮件服务”，不生成无效令牌）
+  AUTH_SMTP_HOST: ${AUTH_SMTP_HOST:-}
+  AUTH_SMTP_PORT: ${AUTH_SMTP_PORT:-587}
+  AUTH_SMTP_USERNAME: ${AUTH_SMTP_USERNAME:-}
+  AUTH_SMTP_PASSWORD: ${AUTH_SMTP_PASSWORD:-}
+  AUTH_SMTP_FROM: ${AUTH_SMTP_FROM:-}
+  AUTH_RESET_PASSWORD_URL: ${AUTH_RESET_PASSWORD_URL:-}
   INTERNAL_RPC_TOKEN: ${INTERNAL_RPC_TOKEN:?INTERNAL_RPC_TOKEN is required (dedicated service-to-service token, do not reuse AUTH_SECRET)}
   # 服务间 gRPC 强制 mTLS（证书由 scripts/gen_grpc_mtls_certs.sh 生成并挂载到 /etc/grpc-tls）
   GRPC_TLS_ENABLED: "true"

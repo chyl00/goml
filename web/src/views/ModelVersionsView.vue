@@ -16,9 +16,11 @@ import type {
   AblationCompareResp, AblationGroupSummary, CreateModelVersionReq, ModelVersion, Project, TrainingJob,
 } from '@/shared/types'
 import ListPage from '@/shared/components/ListPage.vue'
+import ListLimitNotice from '@/shared/components/ListLimitNotice.vue'
 import FormModal from '@/shared/components/FormModal.vue'
 import ResourceSelect from '@/shared/components/ResourceSelect.vue'
 
+const LIST_LIMIT = 200
 const auth = useAuthStore()
 const canWrite = computed(() => auth.hasPermission('models:write'))
 const canExport = computed(() => auth.hasPermission('exports:write') || auth.hasPermission('models:write'))
@@ -30,12 +32,13 @@ const emptyFilters = () => ({
   archiveStatus: undefined as string | undefined, metricName: '', metricMin: '', metricMax: '',
 })
 const filters = reactive(emptyFilters())
-const { loading, data, error, reload } = useList<ModelVersion>((limit = 50) => apiGet.modelVersions(limit, { ...filters }))
+const { loading, data, error, reload } = useList<ModelVersion>((limit = LIST_LIMIT) => apiGet.modelVersions(limit, { ...filters }), { defaultLimit: LIST_LIMIT })
 
-const search = () => reload({ limit: 200 })
+const search = () => reload({ limit: LIST_LIMIT })
+const filtersActive = computed(() => Object.values(filters).some((v) => v !== '' && v !== undefined && v !== null))
 function resetFilters() {
   Object.assign(filters, emptyFilters())
-  reload({ limit: 200 })
+  reload({ limit: LIST_LIMIT })
 }
 
 function jsonKeys(value: unknown): string[] {
@@ -150,7 +153,7 @@ const { modalOpen, submitting, form, open, submit: submitForm } = useFormModal(
     const mv = await apiPost.createModelVersion(payload)
     notifyOk(`已注册 ${mv.modelName} ${mv.version}（${mv.archiveStatus || '未归档'}）`)
     invalidateFormOptions()
-    await reload({ limit: 200, silent: true })
+    await reload({ limit: LIST_LIMIT, silent: true })
   },
 )
 
@@ -217,7 +220,7 @@ async function archive(record: ModelVersion) {
   try {
     const mv = await apiPost.archiveModelVersion(record.id)
     notifyOk(`已刷新 ${mv.modelName} ${mv.version} 的权重归档（${mv.archiveStatus}）`)
-    await reload({ limit: 200, silent: true })
+    await reload({ limit: LIST_LIMIT, silent: true })
   } catch (e) {
     message.error(getErrorMessage(e, '归档失败'))
   } finally {
@@ -253,7 +256,7 @@ function archiveTagColor(status?: string) {
 }
 
 onMounted(() => {
-  reload({ limit: 200 })
+  reload({ limit: LIST_LIMIT })
   loadCandidates()
 })
 </script>
@@ -267,9 +270,9 @@ onMounted(() => {
     row-key="id"
     :row-selection="rowSelection"
     description="管理模型版本、指标与消融实验组，支持多版本对比、权重归档与批量导出。"
-    empty-text="暂无模型版本"
-    empty-hint="注册第一个模型版本并关联实验数据"
-    :empty-action-text="canWrite ? '注册版本' : ''"
+    :empty-text="filtersActive ? '没有匹配的模型版本' : '暂无模型版本'"
+    :empty-hint="filtersActive ? '试试调整或重置筛选条件' : '注册第一个模型版本并关联实验数据'"
+    :empty-action-text="canWrite && !filtersActive ? '注册版本' : ''"
     @retry="search"
     @empty-action="openModelVersion"
   >
@@ -291,6 +294,7 @@ onMounted(() => {
     </template>
 
     <template #before-table>
+      <ListLimitNotice :count="data.length" :limit="LIST_LIMIT" label="模型版本" />
       <a-form layout="inline" class="filter-bar">
         <a-form-item label="模型名">
           <ResourceSelect v-model:value="filters.modelName" :options="filterModelOptions" placeholder="全部模型" style="width: 150px" />

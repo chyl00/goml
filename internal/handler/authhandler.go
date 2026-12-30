@@ -4,6 +4,7 @@ package handler // handler 层：传输适配，不含业务逻辑
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -123,7 +124,9 @@ func RegisterHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 }
 
 // ForgotHandler POST /api/v1/auth/forgot-password —— 发起密码找回
-// 生产模式不泄露用户是否存在（统一返回成功）；dev 模式回传令牌（无邮件通道降级）
+// - dev 模式（auth.devResetToken=true）回传令牌，便于本地演示；
+// - 邮件模式：已配置 SMTP 时发送重置链接，统一返回成功不泄露账号是否存在；
+// - 未配置邮件服务时明确返回 503，避免前端展示“邮件已发送”的空承诺。
 func ForgotHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req types.ForgotReq
@@ -133,7 +136,15 @@ func ForgotHandler(svcCtx *svc.ServiceContext) http.HandlerFunc {
 		}
 		token, err := logic.NewUserLogic(r.Context(), svcCtx).ForgotPassword(req.Username)
 		if err != nil {
-			errcode.WriteError(w, errcode.ErrInternal, "生成重置令牌失败，请稍后重试")
+			switch {
+			case errors.Is(err, logic.ErrPasswordResetUnavailable):
+				errcode.WriteError(w, errcode.ErrServiceUnavailable, "当前环境未启用邮件服务，请联系管理员重置密码")
+			case errors.Is(err, logic.ErrPasswordResetEmailMissing):
+				errcode.WriteError(w, errcode.ErrInvalidRequest, "该账号未绑定邮箱，请联系管理员重置密码")
+			default:
+				log.Printf("forgot password: %v", err)
+				errcode.WriteError(w, errcode.ErrInternal, "发送重置邮件失败，请稍后重试")
+			}
 			return
 		}
 		errcode.WriteOK(w, http.StatusOK, types.ForgotResp{Token: token})

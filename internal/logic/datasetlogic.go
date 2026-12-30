@@ -109,11 +109,15 @@ func (l *DatasetLogic) Get(id string) (*model.Dataset, error) {
 	return d, nil
 }
 
-// Delete 删除数据集：对象前缀清理（MinIO）→ DB 删除（版本行级联）。
+// Delete 删除数据集：归属校验（管理员任意；普通用户仅限本人创建且未绑定项目的私有数据集）
+// → 对象前缀清理（MinIO）→ DB 删除（版本行级联）。
 func (l *DatasetLogic) Delete(id string) error {
 	d, err := l.Get(id)
 	if err != nil {
 		return err
+	}
+	if !datasetDeleteAllowed(l.ctx, d) {
+		return fmt.Errorf("%w: 仅创建者可删除未绑定项目的私有数据集，已绑定项目的数据集需管理员删除", ErrForbidden)
 	}
 	if l.svcCtx.ObjectStore != nil {
 		if err := l.svcCtx.ObjectStore.DeletePrefix(l.ctx, datasetObjectPrefix(d.ProjectID, d.ID)); err != nil {
@@ -124,6 +128,24 @@ func (l *DatasetLogic) Delete(id string) error {
 		return err
 	}
 	return nil
+}
+
+// datasetDeleteAllowed 数据集删除授权：admin/内部主体可删任意数据集；
+// 普通用户仅可删除本人创建且未绑定项目的私有数据集（避免误删他人或项目共享资产）。
+func datasetDeleteAllowed(ctx context.Context, d *model.Dataset) bool {
+	if d == nil {
+		return false
+	}
+	subject, admin, ok := actorIdentity(ctx)
+	if !ok {
+		return false
+	}
+	if admin {
+		return true
+	}
+	return strings.TrimSpace(d.ProjectID) == "" &&
+		strings.TrimSpace(subject) != "" &&
+		strings.TrimSpace(d.CreatedBy) == strings.TrimSpace(subject)
 }
 
 // UploadVersion 上传新版本（multipart file 字段）：

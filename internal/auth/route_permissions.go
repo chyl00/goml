@@ -128,10 +128,12 @@ var RoutePermissions = map[string][]string{
 	"GET /api/v1/exports/:id":          {"exports:view"},
 	"GET /api/v1/exports/:id/download": {"exports:view"},
 	// ---- 数据集管理 ----
-	"POST /api/v1/datasets":                              {"datasets:write"},
-	"GET /api/v1/datasets":                               {"datasets:view"},
-	"GET /api/v1/datasets/:id":                           {"datasets:view"},
-	"DELETE /api/v1/datasets/:id":                        {"datasets:admin"},
+	"POST /api/v1/datasets":    {"datasets:write"},
+	"GET /api/v1/datasets":     {"datasets:view"},
+	"GET /api/v1/datasets/:id": {"datasets:view"},
+	// 数据集删除：datasets:write 仅允许创建者删除未绑定项目的私有数据集（logic 层二次校验归属与项目绑定）；
+	// 管理员用 datasets:admin 可删除任意数据集及项目绑定数据集。
+	"DELETE /api/v1/datasets/:id":                        {"datasets:write", "datasets:admin"},
 	"POST /api/v1/datasets/:id/versions":                 {"datasets:write"},
 	"GET /api/v1/datasets/:id/versions":                  {"datasets:view"},
 	"GET /api/v1/datasets/:id/versions/:version":         {"datasets:view"},

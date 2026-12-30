@@ -643,7 +643,7 @@ docs/               使用手册 / 接入文档 / 故障排查 / 微服务拆分
 ```yaml
 database:    # host/port/user/password/dbname
 redis:       # 队列/限流/幂等（不可用时降级）
-auth:        # 启动强制 AUTH_SECRET 非空且非默认值；生产用环境变量注入随机长串
+auth:        # 启动强制 AUTH_SECRET 非空且非默认值；生产用环境变量注入随机长串；smtp/resetPasswordUrl 用于找回密码邮件（见 configs/config.yml）
 rateLimit:   # rules: "POST /api/v1/tasks:50,GET /api/v1/stats:100"
 scheduler:   # tickInterval / terminalTTLHours / elasticScaling
 mlflow:      # trackingUri（平台访问）/ podTrackingUri（训练 Pod 访问，默认 compose 静态 IP）

@@ -275,6 +275,72 @@ func TestDatasetDelete(t *testing.T) {
 	}
 }
 
+// TestDatasetDeleteCreatorPrivateAllowed 普通用户可删除自己创建且未绑定项目的私有草稿数据集。
+func TestDatasetDeleteCreatorPrivateAllowed(t *testing.T) {
+	st := newFakeDatasetStore()
+	aliceCtx := auth.WithClaims(context.Background(), &auth.Claims{Subject: "alice", Roles: []string{"submit"}})
+	l := NewDatasetLogic(aliceCtx, &svc.ServiceContext{Store: st, ObjectStore: objectstore.NewMemory()})
+	d, err := l.Create(createDatasetReq("alice-draft"))
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+	if d.CreatedBy != "alice" || d.ProjectID != "" {
+		t.Fatalf("unexpected dataset ownership: %+v", d)
+	}
+	if err := l.Delete(d.ID); err != nil {
+		t.Fatalf("creator delete private draft failed: %v", err)
+	}
+	if _, ok := st.datasets[d.ID]; ok {
+		t.Fatal("dataset should be removed from store")
+	}
+}
+
+// TestDatasetDeleteCreatorProjectBoundDenied 已绑定项目的数据集不允许普通创建者直接删除，需管理员处理。
+func TestDatasetDeleteCreatorProjectBoundDenied(t *testing.T) {
+	st := newFakeDatasetStore()
+	st.datasets["ds-project"] = &model.Dataset{ID: "ds-project", Name: "shared", ProjectID: "proj-1", CreatedBy: "alice"}
+	aliceCtx := auth.WithClaims(context.Background(), &auth.Claims{Subject: "alice", Roles: []string{"submit"}})
+	l := NewDatasetLogic(aliceCtx, &svc.ServiceContext{Store: st, ObjectStore: objectstore.NewMemory()})
+	err := l.Delete("ds-project")
+	if !errors.Is(err, ErrForbidden) {
+		t.Fatalf("project-bound dataset delete err = %v, want ErrForbidden", err)
+	}
+	if !strings.Contains(err.Error(), "仅创建者") {
+		t.Fatalf("expected actionable Chinese detail, got %q", err.Error())
+	}
+	if _, ok := st.datasets["ds-project"]; !ok {
+		t.Fatal("project-bound dataset should not be deleted by non-admin creator")
+	}
+}
+
+// TestDatasetDeleteNonCreatorDenied 非创建者不能删除他人在未绑定项目下的私有数据集。
+func TestDatasetDeleteNonCreatorDenied(t *testing.T) {
+	st := newFakeDatasetStore()
+	st.datasets["ds-private"] = &model.Dataset{ID: "ds-private", Name: "alice-draft", CreatedBy: "alice"}
+	bobCtx := auth.WithClaims(context.Background(), &auth.Claims{Subject: "bob", Roles: []string{"submit"}})
+	l := NewDatasetLogic(bobCtx, &svc.ServiceContext{Store: st, ObjectStore: objectstore.NewMemory()})
+	if err := l.Delete("ds-private"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("non-creator delete err = %v, want ErrForbidden", err)
+	}
+	if _, ok := st.datasets["ds-private"]; !ok {
+		t.Fatal("private dataset should remain after non-creator delete attempt")
+	}
+}
+
+// TestDatasetDeleteAdminAllowed 管理员可删除任意数据集（含项目绑定/他人创建的数据集）。
+func TestDatasetDeleteAdminAllowed(t *testing.T) {
+	st := newFakeDatasetStore()
+	st.datasets["ds-project"] = &model.Dataset{ID: "ds-project", Name: "shared", ProjectID: "proj-1", CreatedBy: "alice"}
+	adminCtx := auth.WithClaims(context.Background(), &auth.Claims{Subject: "root", Roles: []string{"admin"}})
+	l := NewDatasetLogic(adminCtx, &svc.ServiceContext{Store: st, ObjectStore: objectstore.NewMemory()})
+	if err := l.Delete("ds-project"); err != nil {
+		t.Fatalf("admin delete failed: %v", err)
+	}
+	if _, ok := st.datasets["ds-project"]; ok {
+		t.Fatal("admin delete should remove dataset")
+	}
+}
+
 // TestDatasetUploadWithoutObjectStore 对象存储未配置：上传降级 503 语义（ErrObjectStorageUnavailable）。
 func TestDatasetUploadWithoutObjectStore(t *testing.T) {
 	l := newDatasetLogic(t)
