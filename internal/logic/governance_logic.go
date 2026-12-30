@@ -358,7 +358,7 @@ func (l *InferenceLogic) RotateAPIKey(id string, req *types.RotateInferenceAPIKe
 	return resp, nil
 }
 
-// Usage 查询 Token/成本台账（非 admin 只能查询自己项目的用量，审计 P1-9）
+// Usage 查询 Token/成本台账（非 admin 只能查询自己项目的用量，以及自己发起的 AI 助手 / Playground 流水）
 func (l *InferenceLogic) Usage(modelName, project, limitStr string) ([]*types.InferenceUsageResp, error) {
 	limit, _ := strconv.Atoi(limitStr)
 	project = strings.TrimSpace(project)
@@ -385,7 +385,31 @@ func (l *InferenceLogic) Usage(modelName, project, limitStr string) ([]*types.In
 			}
 			items = append(items, page...)
 		}
+		// 未指定项目时，额外附带自己发起的 AI 助手 / Playground 等无项目归属流水。
+		if project == "" {
+			if owner := usageOwnerFromContext(l.ctx); owner != "" {
+				page, err := l.svcCtx.Store.ListInferenceUsageByOwner(l.ctx, owner, modelName, normLimit)
+				if err != nil {
+					return nil, err
+				}
+				items = append(items, page...)
+			}
+		}
 		sort.SliceStable(items, func(i, j int) bool { return items[i].CreatedAt.After(items[j].CreatedAt) })
+		seen := make(map[string]struct{}, len(items))
+		deduped := items[:0]
+		for _, u := range items {
+			key := u.RequestID
+			if u.ID > 0 {
+				key = strconv.FormatInt(u.ID, 10)
+			}
+			if _, ok := seen[key]; ok && key != "" {
+				continue
+			}
+			seen[key] = struct{}{}
+			deduped = append(deduped, u)
+		}
+		items = deduped
 		if len(items) > normLimit {
 			items = items[:normLimit]
 		}
@@ -408,7 +432,7 @@ func (l *InferenceLogic) Usage(modelName, project, limitStr string) ([]*types.In
 		out = append(out, &types.InferenceUsageResp{
 			ID: u.ID, RequestID: u.RequestID, Provider: u.Provider, Model: u.Model,
 			ModelVersion: u.ModelVersion, ServiceID: u.ServiceID, APIKeyID: u.APIKeyID,
-			Project: u.Project, PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens,
+			Project: u.Project, Owner: u.Owner, PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens,
 			CachedTokens: u.CachedTokens, InputCost: u.InputCost, OutputCost: u.OutputCost,
 			TotalCost: u.TotalCost, LatencyMs: u.LatencyMs, TTFTMs: u.TTFTMs, TPOTMs: u.TPOTMs,
 			Status: u.Status, Stream: u.Stream, IsCanary: u.IsCanary, FallbackFrom: u.FallbackFrom,
@@ -419,10 +443,13 @@ func (l *InferenceLogic) Usage(modelName, project, limitStr string) ([]*types.In
 }
 
 // SummarizeUsage 按 model+provider 聚合成本台账（总 token / 总 cost / 请求数 / 平均延迟）。
-// 非 admin 仅聚合自己拥有的项目（审计 P1-9）。
+// 非 admin 聚合自己拥有的项目 + 自己发起的 AI 助手 / Playground 流水（审计 P1-9）。
 func (l *InferenceLogic) SummarizeUsage(project string) ([]*store.InferenceUsageSummary, error) {
 	project = strings.TrimSpace(project)
 	if isAdminRequest(l.ctx) {
+		if project == "" {
+			return l.svcCtx.Store.SummarizeAllInferenceUsage(l.ctx)
+		}
 		return l.svcCtx.Store.SummarizeInferenceUsage(l.ctx, project)
 	}
 	var projects []string
@@ -441,11 +468,7 @@ func (l *InferenceLogic) SummarizeUsage(project string) ([]*store.InferenceUsage
 	merged := map[string]*store.InferenceUsageSummary{}
 	latencyWeighted := map[string]float64{}
 	order := make([]string, 0)
-	for _, p := range projects {
-		list, err := l.svcCtx.Store.SummarizeInferenceUsage(l.ctx, p)
-		if err != nil {
-			return nil, err
-		}
+	merge := func(list []*store.InferenceUsageSummary) {
 		for _, s := range list {
 			key := s.Model + "\x00" + s.Provider
 			cur, exists := merged[key]
@@ -462,6 +485,22 @@ func (l *InferenceLogic) SummarizeUsage(project string) ([]*store.InferenceUsage
 			cur.PromptTokens += s.PromptTokens
 			cur.CompletionTok += s.CompletionTok
 			cur.TotalCost += s.TotalCost
+		}
+	}
+	for _, p := range projects {
+		list, err := l.svcCtx.Store.SummarizeInferenceUsage(l.ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		merge(list)
+	}
+	if project == "" {
+		if owner := usageOwnerFromContext(l.ctx); owner != "" {
+			own, err := l.svcCtx.Store.SummarizeInferenceUsageByOwner(l.ctx, owner)
+			if err != nil {
+				return nil, err
+			}
+			merge(own)
 		}
 	}
 	out := make([]*store.InferenceUsageSummary, 0, len(order))

@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"base/internal/metrics"
+	"base/internal/model"
 	"base/internal/provider"
 	"base/internal/types"
+	"base/internal/util"
 )
 
 // PlaygroundStream 是 Playground 的 SSE 流式版本（对齐阿里云百炼 / 火山方舟 Chat API 的流式协议语义）：
@@ -154,6 +156,7 @@ func (g *Gateway) PlaygroundStream(ctx context.Context, req types.PlaygroundReq,
 		status           = http.StatusOK
 		streamDone       bool
 		readFailure      error
+		errorMessage     string
 		requestPayloadJS []byte
 	)
 	requestPayloadJS, _ = json.Marshal(payload)
@@ -182,13 +185,15 @@ func (g *Gateway) PlaygroundStream(ctx context.Context, req types.PlaygroundReq,
 					if json.Unmarshal([]byte(data), &chunk) == nil {
 						if chunk.Error != nil && chunk.Error.Message != "" {
 							status = http.StatusBadGateway
+							errorMessage = "上游模型返回错误：" + chunk.Error.Message
 							if !writeEvent("error", map[string]string{
-								"message":  "上游模型返回错误：" + chunk.Error.Message,
+								"message":  errorMessage,
 								"model":    modelName,
 								"provider": finalRoute.Provider,
 							}) {
 								status = 499
 								clientGone = true
+								errorMessage = "client disconnected"
 							}
 							streamDone = true
 						} else {
@@ -212,6 +217,7 @@ func (g *Gateway) PlaygroundStream(ctx context.Context, req types.PlaygroundReq,
 									}) {
 										status = 499
 										clientGone = true
+										errorMessage = "client disconnected"
 										streamDone = true
 									}
 								}
@@ -235,27 +241,31 @@ func (g *Gateway) PlaygroundStream(ctx context.Context, req types.PlaygroundReq,
 	// 上游未发送 [DONE] 且提前断开：若已收到内容按正常结束处理，否则补发 error 事件。
 	if !streamDone && !clientGone && readFailure != nil {
 		status = http.StatusBadGateway
+		errorMessage = "上游流读取中断：" + readFailure.Error()
 		if ctx.Err() == nil {
 			if !writeEvent("error", map[string]string{
-				"message":  "上游流读取中断：" + readFailure.Error(),
+				"message":  errorMessage,
 				"model":    modelName,
 				"provider": finalRoute.Provider,
 			}) {
 				status = 499
 				clientGone = true
+				errorMessage = "client disconnected"
 			}
 		}
 	}
 	if status == http.StatusOK && content.Len() == 0 && reasoning.Len() == 0 && usage == nil {
 		status = http.StatusBadGateway
+		errorMessage = "上游未返回有效内容"
 		if !clientGone && ctx.Err() == nil {
 			if !writeEvent("error", map[string]string{
-				"message":  "上游未返回有效内容",
+				"message":  errorMessage,
 				"model":    modelName,
 				"provider": finalRoute.Provider,
 			}) {
 				status = 499
 				clientGone = true
+				errorMessage = "client disconnected"
 			}
 		}
 	}
@@ -298,6 +308,7 @@ func (g *Gateway) PlaygroundStream(ctx context.Context, req types.PlaygroundReq,
 			TotalCost:        totalCost,
 		}) {
 			status = 499
+			errorMessage = "client disconnected"
 		}
 	}
 
@@ -310,6 +321,15 @@ func (g *Gateway) PlaygroundStream(ctx context.Context, req types.PlaygroundReq,
 		inflight := g.stats.Finish(modelName, latencyMs, ttftMs, tpotMs, status, promptTokens, completionTokens)
 		metrics.SetInferenceInflight(modelName, inflight)
 	}
+	if errorMessage == "" && ctx.Err() != nil {
+		errorMessage = "client disconnected"
+	}
+	g.saveUsageRecord(ctx, &model.InferenceRequestLog{
+		RequestID: util.NewRequestID("playground"), Model: modelName, ModelVersion: finalRoute.ModelVersion,
+		Provider: finalRoute.Provider, PromptTokens: promptTokens, CompletionTokens: completionTokens,
+		CachedTokens: cachedTokens, TotalCost: totalCost, LatencyMs: latencyMs, TTFTMs: ttftMs, TPOTMs: tpotMs,
+		Status: status, Stream: true, Error: errorMessage,
+	}, "playground")
 	return nil
 }
 

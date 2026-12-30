@@ -148,9 +148,15 @@ type InferenceGovernanceStore interface {
 	SetInferenceAPIKeyExpiresAt(ctx context.Context, id string, expiresAt *time.Time) error
 	SaveInferenceUsage(ctx context.Context, u *model.InferenceUsage) error
 	ListInferenceUsage(ctx context.Context, modelName, project string, limit int) ([]*model.InferenceUsage, error)
+	// ListInferenceUsageByOwner 列出归属指定用户的用量流水（AI 助手 / Playground 等）。
+	ListInferenceUsageByOwner(ctx context.Context, owner, modelName string, limit int) ([]*model.InferenceUsage, error)
 	// ListAllInferenceUsage 跨项目列出用量台账，仅限 admin 未指定 project 时使用。
 	ListAllInferenceUsage(ctx context.Context, modelName string, limit int) ([]*model.InferenceUsage, error)
 	SummarizeInferenceUsage(ctx context.Context, project string) ([]*InferenceUsageSummary, error)
+	// SummarizeAllInferenceUsage 跨项目汇总用量台账，仅限 admin 未指定 project 时使用。
+	SummarizeAllInferenceUsage(ctx context.Context) ([]*InferenceUsageSummary, error)
+	// SummarizeInferenceUsageByOwner 按归属用户汇总用量台账。
+	SummarizeInferenceUsageByOwner(ctx context.Context, owner string) ([]*InferenceUsageSummary, error)
 	CreateInferenceEvaluation(ctx context.Context, e *model.InferenceEvaluation) error
 	UpdateInferenceEvaluation(ctx context.Context, e *model.InferenceEvaluation) error
 	GetInferenceEvaluation(ctx context.Context, id string) (*model.InferenceEvaluation, error)

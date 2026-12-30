@@ -9,9 +9,12 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"base/internal/auth"
+	"base/internal/metrics"
 	"base/internal/model"
 	"base/internal/ports"
 	"base/internal/provider"
@@ -54,6 +57,42 @@ func (g *Gateway) PlaygroundCall(ctx context.Context, req types.PlaygroundReq) (
 	}
 
 	start := time.Now()
+	payloadBytes, _ := json.Marshal(payload)
+	promptTokens := estimatePromptTokens(payloadBytes)
+	completionTokens := 0
+	cachedTokens := 0
+	totalCost := 0.0
+	status := http.StatusBadGateway
+	finalProvider := ""
+	finalVersion := ""
+	began := false
+	if g.stats != nil {
+		inflight := g.stats.Begin(modelName)
+		began = true
+		metrics.SetInferenceInflight(modelName, inflight)
+	}
+	defer func() {
+		if status != http.StatusOK {
+			promptTokens, completionTokens, cachedTokens, totalCost = 0, 0, 0, 0
+		}
+		latencyMs := float64(time.Since(start).Microseconds()) / 1000
+		latencySec := latencyMs / 1000
+		metrics.ObserveInferenceRequest(modelName, status, latencySec, 0, 0, promptTokens, completionTokens, false)
+		if finalProvider != "" {
+			statusLabel := strconv.Itoa(status)
+			metrics.ObserveInferenceProvider(finalProvider, modelName, finalVersion, statusLabel, false,
+				latencySec, promptTokens, completionTokens, cachedTokens, totalCost)
+		}
+		if g.stats != nil {
+			if finalProvider != "" {
+				g.stats.ObserveProvider(modelName, finalProvider, latencyMs, status >= 200 && status < 400)
+			}
+			if began {
+				inflight := g.stats.Finish(modelName, latencyMs, 0, 0, status, promptTokens, completionTokens)
+				metrics.SetInferenceInflight(modelName, inflight)
+			}
+		}
+	}()
 	var (
 		finalResp  *http.Response
 		finalRoute provider.Route
@@ -111,10 +150,10 @@ func (g *Gateway) PlaygroundCall(ctx context.Context, req types.PlaygroundReq) (
 	}
 
 	latencyMs := float64(time.Since(start).Microseconds()) / 1000
-	g.stats.ObserveProvider(modelName, finalRoute.Provider, latencyMs, true)
+	finalProvider = finalRoute.Provider
+	finalVersion = finalRoute.ModelVersion
+	status = http.StatusOK
 	var content string
-	promptTokens := estimatePromptTokens(func() []byte { b, _ := json.Marshal(payload); return b }())
-	completionTokens := 0
 	var parsed struct {
 		Usage   *chatUsageJSON `json:"usage"`
 		Choices []struct {
@@ -128,6 +167,7 @@ func (g *Gateway) PlaygroundCall(ctx context.Context, req types.PlaygroundReq) (
 			u := parsed.Usage.toUsage()
 			promptTokens = u.PromptTokens
 			completionTokens = u.CompletionTokens
+			cachedTokens = u.CachedTokens
 		}
 		if len(parsed.Choices) > 0 {
 			content = parsed.Choices[0].Message.Content
@@ -137,9 +177,9 @@ func (g *Gateway) PlaygroundCall(ctx context.Context, req types.PlaygroundReq) (
 		completionTokens = estimateTextTokens(content)
 	}
 	if promptTokens == 0 {
-		promptTokens = estimatePromptTokens(func() []byte { b, _ := json.Marshal(payload); return b }())
+		promptTokens = estimatePromptTokens(payloadBytes)
 	}
-	_, _, totalCost := computeCost(finalRoute, promptTokens, completionTokens, 0)
+	_, _, totalCost = computeCost(finalRoute, promptTokens, completionTokens, cachedTokens)
 
 	return &types.PlaygroundResp{
 		Content:          content,
@@ -150,6 +190,33 @@ func (g *Gateway) PlaygroundCall(ctx context.Context, req types.PlaygroundReq) (
 		CompletionTokens: completionTokens,
 		TotalCost:        totalCost,
 	}, nil
+}
+
+// saveUsageRecord 写入一条持久化用量流水（独立短超时上下文，落库失败只记日志）。
+func (g *Gateway) saveUsageRecord(ctx context.Context, rec *model.InferenceRequestLog, source string) {
+	if g.st == nil || rec == nil {
+		return
+	}
+	owner := ""
+	if claims := auth.FromContext(ctx); claims != nil {
+		if sub := strings.TrimSpace(claims.Subject); sub != "" && sub != "anonymous" {
+			owner = sub
+		}
+	}
+	usage := &model.InferenceUsage{
+		RequestID: rec.RequestID, Provider: rec.Provider, Model: rec.Model,
+		ModelVersion: rec.ModelVersion, ServiceID: rec.ServiceID, APIKeyID: rec.APIKeyID,
+		Project: rec.Project, Owner: owner, PromptTokens: rec.PromptTokens, CompletionTokens: rec.CompletionTokens,
+		CachedTokens: rec.CachedTokens, TotalCost: rec.TotalCost,
+		LatencyMs: rec.LatencyMs, TTFTMs: rec.TTFTMs, TPOTMs: rec.TPOTMs,
+		Status: rec.Status, Stream: rec.Stream, IsCanary: rec.IsCanary,
+		Error: rec.Error, Source: source,
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := g.st.SaveInferenceUsage(writeCtx, usage); err != nil {
+		log.Printf("gateway: save inference usage (source=%s model=%s): %v", source, rec.Model, err)
+	}
 }
 
 // formatUpstreamHTTPError 保留上游错误响应中的可读错误信息，避免只返回状态码导致排查失真。
@@ -205,7 +272,7 @@ var (
 // PlaygroundCallWithIdentity 带身份的受控推理调用（批量推理等网关外围入口使用，审计 P0-1）：
 //   - 校验 API Key 的 AllowedModels 白名单；
 //   - 执行 RPM/TPM/Token 预算配额检查与记账；
-//   - 成功后写入推理请求台账（补回 PlaygroundCall 缺失的用量落库）。
+//   - 写入推理请求台账与用量流水（source=batch）。
 func (g *Gateway) PlaygroundCallWithIdentity(ctx context.Context, ident Identity, clientIP string, req types.PlaygroundReq) (*types.PlaygroundResp, error) {
 	modelName := strings.TrimSpace(req.Model)
 	if !ident.AllowsScope(ports.ScopeInferenceInvoke) {
@@ -241,6 +308,7 @@ func (g *Gateway) PlaygroundCallWithIdentity(ctx context.Context, ident Identity
 				log.Printf("gateway: log batch inference failure: %v", logErr)
 			}
 		}
+		g.saveUsageRecord(ctx, rec, "batch")
 		return nil, err
 	}
 	rec.Status = http.StatusOK
@@ -254,5 +322,6 @@ func (g *Gateway) PlaygroundCallWithIdentity(ctx context.Context, ident Identity
 			log.Printf("gateway: log batch inference: %v", logErr)
 		}
 	}
+	g.saveUsageRecord(ctx, rec, "batch")
 	return resp, nil
 }

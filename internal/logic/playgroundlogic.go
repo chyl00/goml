@@ -42,12 +42,12 @@ func (l *InferenceLogic) Playground(req types.PlaygroundReq) (*types.PlaygroundR
 	start := time.Now()
 	resp, err := l.svcCtx.Gateway.PlaygroundCall(l.ctx, req)
 	if err != nil {
-		recordInferenceUsage(l.ctx, l.svcCtx.Store, "playground", requestID, "gateway", req.Model,
+		recordInferenceUsage(l.ctx, l.svcCtx.Store, "playground", usageOwnerFromContext(l.ctx), requestID, "gateway", req.Model,
 			0, 0, float64(time.Since(start).Microseconds())/1000, 0, 502, err.Error())
 		return nil, err
 	}
 	if resp != nil {
-		recordInferenceUsage(l.ctx, l.svcCtx.Store, "playground", requestID, resp.Provider, resp.Model,
+		recordInferenceUsage(l.ctx, l.svcCtx.Store, "playground", usageOwnerFromContext(l.ctx), requestID, resp.Provider, resp.Model,
 			resp.PromptTokens, resp.CompletionTokens, resp.LatencyMs, resp.TotalCost, 200, "")
 	}
 	return resp, nil
@@ -65,5 +65,14 @@ func (l *InferenceLogic) PlaygroundStream(req types.PlaygroundReq, w http.Respon
 		return fmt.Errorf("messages is required")
 	}
 	req.Messages = ensureDefaultSystemPrompt(req.Messages)
-	return l.svcCtx.Gateway.PlaygroundStream(l.ctx, req, w)
+	requestID := util.NewRequestID("playground")
+	start := time.Now()
+	err := l.svcCtx.Gateway.PlaygroundStream(l.ctx, req, w)
+	if err != nil {
+		// 流开始前的错误（模型不存在、上游不可达等）不会进入网关统计，由逻辑层补记失败流水；
+		// 流已开始后的结果（成功/失败/中断）由网关在流结束时统一写入，避免重复。
+		recordInferenceUsage(l.ctx, l.svcCtx.Store, "playground", usageOwnerFromContext(l.ctx), requestID, "gateway", req.Model,
+			0, 0, float64(time.Since(start).Microseconds())/1000, 0, 502, err.Error())
+	}
+	return err
 }

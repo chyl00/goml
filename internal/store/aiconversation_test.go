@@ -119,7 +119,7 @@ func TestInferenceUsageSourceAndListAll(t *testing.T) {
 
 	if err := pg.SaveInferenceUsage(ctx, &model.InferenceUsage{
 		RequestID: reqAI, Provider: "vllm", Model: modelName, PromptTokens: 10, CompletionTokens: 5,
-		LatencyMs: 12.5, Status: 200, Source: "ai-assist",
+		LatencyMs: 12.5, Status: 200, Source: "ai-assist", Owner: "alice",
 	}); err != nil {
 		t.Fatalf("save ai usage: %v", err)
 	}
@@ -141,10 +141,41 @@ func TestInferenceUsageSourceAndListAll(t *testing.T) {
 	for _, r := range rows {
 		byReq[r.RequestID] = r
 	}
-	if byReq[reqAI] == nil || byReq[reqAI].Source != "ai-assist" {
+	if byReq[reqAI] == nil || byReq[reqAI].Source != "ai-assist" || byReq[reqAI].Owner != "alice" {
 		t.Fatalf("ai usage row unexpected: %+v", byReq[reqAI])
 	}
-	if byReq[reqGW] == nil || byReq[reqGW].Source != "gateway" {
+	if byReq[reqGW] == nil || byReq[reqGW].Source != "gateway" || byReq[reqGW].Owner != "" {
 		t.Fatalf("gateway usage row default source unexpected: %+v", byReq[reqGW])
+	}
+
+	ownRows, err := pg.ListInferenceUsageByOwner(ctx, "alice", modelName, 10)
+	if err != nil || len(ownRows) != 1 || ownRows[0].RequestID != reqAI || ownRows[0].Owner != "alice" {
+		t.Fatalf("list by owner: rows=%+v err=%v", ownRows, err)
+	}
+	allSums, err := pg.SummarizeAllInferenceUsage(ctx)
+	if err != nil {
+		t.Fatalf("summarize all usage: %v", err)
+	}
+	var foundAll bool
+	for _, s := range allSums {
+		if s.Model == modelName && s.RequestCount == 2 && s.TotalCost >= 0 {
+			foundAll = true
+		}
+	}
+	if !foundAll {
+		t.Fatalf("summarize all missing model %s: %+v", modelName, allSums)
+	}
+	ownerSums, err := pg.SummarizeInferenceUsageByOwner(ctx, "alice")
+	if err != nil {
+		t.Fatalf("summarize owner usage: %v", err)
+	}
+	var foundOwner bool
+	for _, s := range ownerSums {
+		if s.Model == modelName && s.RequestCount == 1 && s.PromptTokens == 10 && s.CompletionTok == 5 {
+			foundOwner = true
+		}
+	}
+	if !foundOwner {
+		t.Fatalf("summarize owner missing model %s: %+v", modelName, ownerSums)
 	}
 }

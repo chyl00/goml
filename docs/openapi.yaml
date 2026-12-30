@@ -6856,6 +6856,8 @@ paths:
                         type: string
                       outputCost:
                         type: number
+                      owner:
+                        type: string
                       project:
                         type: string
                       promptTokens:
@@ -6894,6 +6896,7 @@ paths:
                     - model
                     - modelVersion
                     - outputCost
+                    - owner
                     - project
                     - promptTokens
                     - provider

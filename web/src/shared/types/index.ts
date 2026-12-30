@@ -212,6 +212,7 @@ export interface UsageRecord {
   serviceId?: string
   apiKeyId?: string
   project?: string
+  owner?: string
   promptTokens?: number
   completionTokens?: number
   cachedTokens?: number

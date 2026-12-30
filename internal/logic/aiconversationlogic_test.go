@@ -188,7 +188,8 @@ func TestAIStandalonePersistenceAndUsageRecording(t *testing.T) {
 		t.Fatalf("usage rows=%d, want 1", len(usageStore.usages))
 	}
 	u := usageStore.usages[0]
-	if u.Source != "ai-assist" || u.Provider != "vllm" || u.Model != "qwen-plus" || u.PromptTokens != 12 || u.CompletionTokens != 8 || u.Status != 200 {
+	if u.Source != "ai-assist" || u.Provider != "vllm" || u.Model != "qwen-plus" || u.Owner != "alice" ||
+		u.PromptTokens != 12 || u.CompletionTokens != 8 || u.Status != 200 {
 		t.Fatalf("usage row unexpected: %+v", u)
 	}
 

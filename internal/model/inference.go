@@ -123,6 +123,7 @@ type InferenceUsage struct {
 	ServiceID        string    `json:"serviceId,omitempty"`
 	APIKeyID         string    `json:"apiKeyId,omitempty"`
 	Project          string    `json:"project,omitempty"`
+	Owner            string    `json:"owner,omitempty"` // 调用者 subject（用于普通用户查看自己的 AI 助手 / Playground 流水）
 	PromptTokens     int       `json:"promptTokens"`
 	CompletionTokens int       `json:"completionTokens"`
 	CachedTokens     int       `json:"cachedTokens,omitempty"`
@@ -137,7 +138,7 @@ type InferenceUsage struct {
 	IsCanary         bool      `json:"isCanary,omitempty"`
 	FallbackFrom     string    `json:"fallbackFrom,omitempty"`
 	Error            string    `json:"error,omitempty"`
-	Source           string    `json:"source,omitempty"` // gateway | ai-assist | playground
+	Source           string    `json:"source,omitempty"` // gateway | ai-assist | playground | batch | evaluation
 	CreatedAt        time.Time `json:"createdAt"`
 }
 

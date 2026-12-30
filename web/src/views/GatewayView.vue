@@ -35,6 +35,8 @@ const stats = computed(() => data.value.stats)
 function usageSourceLabel(source?: string): string {
   if (source === 'ai-assist') return 'AI 助手'
   if (source === 'playground') return 'Playground'
+  if (source === 'batch') return '批量推理'
+  if (source === 'evaluation') return '模型评测'
   if (source === 'gateway') return 'API 调用'
   return source || 'API 调用'
 }
@@ -42,6 +44,8 @@ function usageSourceLabel(source?: string): string {
 function usageSourceColor(source?: string): string {
   if (source === 'ai-assist') return 'purple'
   if (source === 'playground') return 'blue'
+  if (source === 'batch') return 'orange'
+  if (source === 'evaluation') return 'cyan'
   return 'green'
 }
 
@@ -103,7 +107,7 @@ onMounted(() => reload())
     <header class="pg-header">
       <div>
         <h1 class="pg-title">调用与用量</h1>
-        <p class="pg-sub">统一查看 API Key 推理、IDE AI 助手与 Playground 的调用流量、延迟、成功率与 Token 成本；网关内存快照重启归零，用量流水持久化落库不丢失。</p>
+        <p class="pg-sub">统一查看 API Key 推理、批量推理、IDE AI 助手与 Playground 的调用流量、延迟、成功率与 Token 成本；网关内存快照重启归零，用量流水持久化落库不丢失。</p>
       </div>
       <a-button :loading="loading" @click="reload()">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
@@ -158,7 +162,7 @@ onMounted(() => reload())
         <div class="panel-head">
           <div>
             <h2 id="gw-usage-title" class="panel-title">用量流水</h2>
-            <p class="panel-sub">最近 20 条落库用量记录（API 调用 / AI 助手 / Playground，包含自定义 API 模型；不随服务重启丢失）</p>
+            <p class="panel-sub">最近 20 条落库用量记录（API 调用 / 批量推理 / AI 助手 / Playground，包含自定义 API 模型；不随服务重启丢失）</p>
           </div>
         </div>
         <a-table
@@ -181,6 +185,9 @@ onMounted(() => reload())
             <template #default="{ record }">
               <a-tag :color="usageSourceColor(record.source)">{{ usageSourceLabel(record.source) }}</a-tag>
             </template>
+          </a-table-column>
+          <a-table-column key="owner" title="调用者" :width="120" ellipsis>
+            <template #default="{ record }">{{ record.owner || record.project || '—' }}</template>
           </a-table-column>
           <a-table-column key="provider" title="Provider" data-index="provider" :width="110" />
           <a-table-column key="model" title="模型" data-index="model" :width="140" />

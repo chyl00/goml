@@ -189,6 +189,7 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 		return nil, fmt.Errorf("%w: unsupported action %q", ErrInvalidArgument, req.Action)
 	}
 	user := aiAssistUser(l.ctx)
+	usageOwner := usageOwnerFromContext(l.ctx)
 	persistConversation := l.svcCtx.AIConversations != nil && user != "" && user != "anonymous"
 	conversationID := strings.TrimSpace(req.ConversationID)
 	repoID := strings.TrimSpace(req.RepoID)
@@ -389,12 +390,12 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 		customResp, callErr := l.callCustomProvider(callCtx, customProvider, messages, req.Temperature, fitMaxTokens)
 		cancelCall()
 		if callErr != nil {
-			recordInferenceUsage(l.ctx, l.svcCtx.Store, "ai-assist", requestID, usageProvider, usageModel,
+			recordInferenceUsage(l.ctx, l.svcCtx.Store, "ai-assist", usageOwner, requestID, usageProvider, usageModel,
 				0, 0, float64(time.Since(start).Microseconds())/1000, 0, 502, callErr.Error())
 			return nil, classifyAIAssistCallError(callErr)
 		}
 		if customResp == nil {
-			recordInferenceUsage(l.ctx, l.svcCtx.Store, "ai-assist", requestID, usageProvider, usageModel,
+			recordInferenceUsage(l.ctx, l.svcCtx.Store, "ai-assist", usageOwner, requestID, usageProvider, usageModel,
 				0, 0, float64(time.Since(start).Microseconds())/1000, 0, 502, "empty custom model response")
 			return nil, fmt.Errorf("%w: AI assist call failed: empty custom model response", ErrAIUnavailable)
 		}
@@ -411,12 +412,12 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 		callResp, callErr = l.svcCtx.Gateway.PlaygroundCall(callCtx, playgroundReq)
 		cancelCall()
 		if callErr != nil {
-			recordInferenceUsage(l.ctx, l.svcCtx.Store, "ai-assist", requestID, usageProvider, usageModel,
+			recordInferenceUsage(l.ctx, l.svcCtx.Store, "ai-assist", usageOwner, requestID, usageProvider, usageModel,
 				0, 0, float64(time.Since(start).Microseconds())/1000, 0, 502, callErr.Error())
 			return nil, classifyAIAssistCallError(callErr)
 		}
 		if callResp == nil {
-			recordInferenceUsage(l.ctx, l.svcCtx.Store, "ai-assist", requestID, usageProvider, usageModel,
+			recordInferenceUsage(l.ctx, l.svcCtx.Store, "ai-assist", usageOwner, requestID, usageProvider, usageModel,
 				0, 0, float64(time.Since(start).Microseconds())/1000, 0, 502, "empty gateway response")
 			return nil, fmt.Errorf("%w: AI assist call failed: empty gateway response", ErrAIUnavailable)
 		}
@@ -433,7 +434,7 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 	if usageProvider == "" {
 		usageProvider = "gateway"
 	}
-	recordInferenceUsage(l.ctx, l.svcCtx.Store, "ai-assist", requestID, usageProvider, usageModel,
+	recordInferenceUsage(l.ctx, l.svcCtx.Store, "ai-assist", usageOwner, requestID, usageProvider, usageModel,
 		callResp.PromptTokens, callResp.CompletionTokens, latency, callResp.TotalCost, 200, "")
 	explanation := fmt.Sprintf("由 %s 模型生成（provider: %s，延迟 %.0fms，token: %d+%d）",
 		callResp.Model, callResp.Provider, latency, callResp.PromptTokens, callResp.CompletionTokens)
