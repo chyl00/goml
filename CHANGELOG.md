@@ -18,6 +18,7 @@
 
 ### 验证
 - 后端 `gofmt`、`go vet -tags embed_web ./...`、`CGO_ENABLED=0 go build -tags embed_web ./services/... ./cmd/openapi-gen`、`go run ./cmd/openapi-gen -check`、架构依赖检查（已登记 `gpuinventory` 叶子包依赖）、重复扫描、全量 `go test -race -tags embed_web ./services/... ./cmd/... ./internal/... -count=1` 通过；新增快照存储/容量聚合/提交校验/节点接口与内部上报鉴权回归测试。
+- 全量 11 个服务镜像与 `mlflow` 镜像本地 `docker build` 通过。
 - 前端 `npx vue-tsc -b`、`npx vitest run`（32 文件 / 152 用例）、`npx vite build` 通过；新增 GPU 容量选卡逻辑与节点接口路径测试。
 - `docs/openapi.yaml` 已随 `swagger.Catalog` 同步生成。
 
