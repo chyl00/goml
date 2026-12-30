@@ -21,6 +21,7 @@ import { useLogStream } from '@/shared/composables/useLogStream'
 import { genId } from '@/shared/utils/id'
 import { getErrorMessage } from '@/shared/utils/error'
 import { parseJsonField, parseObject } from '@/shared/utils/json'
+import { parseRepoConfigParams, pickRepoConfigPath } from '@/shared/utils/repoConfig'
 import { ENV_KEY_PATTERN, recordToRows, rowsToRecord, type KeyValueRow } from '@/shared/utils/keyValue'
 import { asArray } from '@/shared/utils/array'
 import { statusColor, statusLabel, isTerminalPhase } from '@/shared/constants/status'
@@ -865,6 +866,22 @@ const runForm = reactive({
   envRows: [] as KeyValueRow[],
 })
 
+const runConfigState = reactive({
+  loading: false,
+  file: '',
+  message: '',
+  error: '',
+})
+let runConfigSeq = 0
+
+function resetRunConfigState(message = ''): void {
+  runConfigSeq += 1
+  runConfigState.loading = false
+  runConfigState.file = ''
+  runConfigState.message = message
+  runConfigState.error = ''
+}
+
 const runGpuPerWorkerModel = computed({
   get: () => runForm.gpuPerWorker,
   set: (value: number) => { runForm.gpuPerWorker = value },
@@ -953,6 +970,43 @@ function freshRunForm(): void {
   runForm.timeoutSeconds = 3600
   runForm.experimentName = runForm.name
   runForm.envRows = []
+  resetRunConfigState()
+}
+
+async function loadRunConfigForRunModal(): Promise<void> {
+  const seq = ++runConfigSeq
+  const rid = repoId.value
+  const path = pickRepoConfigPath(filesOnly.value.map((f) => f.path))
+  if (!rid) return
+  if (!path) {
+    runConfigState.message = '仓库中未找到 config.yaml，运行参数需手动填写。'
+    return
+  }
+  runConfigState.loading = true
+  runConfigState.file = path
+  runConfigState.error = ''
+  runConfigState.message = ''
+  try {
+    const openTab = tabs.value.find((t) => t.path === path)
+    let content = openTab?.content
+    if (content === undefined) {
+      const file = await apiGet.repoFile(rid, path)
+      content = file.content ?? ''
+    }
+    if (seq !== runConfigSeq || !runForm.open || repoId.value !== rid) return
+    const parsed = parseRepoConfigParams(content)
+    runForm.lr = parsed.lr
+    runForm.epochs = parsed.epochs
+    runForm.batchSize = parsed.batchSize
+    runForm.extraParams = JSON.stringify(parsed.extra, null, 2)
+    const invalidHint = parsed.invalidFields.length ? `；${parsed.invalidFields.join('、')} 值无效，未回填` : ''
+    runConfigState.message = `已从 ${path} 回填运行参数${invalidHint}，其余字段已写入高级参数，可继续修改。`
+  } catch (e) {
+    if (seq !== runConfigSeq || !runForm.open || repoId.value !== rid) return
+    runConfigState.error = `读取 ${path} 失败：${getErrorMessage(e, '配置解析失败')}`
+  } finally {
+    if (seq === runConfigSeq) runConfigState.loading = false
+  }
 }
 
 async function openRunModal() {
@@ -963,6 +1017,7 @@ async function openRunModal() {
   runForm.open = true
   loadModelVersions()
   void loadGpuCapacity()
+  void loadRunConfigForRunModal()
 }
 
 function parseObjectField(text: string, label: string): Record<string, unknown> {
@@ -974,7 +1029,7 @@ function parseObjectField(text: string, label: string): Record<string, unknown> 
 }
 
 async function submitRun() {
-  if (runForm.submitting) return
+  if (runForm.submitting || runConfigState.loading) return
   runForm.error = ''
   const name = runForm.name.trim()
   if (!name) {
@@ -1131,6 +1186,7 @@ function cloneRun(run: ExperimentRun) {
   runForm.experimentName = typeof envCfg.experimentName === 'string' ? envCfg.experimentName : runForm.name
   runForm.envRows = recordToRows(parseObject(envCfg.env))
   runForm.error = ''
+  resetRunConfigState('已复用历史运行参数，未重新读取仓库 config.yaml。')
   resetGpuCapacity()
   runForm.open = true
   loadModelVersions()
@@ -1720,6 +1776,7 @@ function goRepos() {
       centered
       wrap-class-name="app-form-modal"
       :confirm-loading="runForm.submitting"
+      :ok-button-props="{ disabled: runConfigState.loading }"
       ok-text="保存并运行"
       cancel-text="取消"
       :body-style="{ maxHeight: '68vh', overflowY: 'auto', paddingRight: 'var(--space-1-5)' }"
@@ -1773,6 +1830,9 @@ function goRepos() {
         </a-form-item>
 
         <div class="section-title">运行参数（写入训练作业 config）</div>
+        <div v-if="runConfigState.loading" class="field-hint run-config-hint">正在读取 {{ runConfigState.file }} 并回填运行参数…</div>
+        <div v-else-if="runConfigState.error" class="field-hint run-config-hint run-config-error">{{ runConfigState.error }}</div>
+        <div v-else-if="runConfigState.message" class="field-hint run-config-hint">{{ runConfigState.message }}</div>
         <div class="form-grid three">
           <a-form-item label="学习率 lr">
             <a-input-number v-model:value="runForm.lr" :min="0" :step="0.0001" style="width: 100%" placeholder="如 0.001" />
@@ -2146,6 +2206,8 @@ function goRepos() {
 
 .modal-hint { font-size: var(--font-size-12-5); color: var(--mcp-text-muted); line-height: 1.6; margin-bottom: var(--space-2); }
 .field-hint { margin-top: var(--space-1); font-size: var(--font-size-xs); color: var(--mcp-text-muted); line-height: 1.45; }
+.run-config-hint { margin: 0 0 var(--space-2); }
+.run-config-error { color: var(--mcp-danger-text); }
 .field-hint code, .run-tip code { background: var(--mcp-surface-hover); border-radius: 3px; padding: 0 var(--space-0-75); font-family: monospace; color: var(--mcp-text-secondary); }
 .run-form :deep(.ant-form-item) { margin-bottom: var(--space-2-5); }
 .link-btn { border: none; background: transparent; color: var(--mcp-primary-hover); cursor: pointer; padding: 0 var(--space-0-5); font-size: var(--font-size-xs); text-decoration: underline; }

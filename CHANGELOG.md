@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased] — 2026-12-30 IDE 新建实验运行自动回填仓库 config.yaml
+
+### 运行参数回填
+- 打开 IDE「新建实验运行」弹窗时自动读取仓库配置（优先根目录 `config.yaml`，其次 `config.yml`，再退回层级最浅的嵌套 `config.yaml`），将 `lr`、`epochs`、`batch_size` 回填到运行参数表单；`lr` / `epochs` / `batch_size` 优先取顶层字段，缺省时读取模板约定的 `train` 区块，其余字段（如 `seed`、`model`、`data`、`output` 及 `train` 中未消费字段）原样写入「高级：自定义运行参数」JSON，避免提交时重复定义。
+- 新增 `web/src/shared/utils/repoConfig.ts`（`yaml` 依赖）与单测：覆盖模板嵌套配置、顶层优先与混合配置、数值字符串、非法值提示、空配置/非法 YAML 与配置文件路径选择。
+- 弹窗参数区展示读取中/回填成功/未找到/解析失败提示；读取期间禁用「保存并运行」，并用请求序号避免异步回填覆盖用户输入或已关闭弹窗；从历史运行克隆参数时保持复用原参数，不触发配置回填。
+
+### 验证
+- 前端 `npx vue-tsc -b`、`npx vitest run`（33 文件 / 160 用例）、`npx vite build` 通过；新增 `repoConfig.test.ts` 8 个用例。
+
 ## [Unreleased] — 2026-12-30 GPU 算力节点采集、动态选卡与管理员节点页
 
 ### 宿主机 GPU 采集与共享快照
