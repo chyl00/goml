@@ -200,6 +200,11 @@ func businessRoutes(svcCtx *svc.ServiceContext, authSvc *auth.Service) []rest.Ro
 		// ---- IDE：AI 辅助 ----
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/ai/assist", Handler: AIAssistHandler(svcCtx)},
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/ai/assist/config", Handler: AIAssistConfigHandler(svcCtx)},
+		// IDE AI 历史会话（PostgreSQL 持久化，按当前用户隔离）
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/ai/conversations", Handler: AIConversationListHandler(svcCtx)},
+		{Method: http.MethodGet, Path: constants.APIPrefix + "/ai/conversations/:id/messages", Handler: AIConversationMessagesHandler(svcCtx)},
+		{Method: http.MethodPut, Path: constants.APIPrefix + "/ai/conversations/:id", Handler: AIConversationRenameHandler(svcCtx)},
+		{Method: http.MethodDelete, Path: constants.APIPrefix + "/ai/conversations/:id", Handler: AIConversationDeleteHandler(svcCtx)},
 		// 用户自定义 OpenAI 兼容 API 模型（按 owner 隔离，API Key 加密保存、不回显）
 		{Method: http.MethodGet, Path: constants.APIPrefix + "/ai/providers", Handler: AIProviderListHandler(svcCtx)},
 		{Method: http.MethodPost, Path: constants.APIPrefix + "/ai/providers", Handler: AIProviderCreateHandler(svcCtx)},

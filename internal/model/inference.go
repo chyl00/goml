@@ -137,6 +137,7 @@ type InferenceUsage struct {
 	IsCanary         bool      `json:"isCanary,omitempty"`
 	FallbackFrom     string    `json:"fallbackFrom,omitempty"`
 	Error            string    `json:"error,omitempty"`
+	Source           string    `json:"source,omitempty"` // gateway | ai-assist | playground
 	CreatedAt        time.Time `json:"createdAt"`
 }
 

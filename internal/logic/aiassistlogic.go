@@ -2,6 +2,7 @@ package logic
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"base/internal/store"
 	"base/internal/svc"
 	"base/internal/types"
+	"base/internal/util"
 )
 
 const (
@@ -186,6 +188,19 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 	default:
 		return nil, fmt.Errorf("%w: unsupported action %q", ErrInvalidArgument, req.Action)
 	}
+	user := aiAssistUser(l.ctx)
+	persistConversation := l.svcCtx.AIConversations != nil && user != "" && user != "anonymous"
+	conversationID := strings.TrimSpace(req.ConversationID)
+	repoID := strings.TrimSpace(req.RepoID)
+	if len(conversationID) > maxAIConversationIDLen {
+		return nil, fmt.Errorf("%w: conversationId too long", ErrInvalidArgument)
+	}
+	if len(repoID) > maxAIRepoIDLen {
+		return nil, fmt.Errorf("%w: repoId too long", ErrInvalidArgument)
+	}
+	if len(req.UserMessage) > maxAIUserMessageBytes {
+		return nil, fmt.Errorf("%w: userMessage exceeds %d bytes", ErrInvalidArgument, maxAIUserMessageBytes)
+	}
 	if action != "generate" && action != "chat" && action != "search" && strings.TrimSpace(req.Code) == "" && len(req.References) == 0 {
 		return nil, fmt.Errorf("%w: code is required for action %q", ErrInvalidArgument, action)
 	}
@@ -222,6 +237,28 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 	history, err := validateAssistHistory(req.History)
 	if err != nil {
 		return nil, err
+	}
+	var existingConv *store.AIConversationRow
+	if persistConversation && conversationID != "" {
+		conv, getErr := l.svcCtx.AIConversations.GetAIConversation(l.ctx, conversationID, user)
+		if getErr != nil {
+			if errors.Is(getErr, store.ErrNotFound) {
+				return nil, aiConversationNotFound()
+			}
+			return nil, fmt.Errorf("%w: load conversation failed: %v", ErrAIUnavailable, getErr)
+		}
+		if repoID != "" && conv.RepoID != "" && conv.RepoID != repoID {
+			return nil, aiConversationNotFound()
+		}
+		rows, listErr := l.svcCtx.AIConversations.ListAIMessages(l.ctx, conv.ID, user)
+		if listErr != nil {
+			return nil, fmt.Errorf("%w: load conversation messages failed: %v", ErrAIUnavailable, listErr)
+		}
+		// 已有会话以服务端持久化历史为准，避免前端重复/漂移携带 history。
+		if storedHistory := historyFromStoredMessages(rows); len(storedHistory) > 0 {
+			history = storedHistory
+		}
+		existingConv = conv
 	}
 	var customProvider *store.AIProviderRow
 	modelName := ""
@@ -263,7 +300,6 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 	metricsModel = modelName
 
 	// 免费 AI 辅助护栏：在任何联网检索/LLM 调用之前占用配额，避免被脚本刷爆共享 GPU。
-	user := aiAssistUser(l.ctx)
 	aiCfg := l.svcCtx.Config.AI
 	if reason := aiAssistGuardDefault.acquire(user, aiCfg.PerUserRPM, aiCfg.PerUserConcurrency, aiCfg.PerUserDailyTokens, time.Now()); reason != "" {
 		metrics.IncAIAssistRejected(reason)
@@ -330,6 +366,7 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 	}
 	messages := l.buildMessages(action, fitReq, fitHistory, promptSources)
 	start := time.Now()
+	requestID := util.NewRequestID("ai")
 	playgroundReq := types.PlaygroundReq{
 		Model:       modelName,
 		Messages:    messages,
@@ -341,14 +378,24 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 	if timeout := l.requestTimeout(); timeout > 0 {
 		callCtx, cancelCall = context.WithTimeout(l.ctx, time.Duration(timeout)*time.Second)
 	}
+	usageModel := modelName
+	usageProvider := "gateway"
+	if customProvider != nil {
+		usageModel = customProvider.Model
+		usageProvider = "custom-api"
+	}
 	var callResp *types.PlaygroundResp
 	if customProvider != nil {
 		customResp, callErr := l.callCustomProvider(callCtx, customProvider, messages, req.Temperature, fitMaxTokens)
 		cancelCall()
 		if callErr != nil {
+			recordInferenceUsage(l.ctx, l.svcCtx.Store, "ai-assist", requestID, usageProvider, usageModel,
+				0, 0, float64(time.Since(start).Microseconds())/1000, 0, 502, callErr.Error())
 			return nil, classifyAIAssistCallError(callErr)
 		}
 		if customResp == nil {
+			recordInferenceUsage(l.ctx, l.svcCtx.Store, "ai-assist", requestID, usageProvider, usageModel,
+				0, 0, float64(time.Since(start).Microseconds())/1000, 0, 502, "empty custom model response")
 			return nil, fmt.Errorf("%w: AI assist call failed: empty custom model response", ErrAIUnavailable)
 		}
 		callResp = &types.PlaygroundResp{
@@ -364,9 +411,13 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 		callResp, callErr = l.svcCtx.Gateway.PlaygroundCall(callCtx, playgroundReq)
 		cancelCall()
 		if callErr != nil {
+			recordInferenceUsage(l.ctx, l.svcCtx.Store, "ai-assist", requestID, usageProvider, usageModel,
+				0, 0, float64(time.Since(start).Microseconds())/1000, 0, 502, callErr.Error())
 			return nil, classifyAIAssistCallError(callErr)
 		}
 		if callResp == nil {
+			recordInferenceUsage(l.ctx, l.svcCtx.Store, "ai-assist", requestID, usageProvider, usageModel,
+				0, 0, float64(time.Since(start).Microseconds())/1000, 0, 502, "empty gateway response")
 			return nil, fmt.Errorf("%w: AI assist call failed: empty gateway response", ErrAIUnavailable)
 		}
 	}
@@ -375,12 +426,21 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 	if latency <= 0 {
 		latency = float64(time.Since(start).Milliseconds())
 	}
+	if callResp.Model != "" {
+		usageModel = callResp.Model
+	}
+	usageProvider = callResp.Provider
+	if usageProvider == "" {
+		usageProvider = "gateway"
+	}
+	recordInferenceUsage(l.ctx, l.svcCtx.Store, "ai-assist", requestID, usageProvider, usageModel,
+		callResp.PromptTokens, callResp.CompletionTokens, latency, callResp.TotalCost, 200, "")
 	explanation := fmt.Sprintf("由 %s 模型生成（provider: %s，延迟 %.0fms，token: %d+%d）",
 		callResp.Model, callResp.Provider, latency, callResp.PromptTokens, callResp.CompletionTokens)
 	if len(sources) > 0 {
 		explanation += fmt.Sprintf("，已检索 %d 条网络资料", len(sources))
 	}
-	return &types.AIAssistResp{
+	resp = &types.AIAssistResp{
 		Action:           action,
 		Suggestion:       callResp.Content,
 		Explanation:      explanation,
@@ -392,7 +452,65 @@ func (l *AIAssistLogic) Assist(req types.AIAssistReq) (resp *types.AIAssistResp,
 		TotalCost:        callResp.TotalCost,
 		Sources:          sources,
 		Warnings:         warnings,
-	}, nil
+	}
+	if persistConversation {
+		convID, saveErr := l.persistAssistTurn(user, existingConv, repoID, action, req, modelName, resp)
+		if saveErr != nil {
+			warnings = append(warnings, "本轮对话记录保存失败，回答仍可正常查看")
+		}
+		resp.ConversationID = convID
+		resp.Warnings = warnings
+	}
+	return resp, nil
+}
+
+// persistAssistTurn 将一轮用户消息与助手回答落库；新会话首次调用自动创建。
+func (l *AIAssistLogic) persistAssistTurn(user string, existing *store.AIConversationRow, repoID, action string,
+	req types.AIAssistReq, modelName string, resp *types.AIAssistResp) (string, error) {
+	st := l.svcCtx.AIConversations
+	if st == nil {
+		return "", nil
+	}
+	userMetaObj := map[string]any{
+		"action":    action,
+		"fileName":  strings.TrimSpace(req.FileName),
+		"webSearch": req.WebSearch,
+		"model":     modelName,
+	}
+	if len(req.References) > 0 {
+		paths := make([]string, 0, len(req.References))
+		for _, ref := range req.References {
+			if p := strings.TrimSpace(ref.Path); p != "" {
+				paths = append(paths, p)
+			}
+		}
+		userMetaObj["references"] = paths
+	}
+	userMeta, err := json.Marshal(userMetaObj)
+	if err != nil {
+		userMeta = []byte("{}")
+	}
+	assistantMeta, err := json.Marshal(resp)
+	if err != nil {
+		assistantMeta = []byte("{}")
+	}
+	messages := []store.AIMessageRow{
+		{Role: "user", Content: deriveAIUserMessage(action, req), Meta: userMeta},
+		{Role: "assistant", Content: resp.Suggestion, Meta: assistantMeta},
+	}
+	if existing == nil {
+		conv := &store.AIConversationRow{
+			ID: util.NewRequestID("conv"), Owner: user, RepoID: repoID, Title: autoAIConversationTitle(req),
+		}
+		if createErr := st.CreateAIConversation(l.ctx, conv, messages); createErr != nil {
+			return "", createErr
+		}
+		return conv.ID, nil
+	}
+	if appendErr := st.AppendAIMessages(l.ctx, existing.ID, user, messages); appendErr != nil {
+		return existing.ID, appendErr
+	}
+	return existing.ID, nil
 }
 
 func validateAssistReferences(refs []types.AIReference) error {

@@ -1244,18 +1244,21 @@ type ExperimentRunResp struct {
 
 // AIAssistReq POST /api/v1/ai/assist
 type AIAssistReq struct {
-	Action      string        `json:"action"`                // 必填：complete | fix | generate | explain | chat | review（search 为兼容旧客户端保留）
-	Code        string        `json:"code,omitempty"`        // 当前代码或用户选取的代码片段
-	Language    string        `json:"language,omitempty"`    // 可选：代码语言
-	Context     string        `json:"context,omitempty"`     // 可选：上下文（如错误信息/文件路径）
-	Prompt      string        `json:"prompt,omitempty"`      // 可选：生成/问答提示
-	FileName    string        `json:"fileName,omitempty"`    // 可选：当前文件名
-	Model       string        `json:"model,omitempty"`       // 可选：指定模型别名（默认 ai.assistModel）
-	Temperature *float64      `json:"temperature,omitempty"` // 可选：采样温度
-	MaxTokens   int           `json:"maxTokens,omitempty"`   // 可选：最大输出 token
-	WebSearch   bool          `json:"webSearch,omitempty"`   // 可选：联网检索开关，开启时将检索结果注入模型输入
-	History     []ChatMessage `json:"history,omitempty"`     // 可选：多轮对话上下文
-	References  []AIReference `json:"references,omitempty"`  // 可选：AI 输入框引用的代码文件
+	Action         string        `json:"action"`                   // 必填：complete | fix | generate | explain | chat | review（search 为兼容旧客户端保留）
+	Code           string        `json:"code,omitempty"`           // 当前代码或用户选取的代码片段
+	Language       string        `json:"language,omitempty"`       // 可选：代码语言
+	Context        string        `json:"context,omitempty"`        // 可选：上下文（如错误信息/文件路径）
+	Prompt         string        `json:"prompt,omitempty"`         // 可选：生成/问答提示
+	FileName       string        `json:"fileName,omitempty"`       // 可选：当前文件名
+	Model          string        `json:"model,omitempty"`          // 可选：指定模型别名（默认 ai.assistModel）
+	Temperature    *float64      `json:"temperature,omitempty"`    // 可选：采样温度
+	MaxTokens      int           `json:"maxTokens,omitempty"`      // 可选：最大输出 token
+	WebSearch      bool          `json:"webSearch,omitempty"`      // 可选：联网检索开关，开启时将检索结果注入模型输入
+	History        []ChatMessage `json:"history,omitempty"`        // 可选：多轮对话上下文
+	References     []AIReference `json:"references,omitempty"`     // 可选：AI 输入框引用的代码文件
+	ConversationID string        `json:"conversationId,omitempty"` // 可选：继续已有会话；为空且启用持久化时自动新建
+	RepoID         string        `json:"repoId,omitempty"`         // 可选：所属代码仓库（用于会话列表归属）
+	UserMessage    string        `json:"userMessage,omitempty"`    // 可选：用户消息的展示文本（用于会话记录）
 }
 
 // AIReference AI 输入框引用的代码文件
@@ -1293,8 +1296,45 @@ type AIAssistResp struct {
 	PromptTokens     int        `json:"promptTokens,omitempty"` // 输入 token
 	CompletionTokens int        `json:"completionTokens,omitempty"`
 	TotalCost        float64    `json:"totalCost,omitempty"`
-	Sources          []AISource `json:"sources,omitempty"`  // 联网检索来源
-	Warnings         []string   `json:"warnings,omitempty"` // 降级提示（如搜索失败）
+	Sources          []AISource `json:"sources,omitempty"`        // 联网检索来源
+	Warnings         []string   `json:"warnings,omitempty"`       // 降级提示（如搜索失败）
+	ConversationID   string     `json:"conversationId,omitempty"` // 会话 ID（启用持久化时返回）
+}
+
+// ---- IDE：AI 对话会话持久化 ----
+
+// AIConversationResp AI 对话会话摘要
+type AIConversationResp struct {
+	ID        string    `json:"id"`
+	RepoID    string    `json:"repoId"`
+	Title     string    `json:"title"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// AIConversationMessageResp AI 对话消息
+type AIConversationMessageResp struct {
+	ID        int64           `json:"id"`
+	Role      string          `json:"role"`
+	Content   string          `json:"content"`
+	Meta      json.RawMessage `json:"meta"`
+	CreatedAt time.Time       `json:"createdAt"`
+}
+
+// AIConversationListResp GET /api/v1/ai/conversations
+type AIConversationListResp struct {
+	Items []AIConversationResp `json:"items"`
+}
+
+// AIConversationMessagesResp GET /api/v1/ai/conversations/:id/messages
+type AIConversationMessagesResp struct {
+	Conversation AIConversationResp          `json:"conversation"`
+	Items        []AIConversationMessageResp `json:"items"`
+}
+
+// AIConversationRenameReq PUT /api/v1/ai/conversations/:id
+type AIConversationRenameReq struct {
+	Title string `json:"title"`
 }
 
 // AIModelOption AI 助手可选模型

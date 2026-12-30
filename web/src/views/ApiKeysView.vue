@@ -24,7 +24,7 @@ const { loading, data, error, reload } = useList(
   { defaultLimit: LIST_LIMIT },
 )
 const visibleData = computed(() => data.value.filter((k: ApiKey) => matchesKeyword(
-  search.value, k.id, k.name, k.project, k.keyPrefix, (k.scopes || []).join(' '),
+  search.value, k.id, k.name, k.project, k.keyPrefix, (k.scopes || []).join(' '), k.enabled === false ? '已吊销' : '启用中',
 )))
 const confirm = useConfirm()
 const auth = useAuthStore()
@@ -130,6 +130,10 @@ function onOk() {
 
 const revokingId = ref('')
 async function revoke(record: ApiKey) {
+  if (record.enabled === false) {
+    message.info('该 API Key 已吊销，无需重复操作')
+    return
+  }
   // 权限前置：无权限时直接提示，不先弹确认框让用户白走一遍流程（按钮层同时保持禁用）
   if (!canAdminKeys.value) {
     message.warning('需要 apikeys:admin 权限才能吊销 API Key')
@@ -144,7 +148,7 @@ async function revoke(record: ApiKey) {
       await reload()
     })
     return ok
-  })
+  }, { successMessage: 'API Key 已吊销，立即生效' })
 }
 
 async function copyKey() {
@@ -243,6 +247,11 @@ function formatExpiry(value?: string) {
       <template #default="{ record }"><code class="mono">{{ record.id }}</code></template>
     </a-table-column>
     <a-table-column key="name" title="名称" data-index="name" />
+    <a-table-column key="enabled" title="状态" :width="96">
+      <template #default="{ record }">
+        <a-tag :color="record.enabled === false ? 'default' : 'green'">{{ record.enabled === false ? '已吊销' : '启用中' }}</a-tag>
+      </template>
+    </a-table-column>
     <a-table-column key="project" title="项目" data-index="project" :width="100" />
     <a-table-column key="keyPrefix" title="前缀" data-index="keyPrefix" :width="120" />
     <a-table-column key="scopes" title="权限" data-index="scopes" ellipsis>
@@ -259,8 +268,8 @@ function formatExpiry(value?: string) {
     <a-table-column key="op" title="操作" :width="150" fixed="right">
       <template #default="{ record }">
         <a-space>
-          <a-button size="small" :disabled="record.enabled === false || !canManageKeys" title="需要 apikeys:write 权限" @click="openRotate(record)">轮转</a-button>
-          <a-button size="small" danger :loading="revokingId === record.id" :disabled="!canAdminKeys" title="需要 apikeys:admin 权限" @click="revoke(record)">吊销</a-button>
+          <a-button size="small" :disabled="record.enabled === false || !canManageKeys" :title="record.enabled === false ? '该 API Key 已吊销' : '需要 apikeys:write 权限'" @click="openRotate(record)">轮转</a-button>
+          <a-button size="small" danger :loading="revokingId === record.id" :disabled="record.enabled === false || !canAdminKeys" :title="record.enabled === false ? '该 API Key 已吊销' : '需要 apikeys:admin 权限'" @click="revoke(record)">吊销</a-button>
         </a-space>
       </template>
     </a-table-column>

@@ -148,6 +148,8 @@ type InferenceGovernanceStore interface {
 	SetInferenceAPIKeyExpiresAt(ctx context.Context, id string, expiresAt *time.Time) error
 	SaveInferenceUsage(ctx context.Context, u *model.InferenceUsage) error
 	ListInferenceUsage(ctx context.Context, modelName, project string, limit int) ([]*model.InferenceUsage, error)
+	// ListAllInferenceUsage 跨项目列出用量台账，仅限 admin 未指定 project 时使用。
+	ListAllInferenceUsage(ctx context.Context, modelName string, limit int) ([]*model.InferenceUsage, error)
 	SummarizeInferenceUsage(ctx context.Context, project string) ([]*InferenceUsageSummary, error)
 	CreateInferenceEvaluation(ctx context.Context, e *model.InferenceEvaluation) error
 	UpdateInferenceEvaluation(ctx context.Context, e *model.InferenceEvaluation) error

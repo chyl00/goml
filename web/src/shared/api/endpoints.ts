@@ -8,7 +8,7 @@ import type {
   ModelVersionQuery, ExperimentDataQuery,
   CreatePipelineReq, CreateModelVersionReq, CreateExperimentDataReq,
   CreateExportReq, CreateDatasetReq, CommitRepoReq, CreateExperimentRunReq, AiAssistReq, AiAssistResp, AiAssistConfig,
-  AiCustomProvider, AiCustomProviderReq,
+  AiCustomProvider, AiCustomProviderReq, AiConversation, AiConversationListResp, AiConversationMessagesResp,
   InferenceEvaluationResp, CreateInferenceEvaluationReq, CanaryStats, InferenceAutoscaling, RunDetailResp,
   Dataset, DatasetVersion, DatasetPreview,
   FormOptionsResp, DeleteResp } from '@/shared/types'
@@ -115,6 +115,10 @@ export const apiGet = {
   users: (limit = 50, offset = 0) => api.get<{ items: User[]; total: number }>(`/users?limit=${limit}&offset=${offset}`),
   roles: () => api.get<RoleDef[]>('/roles'),
   permissions: () => api.get<PermissionDef[]>('/permissions'),
+  aiConversations: (repoId = '') =>
+    api.get<AiConversationListResp>(`/ai/conversations${repoId ? `?repoId=${encodeURIComponent(repoId)}` : ''}`),
+  aiConversationMessages: (id: string) =>
+    api.get<AiConversationMessagesResp>(`/ai/conversations/${encodeURIComponent(id)}/messages`),
 }
 
 export const apiPost = {
@@ -198,6 +202,8 @@ export const apiDel = {
   deleteUser: (userId: number) => api.del<DeleteResp>(`/users/${userId}`),
   deleteRole: (name: string) => api.del<DeleteResp>(`/roles/${encodeURIComponent(name)}`),
   deleteAiProvider: (id: number) => api.del<{ deleted: boolean }>(`/ai/providers/${id}`),
+  deleteAiConversation: (id: string) =>
+    api.del<{ deleted: boolean }>(`/ai/conversations/${encodeURIComponent(id)}`),
 }
 
 export const apiPut = {
@@ -214,6 +220,8 @@ export const apiPut = {
   updateRole: (name: string, b: { description?: string; permissions?: string[] }) =>
     api.put<{ ok: boolean; name: string }>(`/roles/${encodeURIComponent(name)}`, b),
   updateAiProvider: (id: number, b: AiCustomProviderReq) => api.put<AiCustomProvider>(`/ai/providers/${id}`, b),
+  renameAiConversation: (id: string, title: string) =>
+    api.put<AiConversation>(`/ai/conversations/${encodeURIComponent(id)}`, { title }),
 }
 
 

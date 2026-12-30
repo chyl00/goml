@@ -26,11 +26,12 @@ type ServiceContext struct {
 	Cache  *cache.Cache        // 终态幂等缓存（nil = Redis 不可用时回源 PG）
 	Events *eventbus.Publisher // 事件发布器（nil = Redis 不可用时不发布）
 
-	UserStore   store.UserStore         // 用户仓储（登录查凭据，nil = dev 模式）
-	AIProviders store.AIProviderStore   // 用户自定义 AI API 模型配置仓储（按 owner 隔离）
-	MLflow      *mlflow.Client          // MLflow 客户端（nil = 未配置 Tracking URI，实验/模型 API 降级报 503）
-	Gateway     GatewayClient           // 推理网关能力（接口抽象，nil = 网关路由未启用）
-	ObjectStore objectstore.ObjectStore // 数据集内容对象存储（nil = 未配置 MinIO）
+	UserStore       store.UserStore           // 用户仓储（登录查凭据，nil = dev 模式）
+	AIProviders     store.AIProviderStore     // 用户自定义 AI API 模型配置仓储（按 owner 隔离）
+	AIConversations store.AIConversationStore // IDE AI 助手多会话持久化仓储（按 owner + repo 隔离）
+	MLflow          *mlflow.Client            // MLflow 客户端（nil = 未配置 Tracking URI，实验/模型 API 降级报 503）
+	Gateway         GatewayClient             // 推理网关能力（接口抽象，nil = 网关路由未启用）
+	ObjectStore     objectstore.ObjectStore   // 数据集内容对象存储（nil = 未配置 MinIO）
 
 	GPUInventory *gpuinventory.Store // 宿主机 GPU 采集器上报的节点/卡快照（多进程时由 Redis 共享）
 }

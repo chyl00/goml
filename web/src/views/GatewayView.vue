@@ -32,6 +32,19 @@ const { data, loading, error, reload } = useAsyncData<GatewayData>(
 const usage = computed(() => data.value.usage)
 const stats = computed(() => data.value.stats)
 
+function usageSourceLabel(source?: string): string {
+  if (source === 'ai-assist') return 'AI 助手'
+  if (source === 'playground') return 'Playground'
+  if (source === 'gateway') return 'API 调用'
+  return source || 'API 调用'
+}
+
+function usageSourceColor(source?: string): string {
+  if (source === 'ai-assist') return 'purple'
+  if (source === 'playground') return 'blue'
+  return 'green'
+}
+
 // 后端快照以 alias 作为标识，统一映射为 model 字段供表格展示，避免列与行 key 错位。
 const modelRows = computed<ModelSnapshotRow[]>(() =>
   Object.entries(stats.value.models ?? {}).map(([key, m]) => ({
@@ -54,14 +67,14 @@ const cards = computed<StatCardItem[]>(() => {
     {
       title: '请求总数',
       value: totalReq,
-      hint: `失败 ${totalErr} 次 · 内存快照（服务重启归零；落库流水 ${usage.value.length} 条）`,
+      hint: `失败 ${totalErr} 次 · 网关内存快照（重启归零；落库流水 ${usage.value.length} 条）`,
       tone: 'blue',
       icon: ApiOutlined,
     },
     {
       title: '平均延迟',
       value: avgLatency != null ? `${avgLatency.toFixed(1)} ms` : '—',
-      hint: avgLatency != null ? `基于最近 ${usage.value.length} 条落库流水（最多 20 条）` : '暂无延迟样本',
+      hint: avgLatency != null ? `基于最近 ${usage.value.length} 条落库流水（含 API / AI 助手 / Playground）` : '暂无延迟样本',
       tone: 'violet',
       icon: ClockCircleOutlined,
     },
@@ -90,7 +103,7 @@ onMounted(() => reload())
     <header class="pg-header">
       <div>
         <h1 class="pg-title">调用与用量</h1>
-        <p class="pg-sub">统一查看模型调用流量、延迟、成功率与 Token 成本，对齐 MaaS 可观测性视图。</p>
+        <p class="pg-sub">统一查看 API Key 推理、IDE AI 助手与 Playground 的调用流量、延迟、成功率与 Token 成本；网关内存快照重启归零，用量流水持久化落库不丢失。</p>
       </div>
       <a-button :loading="loading" @click="reload()">
         <ReloadOutlined v-if="!loading" aria-hidden="true" /> 刷新
@@ -110,7 +123,7 @@ onMounted(() => reload())
         <div class="panel-head">
           <div>
             <h2 id="gw-models-title" class="panel-title">模型流量快照</h2>
-            <p class="panel-sub">按模型别名聚合的请求数、错误数、Token 与价格配置</p>
+            <p class="panel-sub">按模型别名聚合的网关进程内快照：API Key 推理、IDE AI 助手（平台模型）与 Playground 平台模型调用均计入，服务重启归零</p>
           </div>
         </div>
         <a-table
@@ -145,7 +158,7 @@ onMounted(() => reload())
         <div class="panel-head">
           <div>
             <h2 id="gw-usage-title" class="panel-title">用量流水</h2>
-            <p class="panel-sub">最近 20 条网关调用记录（真实落库数据）</p>
+            <p class="panel-sub">最近 20 条落库用量记录（API 调用 / AI 助手 / Playground，包含自定义 API 模型；不随服务重启丢失）</p>
           </div>
         </div>
         <a-table
@@ -157,12 +170,17 @@ onMounted(() => reload())
           row-key="id"
         >
           <template #emptyText>
-            <a-empty description="暂无用量流水，通过 API Key 发起一次推理调用后即可查看">
+            <a-empty description="暂无用量流水，通过 API Key 调用推理、在代码编辑器使用 AI 助手或调用 Playground 后即可查看">
               <a-button size="small" :loading="loading" @click="reload()">刷新数据</a-button>
             </a-empty>
           </template>
           <a-table-column key="requestId" title="请求 ID" data-index="requestId" :width="220" ellipsis>
             <template #default="{ record }"><code class="mono">{{ record.requestId || '—' }}</code></template>
+          </a-table-column>
+          <a-table-column key="source" title="来源" :width="104">
+            <template #default="{ record }">
+              <a-tag :color="usageSourceColor(record.source)">{{ usageSourceLabel(record.source) }}</a-tag>
+            </template>
           </a-table-column>
           <a-table-column key="provider" title="Provider" data-index="provider" :width="110" />
           <a-table-column key="model" title="模型" data-index="model" :width="140" />

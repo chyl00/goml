@@ -224,6 +224,7 @@ export interface UsageRecord {
   status?: number
   stream?: boolean
   error?: string
+  source?: string
   createdAt?: string
 }
 
@@ -864,6 +865,9 @@ export interface AiAssistReq {
   webSearch?: boolean
   history?: ChatMessage[]
   references?: AiReference[]
+  conversationId?: string
+  repoId?: string
+  userMessage?: string
 }
 
 export interface AiAssistResp {
@@ -878,6 +882,32 @@ export interface AiAssistResp {
   totalCost?: number
   sources?: AiSource[]
   warnings?: string[]
+  conversationId?: string
+}
+
+export interface AiConversation {
+  id: string
+  repoId: string
+  title: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface AiConversationMessage {
+  id: number
+  role: 'user' | 'assistant' | string
+  content: string
+  meta?: AiAssistResp & { action?: string; fileName?: string; references?: string[]; webSearch?: boolean }
+  createdAt: string
+}
+
+export interface AiConversationListResp {
+  items: AiConversation[]
+}
+
+export interface AiConversationMessagesResp {
+  conversation: AiConversation
+  items: AiConversationMessage[]
 }
 
 export interface AiModelOption {

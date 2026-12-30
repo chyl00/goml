@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"base/internal/types"
+	"base/internal/util"
 )
 
 const defaultChineseSystemPrompt = "你是一个专业的 AI 助手。除非用户明确要求使用其他语言，否则请始终使用简体中文回答；代码、命令和专有名词可保留英文。"
@@ -36,10 +38,17 @@ func (l *InferenceLogic) Playground(req types.PlaygroundReq) (*types.PlaygroundR
 		return nil, fmt.Errorf("messages is required")
 	}
 	req.Messages = ensureDefaultSystemPrompt(req.Messages)
-
+	requestID := util.NewRequestID("playground")
+	start := time.Now()
 	resp, err := l.svcCtx.Gateway.PlaygroundCall(l.ctx, req)
 	if err != nil {
+		recordInferenceUsage(l.ctx, l.svcCtx.Store, "playground", requestID, "gateway", req.Model,
+			0, 0, float64(time.Since(start).Microseconds())/1000, 0, 502, err.Error())
 		return nil, err
+	}
+	if resp != nil {
+		recordInferenceUsage(l.ctx, l.svcCtx.Store, "playground", requestID, resp.Provider, resp.Model,
+			resp.PromptTokens, resp.CompletionTokens, resp.LatencyMs, resp.TotalCost, 200, "")
 	}
 	return resp, nil
 }

@@ -152,14 +152,18 @@ func (s *pgStore) SetInferenceAPIKeyExpiresAt(ctx context.Context, id string, ex
 
 // SaveInferenceUsage 写入 Token/成本台账
 func (s *pgStore) SaveInferenceUsage(ctx context.Context, u *model.InferenceUsage) error {
+	source := u.Source
+	if source == "" {
+		source = "gateway"
+	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO inference_usage (request_id, provider, model, model_version, service_id, api_key_id, project,
 			prompt_tokens, completion_tokens, cached_tokens, input_cost, output_cost, total_cost,
-			latency_ms, ttft_ms, tpot_ms, status, stream, is_canary, fallback_from, error)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
+			latency_ms, ttft_ms, tpot_ms, status, stream, is_canary, fallback_from, error, source)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
 		u.RequestID, u.Provider, u.Model, u.ModelVersion, u.ServiceID, u.APIKeyID, u.Project,
 		u.PromptTokens, u.CompletionTokens, u.CachedTokens, u.InputCost, u.OutputCost, u.TotalCost,
-		u.LatencyMs, u.TTFTMs, u.TPOTMs, u.Status, u.Stream, u.IsCanary, u.FallbackFrom, u.Error)
+		u.LatencyMs, u.TTFTMs, u.TPOTMs, u.Status, u.Stream, u.IsCanary, u.FallbackFrom, u.Error, source)
 	return err
 }
 
@@ -171,7 +175,7 @@ func (s *pgStore) ListInferenceUsage(ctx context.Context, modelName, project str
 	}
 	q := `SELECT id, request_id, provider, model, model_version, service_id, api_key_id, project,
 		prompt_tokens, completion_tokens, cached_tokens, input_cost, output_cost, total_cost,
-		latency_ms, ttft_ms, tpot_ms, status, stream, is_canary, fallback_from, error, created_at
+		latency_ms, ttft_ms, tpot_ms, status, stream, is_canary, fallback_from, error, source, created_at
 		FROM inference_usage WHERE project=$1`
 	args := []any{project}
 	idx := 2
@@ -193,7 +197,42 @@ func (s *pgStore) ListInferenceUsage(ctx context.Context, modelName, project str
 		if err := rows.Scan(&u.ID, &u.RequestID, &u.Provider, &u.Model, &u.ModelVersion, &u.ServiceID,
 			&u.APIKeyID, &u.Project, &u.PromptTokens, &u.CompletionTokens, &u.CachedTokens,
 			&u.InputCost, &u.OutputCost, &u.TotalCost, &u.LatencyMs, &u.TTFTMs, &u.TPOTMs,
-			&u.Status, &u.Stream, &u.IsCanary, &u.FallbackFrom, &u.Error, &u.CreatedAt); err != nil {
+			&u.Status, &u.Stream, &u.IsCanary, &u.FallbackFrom, &u.Error, &u.Source, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, &u)
+	}
+	return out, rows.Err()
+}
+
+// ListAllInferenceUsage 跨项目列出用量台账（仅 admin 业务分支在未指定 project 时调用）。
+func (s *pgStore) ListAllInferenceUsage(ctx context.Context, modelName string, limit int) ([]*model.InferenceUsage, error) {
+	limit = util.NormalizeListLimit(limit)
+	q := `SELECT id, request_id, provider, model, model_version, service_id, api_key_id, project,
+		prompt_tokens, completion_tokens, cached_tokens, input_cost, output_cost, total_cost,
+		latency_ms, ttft_ms, tpot_ms, status, stream, is_canary, fallback_from, error, source, created_at
+		FROM inference_usage WHERE 1=1`
+	args := make([]any, 0, 2)
+	idx := 1
+	if modelName != "" {
+		q += fmt.Sprintf(" AND model=$%d", idx)
+		args = append(args, modelName)
+		idx++
+	}
+	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT $%d`, idx)
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*model.InferenceUsage
+	for rows.Next() {
+		var u model.InferenceUsage
+		if err := rows.Scan(&u.ID, &u.RequestID, &u.Provider, &u.Model, &u.ModelVersion, &u.ServiceID,
+			&u.APIKeyID, &u.Project, &u.PromptTokens, &u.CompletionTokens, &u.CachedTokens,
+			&u.InputCost, &u.OutputCost, &u.TotalCost, &u.LatencyMs, &u.TTFTMs, &u.TPOTMs,
+			&u.Status, &u.Stream, &u.IsCanary, &u.FallbackFrom, &u.Error, &u.Source, &u.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, &u)

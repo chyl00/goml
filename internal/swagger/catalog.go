@@ -195,6 +195,10 @@ var Catalog = []Route{
 	// ---- AI 辅助 ----
 	{Method: "POST", Path: "/api/v1/ai/assist", Summary: "AI 代码辅助", Req: tp((*types.AIAssistReq)(nil)), Resp: tp((*types.AIAssistResp)(nil)), Role: "submit"},
 	{Method: "GET", Path: "/api/v1/ai/assist/config", Summary: "AI 辅助配置状态", Resp: tp((*types.AIAssistConfigResp)(nil)), Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/ai/conversations", Summary: "当前用户 AI 历史会话列表", Resp: tp((*types.AIConversationListResp)(nil)), Role: "viewer"},
+	{Method: "GET", Path: "/api/v1/ai/conversations/:id/messages", Summary: "获取 AI 会话消息", Resp: tp((*types.AIConversationMessagesResp)(nil)), Role: "viewer"},
+	{Method: "PUT", Path: "/api/v1/ai/conversations/:id", Summary: "重命名 AI 会话", Req: tp((*types.AIConversationRenameReq)(nil)), Resp: tp((*types.AIConversationResp)(nil)), Role: "submit"},
+	{Method: "DELETE", Path: "/api/v1/ai/conversations/:id", Summary: "删除 AI 会话", Role: "submit"},
 	{Method: "GET", Path: "/api/v1/ai/providers", Summary: "当前用户自定义 API 模型列表", Resp: tp((*types.AIProviderListResp)(nil)), Role: "viewer"},
 	{Method: "POST", Path: "/api/v1/ai/providers", Summary: "接入自定义 API 模型", Req: tp((*types.AIProviderReq)(nil)), Resp: tp((*types.AIProviderResp)(nil)), Role: "submit"},
 	{Method: "PUT", Path: "/api/v1/ai/providers/:id", Summary: "更新自定义 API 模型", Req: tp((*types.AIProviderReq)(nil)), Resp: tp((*types.AIProviderResp)(nil)), Role: "submit"},

@@ -68,6 +68,8 @@ components:
           type: string
         context:
           type: string
+        conversationId:
+          type: string
         fileName:
           type: string
         history:
@@ -87,14 +89,19 @@ components:
           items:
             $ref: '#/components/schemas/AIReference'
           type: array
+        repoId:
+          type: string
         temperature:
           type: number
+        userMessage:
+          type: string
         webSearch:
           type: boolean
       required:
       - action
       - code
       - context
+      - conversationId
       - fileName
       - history
       - language
@@ -102,7 +109,9 @@ components:
       - model
       - prompt
       - references
+      - repoId
       - temperature
+      - userMessage
       - webSearch
       type: object
     AIAssistResp:
@@ -112,6 +121,8 @@ components:
         completionTokens:
           format: int64
           type: integer
+        conversationId:
+          type: string
         explanation:
           type: string
         latencyMs:
@@ -138,6 +149,7 @@ components:
       required:
       - action
       - completionTokens
+      - conversationId
       - explanation
       - latencyMs
       - model
@@ -147,6 +159,79 @@ components:
       - suggestion
       - totalCost
       - warnings
+      type: object
+    AIConversationListResp:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/AIConversationResp'
+          type: array
+      required:
+      - items
+      type: object
+    AIConversationMessageResp:
+      properties:
+        content:
+          type: string
+        createdAt:
+          format: date-time
+          type: string
+        id:
+          format: int64
+          type: integer
+        meta:
+          items:
+            format: int64
+            type: integer
+          type: array
+        role:
+          type: string
+      required:
+      - content
+      - createdAt
+      - id
+      - meta
+      - role
+      type: object
+    AIConversationMessagesResp:
+      properties:
+        conversation:
+          $ref: '#/components/schemas/AIConversationResp'
+        items:
+          items:
+            $ref: '#/components/schemas/AIConversationMessageResp'
+          type: array
+      required:
+      - conversation
+      - items
+      type: object
+    AIConversationRenameReq:
+      properties:
+        title:
+          type: string
+      required:
+      - title
+      type: object
+    AIConversationResp:
+      properties:
+        createdAt:
+          format: date-time
+          type: string
+        id:
+          type: string
+        repoId:
+          type: string
+        title:
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+      required:
+      - createdAt
+      - id
+      - repoId
+      - title
+      - updatedAt
       type: object
     AIModelOption:
       properties:
@@ -3597,6 +3682,170 @@ paths:
       summary: AI 辅助配置状态
       tags:
       - ai
+  /api/v1/ai/conversations:
+    get:
+      operationId: get_api_v1_ai_conversations
+      parameters:
+      - description: Bearer <JWT>（viewer/submit 角色）
+        in: header
+        name: Authorization
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  code:
+                    type: integer
+                  data:
+                    $ref: '#/components/schemas/AIConversationListResp'
+                  msg:
+                    type: string
+                required:
+                - code
+                - data
+                type: object
+          description: 成功
+        "401":
+          description: 未认证 / token 过期
+        "403":
+          description: 权限不足
+        "422":
+          description: 请求参数校验失败
+      summary: 当前用户 AI 历史会话列表
+      tags:
+      - ai
+  /api/v1/ai/conversations/{id}:
+    delete:
+      operationId: delete_api_v1_ai_conversations_id
+      parameters:
+      - description: Bearer <JWT>（viewer/submit 角色）
+        in: header
+        name: Authorization
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  code:
+                    type: integer
+                  data:
+                    type: object
+                  msg:
+                    type: string
+                required:
+                - code
+                - data
+                type: object
+          description: 成功
+        "401":
+          description: 未认证 / token 过期
+        "403":
+          description: 权限不足
+        "422":
+          description: 请求参数校验失败
+      summary: 删除 AI 会话
+      tags:
+      - ai
+    put:
+      operationId: put_api_v1_ai_conversations_id
+      parameters:
+      - description: Bearer <JWT>（viewer/submit 角色）
+        in: header
+        name: Authorization
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AIConversationRenameReq'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  code:
+                    type: integer
+                  data:
+                    $ref: '#/components/schemas/AIConversationResp'
+                  msg:
+                    type: string
+                required:
+                - code
+                - data
+                type: object
+          description: 成功
+        "401":
+          description: 未认证 / token 过期
+        "403":
+          description: 权限不足
+        "422":
+          description: 请求参数校验失败
+      summary: 重命名 AI 会话
+      tags:
+      - ai
+  /api/v1/ai/conversations/{id}/messages:
+    get:
+      operationId: get_api_v1_ai_conversations_id_messages
+      parameters:
+      - description: Bearer <JWT>（viewer/submit 角色）
+        in: header
+        name: Authorization
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                properties:
+                  code:
+                    type: integer
+                  data:
+                    $ref: '#/components/schemas/AIConversationMessagesResp'
+                  msg:
+                    type: string
+                required:
+                - code
+                - data
+                type: object
+          description: 成功
+        "401":
+          description: 未认证 / token 过期
+        "403":
+          description: 权限不足
+        "422":
+          description: 请求参数校验失败
+      summary: 获取 AI 会话消息
+      tags:
+      - ai
   /api/v1/ai/providers:
     get:
       operationId: get_api_v1_ai_providers
@@ -6618,6 +6867,8 @@ paths:
                         type: string
                       serviceId:
                         type: string
+                      source:
+                        type: string
                       status:
                         format: int64
                         type: integer
@@ -6648,6 +6899,7 @@ paths:
                     - provider
                     - requestId
                     - serviceId
+                    - source
                     - status
                     - stream
                     - totalCost

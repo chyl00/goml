@@ -390,7 +390,14 @@ func (l *InferenceLogic) Usage(modelName, project, limitStr string) ([]*types.In
 			items = items[:normLimit]
 		}
 	} else {
-		page, err := l.svcCtx.Store.ListInferenceUsage(l.ctx, modelName, project, limit)
+		var page []*model.InferenceUsage
+		var err error
+		if project == "" {
+			// 管理员默认查看全平台流水（含未绑定项目的 AI 助手调用）
+			page, err = l.svcCtx.Store.ListAllInferenceUsage(l.ctx, modelName, limit)
+		} else {
+			page, err = l.svcCtx.Store.ListInferenceUsage(l.ctx, modelName, project, limit)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -405,7 +412,7 @@ func (l *InferenceLogic) Usage(modelName, project, limitStr string) ([]*types.In
 			CachedTokens: u.CachedTokens, InputCost: u.InputCost, OutputCost: u.OutputCost,
 			TotalCost: u.TotalCost, LatencyMs: u.LatencyMs, TTFTMs: u.TTFTMs, TPOTMs: u.TPOTMs,
 			Status: u.Status, Stream: u.Stream, IsCanary: u.IsCanary, FallbackFrom: u.FallbackFrom,
-			Error: u.Error, CreatedAt: u.CreatedAt,
+			Error: u.Error, Source: u.Source, CreatedAt: u.CreatedAt,
 		})
 	}
 	return out, nil

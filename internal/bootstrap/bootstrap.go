@@ -258,6 +258,7 @@ func RunRole(role, migrateTo, bootstrapAdmin string) error {
 	}
 	if mods.AIProviders && db != nil {
 		svcCtx.AIProviders = store.NewAIProviderStore(db)
+		svcCtx.AIConversations = store.NewAIConversationStore(db)
 	}
 
 	// ---- 数据集内容对象存储（仅 modelasset/all 角色需要；未配置时上传/预览降级 503）----

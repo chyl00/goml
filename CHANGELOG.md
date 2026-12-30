@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased] — 2026-12-30 AI 助手多会话持久化、调用用量统计修复与 API Key 吊销反馈
+
+### API Key 吊销反馈
+- API Key 列表新增「状态」列（启用中 / 已吊销），已吊销 Key 禁用「吊销」「轮转」按钮并支持按状态搜索；吊销成功提示改为「API Key 已吊销，立即生效」，重复吊销给出明确提示。
+
+### 调用与用量统计口径修复
+- 管理员默认查询全平台用量流水（新增 `ListAllInferenceUsage`，包含未绑定项目的 AI 助手记录），修复此前未传 `project` 时落库流水为空的问题。
+- 网关 `PlaygroundCall` 接入进程内流量快照统计（`Begin/Finish`），IDE AI 助手的平台模型调用与 Playground 调用均计入模型流量快照。
+- IDE AI 助手（平台模型与自定义 API 模型）和 Playground 调用写入 `inference_usage` 台账；新增迁移 `050_inference_usage_source.sql` 增加 `source` 列（`gateway` / `ai-assist` / `playground`），前端用量流水新增「来源」列并明确快照（内存、重启归零）与流水（持久化落库）口径。
+
+### IDE AI 多会话持久化
+- 新增迁移 `049_ai_conversations.sql`：`ai_conversations`（`id`、`owner`、`repo_id`、`title`、`created_at`、`updated_at`）与 `ai_messages`（`id`、`conversation_id`、`role`、`content`、`meta`、`created_at`）；`user` 为 PostgreSQL 保留字，归属列采用与 `user_ai_provider` 一致的 `owner` 命名。
+- 新增 `store.AIConversationStore`、`AIConversationLogic` 及接口 `GET /api/v1/ai/conversations`、`GET /api/v1/ai/conversations/:id/messages`、`PUT /api/v1/ai/conversations/:id`、`DELETE /api/v1/ai/conversations/:id`（按当前登录用户隔离，同步路由、权限、RoleTable、Swagger Catalog 与 OpenAPI）。
+- `Assist()` 按 `conversationId` 自动落库：首次调用自动创建会话并按首条消息生成标题，已有会话从数据库恢复最近历史作为模型上下文并追加消息；落库失败降级为 warning，不影响回答返回。
+- IDE AI 侧边栏新增对话栏与可折叠历史列表，支持「新对话」、切换会话、重命名、删除；当前会话清空按钮改为删除会话；加载已有会话时还原用户/助手消息及代码块、来源、警告与模型信息。
+
+### 验证
+- 后端 `gofmt`、`go vet -tags embed_web ./...`、`CGO_ENABLED=0 go build -tags embed_web ./services/... ./cmd/openapi-gen`、`go run ./cmd/openapi-gen -check`、架构依赖检查、重复扫描、全量 `go test -race -tags embed_web ./services/... ./cmd/... ./internal/... -count=1` 通过；新增会话 CRUD/级联删除、用量来源/全平台流水、Assist 多轮落库与跨用户隔离测试。
+- 前端 `npx vue-tsc -b`、`npx vitest run`（33 文件 / 160 用例）、`npx vite build` 通过。
+
 ## [Unreleased] — 2026-12-30 IDE 新建实验运行自动回填仓库 config.yaml
 
 ### 运行参数回填

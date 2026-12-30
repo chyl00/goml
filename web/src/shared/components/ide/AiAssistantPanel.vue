@@ -7,7 +7,7 @@ import {
   SettingOutlined, ThunderboltOutlined, ToolOutlined,
 } from '@ant-design/icons-vue'
 import { apiDel, apiGet, apiPost, apiPut } from '@/shared/api/endpoints'
-import type { AiAssistConfig, AiAssistReq, AiAssistResp, AiCustomProvider, AiReference, AiSkillOption, ChatMessage, RepoFile } from '@/shared/types'
+import type { AiAssistConfig, AiAssistReq, AiAssistResp, AiConversation, AiConversationMessage, AiCustomProvider, AiReference, AiSkillOption, ChatMessage, RepoFile } from '@/shared/types'
 import { detectLanguage } from '@/shared/utils/codeFormat'
 import { splitCodeSegments, type AnswerSegment } from '@/shared/utils/markdownCode'
 import { getErrorMessage } from '@/shared/utils/error'
@@ -93,6 +93,18 @@ const providerForm = reactive({
 const prompt = ref('')
 const sending = ref(false)
 const messages = ref<ChatUiMessage[]>([])
+const conversationId = ref('')
+const conversations = ref<AiConversation[]>([])
+const conversationLoading = ref(false)
+const conversationError = ref('')
+const messageLoading = ref(false)
+const historyOpen = ref(false)
+const renameModalOpen = ref(false)
+const renamingConversation = ref<AiConversation | null>(null)
+const renameTitle = ref('')
+const renameSaving = ref(false)
+let conversationLoadSeq = 0
+let messageLoadSeq = 0
 const scrollHost = ref<HTMLDivElement | null>(null)
 let seq = 0
 const attachedSnippet = ref<SnippetAttachment | null>(null)
@@ -214,8 +226,123 @@ function deleteProvider(provider: AiCustomProvider) {
   })
 }
 
-onMounted(async () => {
-  await loadConfig()
+async function loadConversations() {
+  const seq = ++conversationLoadSeq
+  conversationLoading.value = true
+  conversationError.value = ''
+  try {
+    const resp = await apiGet.aiConversations(props.repoId || '')
+    if (seq !== conversationLoadSeq) return
+    conversations.value = asArray(resp?.items)
+  } catch (e) {
+    if (seq !== conversationLoadSeq) return
+    conversationError.value = getErrorMessage(e, '加载历史对话失败')
+  } finally {
+    if (seq === conversationLoadSeq) conversationLoading.value = false
+  }
+}
+
+function storedMessageToUi(m: AiConversationMessage): ChatUiMessage {
+  const role: 'user' | 'assistant' = m.role === 'assistant' ? 'assistant' : 'user'
+  const rawMeta = m.meta && typeof m.meta === 'object' ? m.meta as AiAssistResp & { action?: string } : undefined
+  const action = rawMeta?.action && ['explain', 'review', 'fix', 'generate', 'chat'].includes(rawMeta.action)
+    ? rawMeta.action as AiAction
+    : undefined
+  return {
+    id: `stored-${m.id}-${role}`,
+    role,
+    content: m.content || '',
+    action: role === 'assistant' ? action : undefined,
+    meta: role === 'assistant' ? rawMeta : undefined,
+  }
+}
+
+function startNewConversation() {
+  if (sending.value || messageLoading.value) return
+  messageLoadSeq += 1
+  conversationId.value = ''
+  messages.value = []
+  historyOpen.value = false
+}
+
+async function openConversation(conv: AiConversation) {
+  if (sending.value || messageLoading.value) return
+  const seq = ++messageLoadSeq
+  messageLoading.value = true
+  historyOpen.value = false
+  try {
+    const resp = await apiGet.aiConversationMessages(conv.id)
+    if (seq !== messageLoadSeq) return
+    conversationId.value = resp.conversation?.id || conv.id
+    messages.value = asArray(resp.items).map(storedMessageToUi)
+    await scrollToBottom()
+  } catch (e) {
+    if (seq === messageLoadSeq) message.error(getErrorMessage(e, '加载对话消息失败'))
+  } finally {
+    if (seq === messageLoadSeq) messageLoading.value = false
+  }
+}
+
+function formatConversationTime(iso?: string): string {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const now = new Date()
+  const sameDay = date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate()
+  return sameDay
+    ? date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
+}
+
+const activeConversation = computed<AiConversation | undefined>(() => conversations.value.find((c) => c.id === conversationId.value))
+
+function openRenameConversation(conv: AiConversation) {
+  if (sending.value || messageLoading.value) return
+  renamingConversation.value = conv
+  renameTitle.value = conv.title || ''
+  renameModalOpen.value = true
+}
+
+async function submitRenameConversation() {
+  const conv = renamingConversation.value
+  if (!conv || renameSaving.value) return
+  const title = renameTitle.value.trim().replace(/\s+/g, ' ')
+  if (!title || Array.from(title).length > 100) {
+    message.warning('标题不能为空且不超过 100 个字符')
+    return
+  }
+  renameSaving.value = true
+  try {
+    const updated = await apiPut.renameAiConversation(conv.id, title)
+    conversations.value = conversations.value.map((c) => c.id === conv.id ? { ...c, title: updated?.title || title, updatedAt: updated?.updatedAt || c.updatedAt } : c)
+    renameModalOpen.value = false
+    renamingConversation.value = null
+    message.success('对话已重命名')
+  } catch (e) {
+    message.error(getErrorMessage(e, '重命名对话失败'))
+  } finally {
+    renameSaving.value = false
+  }
+}
+
+async function deleteConversation(conv: AiConversation) {
+  if (sending.value || messageLoading.value) return
+  try {
+    await apiDel.deleteAiConversation(conv.id)
+    if (conversationId.value === conv.id) {
+      conversationId.value = ''
+      messages.value = []
+    }
+    await loadConversations()
+    message.success('对话已删除')
+  } catch (e) {
+    message.error(getErrorMessage(e, '删除对话失败'))
+  }
+}
+
+onMounted(() => {
+  void loadConfig()
+  void loadConversations()
 })
 
 function nextId(): string {
@@ -267,7 +394,13 @@ watch(() => props.repoId, (next, prev) => {
     attachedSnippet.value = null
     dismissedSnippetKey.value = ''
     referencedFiles.value = []
+    messageLoadSeq += 1
+    messageLoading.value = false
+    conversationId.value = ''
     messages.value = []
+    conversations.value = []
+    historyOpen.value = false
+    if (!sending.value) void loadConversations()
   }
 })
 
@@ -531,7 +664,7 @@ function runSkill(skill: AiSkillOption) {
 }
 
 async function runAction(action: AiAction) {
-  if (sending.value || props.disabled) return
+  if (sending.value || messageLoading.value || props.disabled) return
   if (!model.value.trim()) {
     message.warning('请先选择模型')
     return
@@ -555,7 +688,9 @@ async function runAction(action: AiAction) {
     message.warning('请先打开代码文件、选取代码片段或引用代码文件')
     return
   }
-  const history = action === 'chat' ? buildHistory() : undefined
+  const activeConvAtSend = conversationId.value
+  const repoAtSend = props.repoId
+  const history = action === 'chat' && !activeConvAtSend ? buildHistory() : undefined
   const excludeReferencePath = codeWillCarryActive(action) ? activePathLabel() : ''
   const raw = currentCodeFor(action, excludeReferencePath)
   const maxCodeBytes = config.value?.maxCodeBytes || 65536
@@ -590,6 +725,9 @@ async function runAction(action: AiAction) {
     webSearch: webSearchAvailable.value && webSearch.value,
     history,
     references: refs.length ? refs : undefined,
+    conversationId: activeConvAtSend || undefined,
+    repoId: repoAtSend || undefined,
+    userMessage: userVisible,
   }
   try {
     const resp = await apiPost.aiAssist(req)
@@ -601,6 +739,12 @@ async function runAction(action: AiAction) {
         meta: resp,
         pending: false,
       }
+    }
+    if (props.repoId === repoAtSend) {
+      if (conversationId.value === activeConvAtSend) {
+        conversationId.value = resp.conversationId || activeConvAtSend
+      }
+      void loadConversations()
     }
     prompt.value = ''
   } catch (e) {
@@ -640,8 +784,24 @@ function applyCode(text: string, mode: 'replace' | 'insert') {
   message.success(mode === 'replace' ? '已替换当前编辑器内容' : '已插入到光标位置')
 }
 
-function clearChat() {
-  messages.value = []
+async function clearChat() {
+  if (sending.value || messageLoading.value) return
+  const cid = conversationId.value
+  if (!cid) {
+    messages.value = []
+    return
+  }
+  try {
+    await apiDel.deleteAiConversation(cid)
+    if (conversationId.value === cid) {
+      conversationId.value = ''
+      messages.value = []
+    }
+    await loadConversations()
+    message.success('对话已删除')
+  } catch (e) {
+    message.error(getErrorMessage(e, '删除对话失败'))
+  }
 }
 
 function dismissMessage(id: string) {
@@ -701,11 +861,37 @@ function explainLine(msg: ChatUiMessage): string {
           </template>
           <a-button type="text" size="small" title="模型与 API 接入信息" aria-label="模型与 API 接入信息"><ApiOutlined aria-hidden="true" /></a-button>
         </a-popover>
-        <a-popconfirm title="清空当前对话？" ok-text="清空" cancel-text="取消" @confirm="clearChat">
-          <a-button type="text" size="small" title="清空对话" aria-label="清空对话" :disabled="messages.length === 0"><ClearOutlined aria-hidden="true" /></a-button>
+        <a-popconfirm :title="conversationId ? '删除当前对话及全部消息？' : '清空当前对话？'" :ok-text="conversationId ? '删除' : '清空'" cancel-text="取消" @confirm="clearChat">
+          <a-button type="text" size="small" :title="conversationId ? '删除当前对话' : '清空对话'" :aria-label="conversationId ? '删除当前对话' : '清空对话'" :disabled="(messages.length === 0 && !conversationId) || sending || messageLoading"><ClearOutlined aria-hidden="true" /></a-button>
         </a-popconfirm>
         <a-button type="text" size="small" title="参数设置" aria-label="参数设置" :aria-expanded="showSettings" @click="showSettings = !showSettings"><SettingOutlined aria-hidden="true" /></a-button>
       </div>
+    </div>
+
+    <div class="ai-conv-bar">
+      <a-button type="text" size="small" :disabled="sending || messageLoading" title="新对话" aria-label="新对话" @click="startNewConversation">
+        <PlusOutlined aria-hidden="true" /> 新对话
+      </a-button>
+      <a-button type="text" size="small" :loading="conversationLoading && conversations.length === 0" :aria-expanded="historyOpen" title="历史对话" aria-label="历史对话" @click="historyOpen = !historyOpen">
+        <FileTextOutlined aria-hidden="true" /> 历史对话 ({{ conversations.length }})
+      </a-button>
+      <span v-if="conversationId" class="conv-current" :title="activeConversation?.title || '当前对话'">{{ activeConversation?.title || '当前对话' }}</span>
+    </div>
+    <div v-if="historyOpen" class="ai-conv-list">
+      <div v-if="conversationError" class="conv-empty">{{ conversationError }} <button type="button" class="link-btn" @click="loadConversations">重试</button></div>
+      <div v-else-if="conversations.length === 0" class="conv-empty">{{ conversationLoading ? '加载中…' : '暂无历史对话，发送消息后会自动保存' }}</div>
+      <template v-else>
+        <div v-for="c in conversations" :key="c.id" class="conv-row" :class="{ active: c.id === conversationId }">
+          <button type="button" class="conv-main" :disabled="sending || messageLoading" :title="c.title" @click="openConversation(c)">
+            <span class="conv-title">{{ c.title || 'AI 对话' }}</span>
+            <span class="conv-time">{{ formatConversationTime(c.updatedAt) }}</span>
+          </button>
+          <a-button type="text" size="small" class="conv-action" title="重命名" aria-label="重命名对话" :disabled="sending || messageLoading" @click.stop="openRenameConversation(c)"><EditOutlined aria-hidden="true" /></a-button>
+          <a-popconfirm title="删除该对话？" ok-text="删除" cancel-text="取消" :disabled="sending || messageLoading" @confirm="deleteConversation(c)">
+            <a-button type="text" size="small" class="conv-action conv-delete" title="删除" aria-label="删除对话" :disabled="sending || messageLoading" @click.stop><DeleteOutlined aria-hidden="true" /></a-button>
+          </a-popconfirm>
+        </div>
+      </template>
     </div>
 
     <div class="ai-model-bar">
@@ -763,7 +949,8 @@ function explainLine(msg: ChatUiMessage): string {
     </div>
 
     <div ref="scrollHost" class="ai-messages">
-      <div v-if="messages.length === 0" class="ai-empty">
+      <div v-if="messageLoading" class="conv-loading"><a-spin size="small" /> 正在加载历史对话…</div>
+      <div v-else-if="messages.length === 0" class="ai-empty">
         <div class="empty-icon"><ThunderboltOutlined /></div>
         <div class="empty-title">让 AI 帮你写代码、查问题、解释逻辑</div>
         <div class="empty-sub">默认携带当前文件内容（可在设置中关闭）；可在输入框选取代码片段、引用代码文件，并点击「内置技能」快速处理。补全由编辑器内置，联网检索为输入框开关。</div>
@@ -830,7 +1017,7 @@ function explainLine(msg: ChatUiMessage): string {
       <div class="ai-skills-title"><ToolOutlined aria-hidden="true" /> 内置技能</div>
       <div class="ai-skills-list">
         <a-tooltip v-for="skill in builtinSkills" :key="skill.id" :title="skill.description">
-          <button type="button" class="quick-btn" :aria-label="skill.name" :disabled="sending || disabled" @click="runSkill(skill)">
+          <button type="button" class="quick-btn" :aria-label="skill.name" :disabled="sending || messageLoading || disabled" @click="runSkill(skill)">
             <SearchOutlined v-if="skill.action === 'review'" />
             <ToolOutlined v-else-if="skill.action === 'fix'" />
             <ThunderboltOutlined v-else-if="skill.action === 'generate'" />
@@ -887,7 +1074,7 @@ function explainLine(msg: ChatUiMessage): string {
             {{ webSearchAvailable ? (webSearch ? '已开启，回答会结合检索结果' : '已关闭，仅使用输入内容') : '服务端未启用联网检索' }}
           </span>
         </div>
-        <a-button type="primary" size="small" :loading="sending" :disabled="disabled || !model" @click="runAction('chat')">
+        <a-button type="primary" size="small" :loading="sending" :disabled="disabled || !model || messageLoading" @click="runAction('chat')">
           <SendOutlined /> 发送
         </a-button>
       </div>
@@ -935,6 +1122,24 @@ function explainLine(msg: ChatUiMessage): string {
           <a-button type="primary" :loading="providerSaving" @click="saveProvider"><EditOutlined /> 保存</a-button>
         </div>
       </template>
+    </a-modal>
+
+    <a-modal
+      v-model:open="renameModalOpen"
+      title="重命名对话"
+      :confirm-loading="renameSaving"
+      :destroy-on-close="true"
+      ok-text="保存"
+      cancel-text="取消"
+      width="420px"
+      @ok="submitRenameConversation"
+    >
+      <div class="provider-form">
+        <div class="provider-field">
+          <label for="ai-conv-rename-title">对话标题</label>
+          <a-input id="ai-conv-rename-title" v-model:value="renameTitle" :maxlength="100" show-count placeholder="输入对话标题" @press-enter="submitRenameConversation" />
+        </div>
+      </div>
     </a-modal>
 
     <a-modal
@@ -1008,6 +1213,23 @@ function explainLine(msg: ChatUiMessage): string {
   display: flex; align-items: center; gap: var(--space-1-5); padding: var(--space-1-5) var(--space-2-5);
   border-bottom: 1px solid var(--mcp-border-soft); background: var(--mcp-white);
 }
+.ai-conv-bar { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-2-5); border-bottom: 1px solid var(--mcp-border-soft); background: var(--mcp-white); }
+.ai-conv-bar :deep(.ant-btn) { height: 24px; padding: 0 var(--space-1-5); font-size: var(--font-size-2xs); color: var(--mcp-text-muted); }
+.ai-conv-bar :deep(.ant-btn:hover:not(:disabled)) { color: var(--mcp-primary-hover); }
+.conv-current { margin-left: auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-2xs); color: var(--mcp-text-muted); }
+.ai-conv-list { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: var(--space-1); border-bottom: 1px solid var(--mcp-border-soft); background: var(--mcp-surface-cool); }
+.conv-empty { padding: var(--space-1-5) var(--space-1-5); font-size: var(--font-size-2xs); color: var(--mcp-text-muted); line-height: 1.5; }
+.conv-row { display: flex; align-items: center; gap: 2px; padding: 1px 2px; border-radius: 6px; }
+.conv-row:hover { background: var(--mcp-white); }
+.conv-row.active { background: var(--mcp-primary-soft); }
+.conv-main { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: var(--space-1-5); border: none; background: transparent; text-align: left; cursor: pointer; padding: 4px 6px; color: var(--mcp-text-secondary); font-size: var(--font-size-2xs); }
+.conv-main:disabled { opacity: .6; cursor: not-allowed; }
+.conv-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-time { flex-shrink: 0; color: var(--mcp-text-muted); font-size: var(--font-size-3xs); }
+.conv-action { flex-shrink: 0; color: var(--mcp-text-muted); }
+.conv-action:hover:not(:disabled) { color: var(--mcp-primary-hover); }
+.conv-delete:hover:not(:disabled) { color: var(--mcp-danger); }
+.conv-loading { display: flex; align-items: center; justify-content: center; gap: var(--space-2); padding: var(--space-4-5); font-size: var(--font-size-xs); color: var(--mcp-text-muted); }
 .ai-model-select { flex: 1; min-width: 0; }
 .ai-model-bar :deep(.ant-btn) { flex-shrink: 0; font-size: var(--font-size-2xs); }
 .custom-model-tip { padding: var(--space-1) var(--space-2-5); border-bottom: 1px solid var(--mcp-border-soft); background: var(--mcp-surface-cool); }
