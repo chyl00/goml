@@ -39,8 +39,12 @@ type LoginResp struct {
 // 字段直接复用 model.SubmitRequest 的 json tag，go-zero 用 json 做 body 绑定
 type SubmitReq struct {
 	ID               string            `json:"id"`                        // 必填：幂等键（客户端生成）
+	Name             string            `json:"name,optional"`             // 可选：用户可读任务名称
 	Image            string            `json:"image"`                     // 必填：容器镜像
-	Command          []string          `json:"command,optional"`          // 可选：启动命令
+	Entrypoint       []string          `json:"entrypoint,optional"`       // 可选：覆盖镜像 ENTRYPOINT
+	Command          []string          `json:"command,optional"`          // 可选：容器启动参数（覆盖/追加镜像 CMD）
+	WorkingDir       string            `json:"workingDir,optional"`       // 可选：容器工作目录（绝对路径）
+	Env              map[string]string `json:"env,optional"`              // 可选：容器环境变量
 	TimeoutSeconds   int32             `json:"timeoutSeconds,optional"`   // 可选：0 时 logic 补默认 600
 	BackoffLimit     int32             `json:"backoffLimit,optional"`     // 可选：0 时 logic 补默认 2
 	ConcurrencyGroup string            `json:"concurrencyGroup,optional"` // 可选：并发分组
@@ -53,7 +57,7 @@ type SubmitReq struct {
 	CallbackURL      string            `json:"callbackUrl,optional"`      // 可选：终态 Webhook 回调 URL（第一梯队-3）
 	Labels           map[string]string `json:"labels,optional"`           // 可选：任务标签（第一梯队-4）
 	GangSize         int               `json:"gangSize,optional"`         // 可选：Gang Scheduling 大小（第二梯队-6）
-	Resources        map[string]string `json:"resources,optional"`        // 可选：GPU 资源声明（第三梯队-12）
+	Resources        map[string]string `json:"resources,optional"`        // 可选：CPU/内存/GPU 资源声明（第三梯队-12）
 }
 
 // GetReq GET /api/v1/tasks/:id —— 查任务详情（路径参数）
@@ -72,6 +76,7 @@ type CancelReq struct {
 // TaskResp 是任务详情/列表项的响应 DTO（与 model.Task 字段同构，json tag 复用）
 type TaskResp struct {
 	ID               string            `json:"id"`
+	Name             string            `json:"name,omitempty"`
 	UID              string            `json:"uid,omitempty"`
 	JobName          string            `json:"jobName,omitempty"`
 	QueueID          string            `json:"queueId,omitempty"` // 绑定队列（第二梯队-8）
@@ -81,7 +86,10 @@ type TaskResp struct {
 	Priority         int               `json:"priority"`
 	DependsOn        []string          `json:"dependsOn"`
 	Image            string            `json:"image"`
+	Entrypoint       []string          `json:"entrypoint,omitempty"`
 	Command          []string          `json:"command"`
+	WorkingDir       string            `json:"workingDir,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
 	TimeoutSeconds   int32             `json:"timeoutSeconds"`
 	BackoffLimit     int32             `json:"backoffLimit"`
 	ConcurrencyGroup string            `json:"concurrencyGroup,omitempty"`
@@ -115,7 +123,11 @@ type CronJobReq struct {
 // TaskSpec 是到点创建的任务定义（与 SubmitReq 复用核心字段）
 type TaskSpec struct {
 	Image            string            `json:"image"`                     // 必填：容器镜像
-	Command          []string          `json:"command,optional"`          // 可选：启动命令
+	Name             string            `json:"name,optional"`             // 可选：任务名称
+	Entrypoint       []string          `json:"entrypoint,optional"`       // 可选：覆盖镜像 ENTRYPOINT
+	Command          []string          `json:"command,optional"`          // 可选：容器启动参数
+	WorkingDir       string            `json:"workingDir,optional"`       // 可选：容器工作目录
+	Env              map[string]string `json:"env,optional"`              // 可选：容器环境变量
 	TimeoutSeconds   int32             `json:"timeoutSeconds,optional"`   // 可选：默认 600
 	BackoffLimit     int32             `json:"backoffLimit,optional"`     // 可选：默认 2
 	ConcurrencyGroup string            `json:"concurrencyGroup,optional"` // 可选：并发分组

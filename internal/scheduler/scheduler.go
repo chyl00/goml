@@ -266,7 +266,8 @@ func fireSensor(ctx context.Context, st store.Store, q Enqueuer, r store.SensorR
 	// 生成任务 ID：sensor-<sensorId>-<unix时间戳>（保证唯一）
 	taskID := fmt.Sprintf("sensor-%s-%d", r.ID, now().Unix())
 	t := &model.Task{
-		ID: taskID, Image: spec.Image, Command: spec.Command,
+		ID: taskID, Name: spec.Name, Image: spec.Image, Entrypoint: spec.Entrypoint, Command: spec.Command,
+		WorkingDir: spec.WorkingDir, Env: spec.Env,
 		TimeoutSeconds: spec.TimeoutSeconds, BackoffLimit: spec.BackoffLimit,
 		ConcurrencyGroup: spec.ConcurrencyGroup, QueueID: spec.QueueID, Priority: spec.Priority,
 		Spot: spec.Spot, CallbackURL: spec.CallbackURL,
@@ -294,7 +295,8 @@ func fireCronJob(ctx context.Context, st store.Store, q Enqueuer, r store.CronJo
 	// 生成任务 ID：cron-<cronJobId>-<unix时间戳>（保证唯一且可追溯来源）
 	taskID := fmt.Sprintf("cron-%s-%d", r.ID, now().Unix())
 	t := &model.Task{
-		ID: taskID, Image: spec.Image, Command: spec.Command,
+		ID: taskID, Name: spec.Name, Image: spec.Image, Entrypoint: spec.Entrypoint, Command: spec.Command,
+		WorkingDir: spec.WorkingDir, Env: spec.Env,
 		TimeoutSeconds: spec.TimeoutSeconds, BackoffLimit: spec.BackoffLimit,
 		ConcurrencyGroup: spec.ConcurrencyGroup, QueueID: spec.QueueID, Priority: spec.Priority,
 		Spot: spec.Spot, CallbackURL: spec.CallbackURL,

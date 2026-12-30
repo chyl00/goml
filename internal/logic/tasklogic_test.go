@@ -68,3 +68,37 @@ func TestSubmitRejectsMissingOrSelfDependency(t *testing.T) {
 		}
 	}
 }
+
+// 通用任务运行参数校验必须先于持久化返回 422，且不依赖 svcCtx 初始化。
+func TestGeneralTaskRuntimeValidation(t *testing.T) {
+	l := &TaskLogic{ctx: context.Background(), svcCtx: nil}
+	cases := []struct {
+		name string
+		req  *types.SubmitReq
+	}{
+		{name: "invalid env key", req: &types.SubmitReq{ID: "t1", Image: "alpine:3.20", Env: map[string]string{"1BAD": "x"}}},
+		{name: "relative working dir", req: &types.SubmitReq{ID: "t2", Image: "alpine:3.20", WorkingDir: "app"}},
+		{name: "invalid resource key", req: &types.SubmitReq{ID: "t3", Image: "alpine:3.20", Resources: map[string]string{"gpu": "1"}}},
+		{name: "negative resource", req: &types.SubmitReq{ID: "t4", Image: "alpine:3.20", Resources: map[string]string{"cpu": "-1"}}},
+		{name: "fractional gpu", req: &types.SubmitReq{ID: "t5", Image: "alpine:3.20", Resources: map[string]string{"nvidia.com/gpu": "0.5"}}},
+	}
+	for _, tc := range cases {
+		if _, status, err := l.Submit(tc.req); status != 422 || !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("%s: want 422 ErrInvalidArgument, got status=%d err=%v", tc.name, status, err)
+		}
+	}
+}
+
+func TestNormalizeTaskRuntimeHelpers(t *testing.T) {
+	env, err := normalizeTaskEnv(map[string]string{"BATCH_SIZE": "32"})
+	if err != nil || env["BATCH_SIZE"] != "32" {
+		t.Fatalf("valid env rejected: env=%v err=%v", env, err)
+	}
+	resources, err := normalizeTaskResources(map[string]string{"cpu": "500m", "memory": "256Mi", "nvidia.com/gpu": "1"})
+	if err != nil || resources["memory"] != "256Mi" {
+		t.Fatalf("valid resources rejected: resources=%v err=%v", resources, err)
+	}
+	if got := normalizeTaskArgv([]string{" python3 ", "", " job.py "}); len(got) != 2 || got[0] != "python3" || got[1] != "job.py" {
+		t.Fatalf("argv normalization unexpected: %v", got)
+	}
+}

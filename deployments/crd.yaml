@@ -35,9 +35,21 @@ spec:
               properties:
                 image:
                   type: string
+                name:
+                  type: string
+                entrypoint:
+                  type: array
+                  items:
+                    type: string
                 command:
                   type: array
                   items:
+                    type: string
+                workingDir:
+                  type: string
+                env:
+                  type: object
+                  additionalProperties:
                     type: string
                 timeoutSeconds:
                   type: integer

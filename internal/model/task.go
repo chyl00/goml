@@ -52,6 +52,7 @@ func IsValidTransition(from, to Phase) bool {
 // Task 是 PG task 表的领域模型（业务视角：多了 submitter 等业务字段）
 type Task struct {
 	ID               string            `json:"id"`                         // 业务侧任务 ID（幂等键，客户端生成）
+	Name             string            `json:"name,omitempty"`             // 用户可读的任务名称（展示/搜索用，不影响调度）
 	UID              string            `json:"uid,omitempty"`              // 阶段 2：K8s 分配的 UID（对账用）
 	JobName          string            `json:"jobName,omitempty"`          // 阶段 2：底层 K8s Job 名
 	QueueID          string            `json:"queueId,omitempty"`          // 绑定队列（第二梯队-8）
@@ -61,7 +62,10 @@ type Task struct {
 	Priority         int               `json:"priority"`                   // 优先级：越大越先被调度（调度器排序用）
 	DependsOn        []string          `json:"dependsOn"`                  // 依赖的上游任务 id 数组（DAG 边）
 	Image            string            `json:"image"`                      // spec 快照：容器镜像
-	Command          []string          `json:"command"`                    // spec 快照：启动命令
+	Entrypoint       []string          `json:"entrypoint,omitempty"`       // spec 快照：覆盖镜像 ENTRYPOINT（可选）
+	Command          []string          `json:"command"`                    // spec 快照：容器启动参数（覆盖/追加 CMD）
+	WorkingDir       string            `json:"workingDir,omitempty"`       // spec 快照：容器工作目录（可选）
+	Env              map[string]string `json:"env,omitempty"`              // spec 快照：容器环境变量
 	TimeoutSeconds   int32             `json:"timeoutSeconds"`             // spec 快照：超时秒数
 	BackoffLimit     int32             `json:"backoffLimit"`               // spec 快照：最大重试次数
 	ConcurrencyGroup string            `json:"concurrencyGroup,omitempty"` // spec 快照：并发分组（阶段 3 限流用）

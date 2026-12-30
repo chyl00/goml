@@ -47,8 +47,8 @@ func New(db *sql.DB) Store { return &pgStore{db: db} } // 返回接口：隐藏�
 func (s *pgStore) SetPublisher(p *eventbus.Publisher) { s.publisher = p }
 
 // taskColumns SELECT 列清单（顺序与 rowToTask 的 Scan 严格对应）
-const taskColumns = `id, uid, job_name, queue_id, phase, attempt, message, priority, depends_on, image,
-	command, timeout_seconds, backoff_limit, concurrency_group, spot,
+const taskColumns = `id, name, uid, job_name, queue_id, phase, attempt, message, priority, depends_on, image,
+	entrypoint, command, working_dir, env, timeout_seconds, backoff_limit, concurrency_group, spot,
 	webhook_url, labels, gang_size, resources,
 	cancel_requested, submitter, created_at, updated_at`
 
@@ -59,13 +59,13 @@ const taskColumns = `id, uid, job_name, queue_id, phase, attempt, message, prior
 //	NULL 列（uid/job_name/queue_id/webhook_url/gang_size）用 sql.Null* 类型安全接收。
 func (s *pgStore) rowToTask(sc interface{ Scan(...any) error }) (*model.Task, error) {
 	var t model.Task
-	var cmd, deps, labelsJSON, resourcesJSON []byte // JSONB 列扫描为 []byte 再 Unmarshal
-	var uid, jobName, queueID sql.NullString        // NullString：NULL → Valid=false，非 NULL → Valid=true
-	var webhookURL sql.NullString                   // webhook_url 可为 NULL（空 = 不回调）
-	var gangSize sql.NullInt64                      // gang_size 可为 NULL（NULL = 非 Gang 任务）
+	var cmd, entrypoint, deps, labelsJSON, resourcesJSON, envJSON []byte // JSONB 列扫描为 []byte 再 Unmarshal
+	var uid, jobName, queueID sql.NullString                             // NullString：NULL → Valid=false，非 NULL → Valid=true
+	var webhookURL sql.NullString                                        // webhook_url 可为 NULL（空 = 不回调）
+	var gangSize sql.NullInt64                                           // gang_size 可为 NULL（NULL = 非 Gang 任务）
 	err := sc.Scan(
-		&t.ID, &uid, &jobName, &queueID, &t.Phase, &t.Attempt, &t.Message, &t.Priority, &deps, &t.Image, // 基础字段
-		&cmd, &t.TimeoutSeconds, &t.BackoffLimit, &t.ConcurrencyGroup, &t.Spot, // spec 快照
+		&t.ID, &t.Name, &uid, &jobName, &queueID, &t.Phase, &t.Attempt, &t.Message, &t.Priority, &deps, &t.Image, // 基础字段
+		&entrypoint, &cmd, &t.WorkingDir, &envJSON, &t.TimeoutSeconds, &t.BackoffLimit, &t.ConcurrencyGroup, &t.Spot, // spec 快照
 		&webhookURL, &labelsJSON, &gangSize, &resourcesJSON, // 第一梯队-3/4 + 第二梯队-6 + 第三梯队-12
 		&t.CancelRequested, &t.Submitter, &t.CreatedAt, &t.UpdatedAt, // 审计字段
 	)
@@ -84,6 +84,16 @@ func (s *pgStore) rowToTask(sc interface{ Scan(...any) error }) (*model.Task, er
 	if len(cmd) > 0 {
 		if err := json.Unmarshal(cmd, &t.Command); err != nil {
 			log.Printf("unmarshal command: %v", err)
+		}
+	}
+	if len(entrypoint) > 0 {
+		if err := json.Unmarshal(entrypoint, &t.Entrypoint); err != nil {
+			log.Printf("unmarshal entrypoint: %v", err)
+		}
+	}
+	if len(envJSON) > 0 {
+		if err := json.Unmarshal(envJSON, &t.Env); err != nil {
+			log.Printf("unmarshal task env: %v", err)
 		}
 	}
 	if len(deps) > 0 {
@@ -107,8 +117,10 @@ func (s *pgStore) rowToTask(sc interface{ Scan(...any) error }) (*model.Task, er
 // submitTaskTx 在既有事务中幂等插入单个任务并计算初始 phase。
 // 返回 inserted=false 表示 id 已存在（并发/重复提交），调用方据此避免重复入队。
 func (s *pgStore) submitTaskTx(ctx context.Context, tx *sql.Tx, t *model.Task) (bool, error) {
-	// JSONB 列需 Marshal 成 JSON 字符串存入 PG（command/depends_on/labels/resources）
+	// JSONB 列需 Marshal 成 JSON 字符串存入 PG（command/entrypoint/env/depends_on/labels/resources）
 	cmd, _ := json.Marshal(t.Command)
+	entrypoint, _ := json.Marshal(t.Entrypoint)
+	envJSON, _ := json.Marshal(t.Env)
 	deps, _ := json.Marshal(t.DependsOn)
 	labelsJSON, _ := json.Marshal(t.Labels)
 	resourcesJSON, _ := json.Marshal(t.Resources)
@@ -138,14 +150,14 @@ func (s *pgStore) submitTaskTx(ctx context.Context, tx *sql.Tx, t *model.Task) (
 	}
 
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO task (id, phase, attempt, image, command, timeout_seconds,
-		                 backoff_limit, concurrency_group, submitter,
+		INSERT INTO task (id, name, phase, attempt, image, entrypoint, command, working_dir, env,
+		                 timeout_seconds, backoff_limit, concurrency_group, submitter,
 		                 priority, depends_on, spot, webhook_url, labels, gang_size, resources, queue_id)
-		VALUES ($1, $2, 0, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+		VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 		ON CONFLICT (id) DO NOTHING`,
-		t.ID, string(phase), t.Image, cmd, t.TimeoutSeconds, t.BackoffLimit,
-		t.ConcurrencyGroup, t.Submitter, t.Priority, string(deps), t.Spot,
-		t.CallbackURL, labelsJSON, t.GangSize, resourcesJSON, t.QueueID)
+		t.ID, t.Name, string(phase), t.Image, entrypoint, cmd, t.WorkingDir, envJSON,
+		t.TimeoutSeconds, t.BackoffLimit, t.ConcurrencyGroup, t.Submitter,
+		t.Priority, string(deps), t.Spot, t.CallbackURL, labelsJSON, t.GangSize, resourcesJSON, t.QueueID)
 	if err != nil {
 		return false, fmt.Errorf("insert task: %w", err)
 	}
@@ -758,7 +770,8 @@ func (s *pgStore) SubmitArray(ctx context.Context, baseID string, t *model.Task,
 	for i := 0; i < arraySize; i++ {
 		taskID := fmt.Sprintf("%s-%d", baseID, i)
 		task := &model.Task{
-			ID: taskID, Image: t.Image, Command: t.Command,
+			ID: taskID, Name: t.Name, Image: t.Image, Entrypoint: t.Entrypoint, Command: t.Command,
+			WorkingDir: t.WorkingDir, Env: t.Env,
 			TimeoutSeconds: t.TimeoutSeconds, BackoffLimit: t.BackoffLimit,
 			ConcurrencyGroup: t.ConcurrencyGroup, QueueID: t.QueueID, Submitter: t.Submitter,
 			Priority: t.Priority, DependsOn: t.DependsOn, Spot: t.Spot,

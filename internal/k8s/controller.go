@@ -166,6 +166,7 @@ func syncStatus(ctx context.Context, c *Client, namespace string, task *Task, jo
 // Controller 负责 CRD → Job 的翻译（spec → JobSpec）
 func (c *Client) submitJobFromSpec(ctx context.Context, namespace string, taskID string, spec *TaskSpec, crdName string, crdUID string) (string, error) {
 	return c.SubmitTask(ctx, namespace, taskID,
-		spec.Image, spec.Command, spec.TimeoutSeconds, spec.BackoffLimit,
+		spec.Image, spec.Entrypoint, spec.Command, spec.WorkingDir, spec.Env,
+		spec.TimeoutSeconds, spec.BackoffLimit,
 		spec.Spot, spec.Resources, crdName, crdUID)
 }

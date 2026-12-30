@@ -42,7 +42,11 @@ type Task struct {
 // 对标 batchv1.JobSpec，但字段名更贴近平台语义
 type TaskSpec struct {
 	Image            string            `json:"image"`                      // 必填：容器镜像（如 busybox:latest）
+	Name             string            `json:"name,omitempty"`             // 可选：用户可读任务名称（仅展示）
+	Entrypoint       []string          `json:"entrypoint,omitempty"`       // 可选：覆盖镜像 ENTRYPOINT
 	Command          []string          `json:"command,omitempty"`          // 可选：容器入口参数（args 形式，镜像 CMD 之后追加）
+	WorkingDir       string            `json:"workingDir,omitempty"`       // 可选：容器工作目录
+	Env              map[string]string `json:"env,omitempty"`              // 可选：容器环境变量
 	TimeoutSeconds   int32             `json:"timeoutSeconds,omitempty"`   // 可选：超时秒数（超时 Job 被强制终止）
 	BackoffLimit     int32             `json:"backoffLimit,omitempty"`     // 可选：重试次数（失败 Pod 数达此值后 Job 标记 Failed）
 	ConcurrencyGroup string            `json:"concurrencyGroup,omitempty"` // 可选：并发分组（同组任务受并发上限约束）

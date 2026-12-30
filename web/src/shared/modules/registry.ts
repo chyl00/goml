@@ -308,14 +308,14 @@ export const MODULES = [
   {
     id: 'tasks',
     path: 'tasks',
-    title: '任务',
+    title: '通用任务',
     label: '通用任务',
     icon: 'CheckCircleOutlined',
     permission: 'tasks:view',
     group: 'extensions',
     tier: 'extension',
     order: 60,
-    description: '底层通用容器任务与 8 态状态机',
+    description: '运行任意容器镜像的批处理与脚本任务，不绑定数据集或模型',
   },
   {
     id: 'exports',

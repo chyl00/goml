@@ -3,6 +3,7 @@
 
 export interface Task {
   id: string
+  name?: string
   uid?: string
   jobName?: string
   queueId?: string
@@ -12,7 +13,10 @@ export interface Task {
   priority?: number
   dependsOn?: string[]
   image: string
+  entrypoint?: string[]
   command?: string[]
+  workingDir?: string
+  env?: Record<string, string>
   timeoutSeconds?: number
   backoffLimit?: number
   concurrencyGroup?: string

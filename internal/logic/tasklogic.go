@@ -9,9 +9,12 @@ import (
 	"errors"        // errors.Is：区分 ErrNotFound 与其他错误
 	"fmt"           // 错误包装 fmt.Errorf
 	"log"           // 入队失败降级日志
+	"regexp"        // 环境变量名校验
 	"strconv"       // limit/offset 字符串转整数（ListReq 收敛）
 	"strings"       // 标签过滤：Split / SplitN
 	"time"          // 进度流轮询间隔
+
+	"k8s.io/apimachinery/pkg/api/resource" // 任务资源规格校验（cpu / memory / nvidia.com/gpu）
 
 	"base/internal/model"   // 领域模型（状态机定义）
 	"base/internal/store"   // 状态机仓储接口
@@ -70,6 +73,30 @@ func (l *TaskLogic) Submit(req *types.SubmitReq) (*types.TaskResp, int, error) {
 			return nil, 422, fmt.Errorf("%w: callbackUrl: %v", ErrInvalidArgument, err)
 		}
 	}
+	// 通用任务运行参数校验：名称、环境变量、入口/参数、工作目录与资源规格。
+	// 通用任务不绑定数据集/模型，但必须能安全表达任意容器镜像的常见运行配置。
+	req.Name = strings.TrimSpace(req.Name)
+	if len([]rune(req.Name)) > 120 {
+		return nil, 422, fmt.Errorf("%w: name must be <= 120 characters", ErrInvalidArgument)
+	}
+	req.WorkingDir = strings.TrimSpace(req.WorkingDir)
+	if req.WorkingDir != "" {
+		if len(req.WorkingDir) > 256 || !strings.HasPrefix(req.WorkingDir, "/") || strings.ContainsRune(req.WorkingDir, 0) {
+			return nil, 422, fmt.Errorf("%w: workingDir must be an absolute container path (e.g. /app) and <= 256 characters", ErrInvalidArgument)
+		}
+	}
+	env, err := normalizeTaskEnv(req.Env)
+	if err != nil {
+		return nil, 422, err
+	}
+	req.Env = env
+	req.Entrypoint = normalizeTaskArgv(req.Entrypoint)
+	req.Command = normalizeTaskArgv(req.Command)
+	resources, err := normalizeTaskResources(req.Resources)
+	if err != nil {
+		return nil, 422, err
+	}
+	req.Resources = resources
 
 	// 数组作业规模上限（审计 P1-12）
 	if req.ArraySize > 1000 {
@@ -106,6 +133,14 @@ func (l *TaskLogic) Submit(req *types.SubmitReq) (*types.TaskResp, int, error) {
 		return nil, 500, err // 非"不存在"的错误是真故障
 	}
 
+	// GPU 容量预检放在幂等快速路径之后：重复提交同一任务应直接返回已有任务，
+	// 不能因集群当前 GPU 容量变化把幂等重试误判为 422。
+	if gpuRequested := taskGPURequest(resources); gpuRequested > 0 {
+		if err := ValidateGPURequest(l.ctx, l.svcCtx, gpuRequested); err != nil {
+			return nil, 422, err
+		}
+	}
+
 	// 依赖合法性校验（P2-02）：拒绝自依赖与不存在的上游任务，避免任务永久停留 Blocked。
 	for _, dep := range req.DependsOn {
 		dep = strings.TrimSpace(dep)
@@ -136,7 +171,8 @@ func (l *TaskLogic) Submit(req *types.SubmitReq) (*types.TaskResp, int, error) {
 	// 数组作业：arraySize > 1 时一次创建 N 个 task（对标 AWS Batch array jobs）
 	if req.ArraySize > 1 {
 		t := &model.Task{
-			Image: req.Image, Command: req.Command,
+			Name: req.Name, Image: req.Image, Entrypoint: req.Entrypoint, Command: req.Command,
+			WorkingDir: req.WorkingDir, Env: req.Env,
 			TimeoutSeconds: req.TimeoutSeconds, BackoffLimit: req.BackoffLimit,
 			ConcurrencyGroup: req.ConcurrencyGroup, Submitter: req.Submitter,
 			Priority: req.Priority, DependsOn: req.DependsOn, Spot: req.Spot,
@@ -167,7 +203,8 @@ func (l *TaskLogic) Submit(req *types.SubmitReq) (*types.TaskResp, int, error) {
 
 	// 落 PG（SQL 侧 ON CONFLICT DO NOTHING 是并发兜底，RowsAffected=0 表示并发重复提交）
 	t := &model.Task{
-		ID: req.ID, Image: req.Image, Command: req.Command,
+		ID: req.ID, Name: req.Name, Image: req.Image, Entrypoint: req.Entrypoint, Command: req.Command,
+		WorkingDir: req.WorkingDir, Env: req.Env,
 		TimeoutSeconds: req.TimeoutSeconds, BackoffLimit: req.BackoffLimit,
 		ConcurrencyGroup: req.ConcurrencyGroup, Submitter: req.Submitter,
 		Priority: req.Priority, DependsOn: req.DependsOn, Spot: req.Spot,
@@ -773,14 +810,109 @@ func isTerminalPhase(phase string) bool {
 }
 
 // convertTask 把领域模型转成响应 DTO（model → types，json tag 完全一致所以直接字段映射）
+var taskEnvKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+var taskResourceAllowlist = map[string]struct{}{
+	"cpu":            {},
+	"memory":         {},
+	"nvidia.com/gpu": {},
+}
+
+// normalizeTaskEnv 校验并规范化通用任务环境变量：键名必须是合法变量名，限制数量与总大小，
+// 防止通过巨型环境变量写爆 PodSpec；值保持原样，不做 shell 展开。
+func normalizeTaskEnv(env map[string]string) (map[string]string, error) {
+	if len(env) == 0 {
+		return nil, nil
+	}
+	if len(env) > 64 {
+		return nil, fmt.Errorf("%w: env supports at most 64 variables", ErrInvalidArgument)
+	}
+	out := make(map[string]string, len(env))
+	totalBytes := 0
+	for rawKey, value := range env {
+		key := strings.TrimSpace(rawKey)
+		if !taskEnvKeyPattern.MatchString(key) {
+			return nil, fmt.Errorf("%w: invalid environment variable name %q (must start with letter/underscore and contain only letters, digits, underscores)", ErrInvalidArgument, rawKey)
+		}
+		if strings.ContainsRune(value, 0) {
+			return nil, fmt.Errorf("%w: environment variable %s contains NUL byte", ErrInvalidArgument, key)
+		}
+		if _, exists := out[key]; exists {
+			return nil, fmt.Errorf("%w: duplicate environment variable %s", ErrInvalidArgument, key)
+		}
+		totalBytes += len(key) + len(value)
+		if totalBytes > 32*1024 {
+			return nil, fmt.Errorf("%w: environment variables exceed 32KiB", ErrInvalidArgument)
+		}
+		out[key] = value
+	}
+	return out, nil
+}
+
+// normalizeTaskArgv 去掉入口命令/参数中的空白 token，保留用户原始顺序。
+func normalizeTaskArgv(argv []string) []string {
+	if len(argv) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(argv))
+	for _, item := range argv {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// normalizeTaskResources 校验通用任务资源声明，只允许 cpu / memory / nvidia.com/gpu，
+// 拒绝非法或非正数规格（避免 K8s Job 下发时 MustParse panic 或 scheduling 异常）。
+func normalizeTaskResources(resources map[string]string) (map[string]string, error) {
+	if len(resources) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(resources))
+	for rawKey, rawVal := range resources {
+		key := strings.TrimSpace(rawKey)
+		val := strings.TrimSpace(rawVal)
+		if _, ok := taskResourceAllowlist[key]; !ok {
+			return nil, fmt.Errorf("%w: unsupported resource %q (supported: cpu, memory, nvidia.com/gpu)", ErrInvalidArgument, rawKey)
+		}
+		q, err := resource.ParseQuantity(val)
+		if err != nil || q.Sign() <= 0 {
+			return nil, fmt.Errorf("%w: invalid resource %s=%q", ErrInvalidArgument, key, rawVal)
+		}
+		if key == "nvidia.com/gpu" && q.MilliValue()%1000 != 0 {
+			return nil, fmt.Errorf("%w: nvidia.com/gpu must be a positive integer", ErrInvalidArgument)
+		}
+		out[key] = val
+	}
+	return out, nil
+}
+
+// taskGPURequest 返回资源规格中的 GPU 卡数（未申请或解析失败返回 0）。
+func taskGPURequest(resources map[string]string) int {
+	raw := strings.TrimSpace(resources["nvidia.com/gpu"])
+	if raw == "" {
+		return 0
+	}
+	q, err := resource.ParseQuantity(raw)
+	if err != nil || q.Sign() <= 0 {
+		return 0
+	}
+	return int(q.Value())
+}
+
 func convertTask(t *model.Task) *types.TaskResp {
 	if t == nil {
 		return nil
 	}
 	return &types.TaskResp{
-		ID: t.ID, UID: t.UID, JobName: t.JobName, QueueID: t.QueueID, Phase: string(t.Phase),
+		ID: t.ID, Name: t.Name, UID: t.UID, JobName: t.JobName, QueueID: t.QueueID, Phase: string(t.Phase),
 		Attempt: t.Attempt, Message: t.Message, Priority: t.Priority,
-		DependsOn: t.DependsOn, Image: t.Image, Command: t.Command,
+		DependsOn: t.DependsOn, Image: t.Image, Entrypoint: t.Entrypoint, Command: t.Command,
+		WorkingDir: t.WorkingDir, Env: t.Env,
 		TimeoutSeconds: t.TimeoutSeconds, BackoffLimit: t.BackoffLimit,
 		ConcurrencyGroup: t.ConcurrencyGroup, Spot: t.Spot,
 		CallbackURL: t.CallbackURL, Labels: t.Labels, GangSize: t.GangSize,

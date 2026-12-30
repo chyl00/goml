@@ -534,7 +534,7 @@ helm upgrade --install mcp helm/ -n compute --create-namespace
 
 | 方法 | 路径 | 所需权限 | 说明 |
 |---|---|---|---|
-| POST | `/api/v1/tasks` | tasks:write | 幂等提交任务（id 客户端生成，重复提交返回同一任务） |
+| POST | `/api/v1/tasks` | tasks:write | 幂等提交通用任务（任意容器镜像 + 启动参数/环境变量/资源规格，不绑定数据集或模型） |
 | GET | `/api/v1/tasks` | tasks:view/dashboard:view | 分页列表（phase / limit / offset / labels 过滤） |
 | GET | `/api/v1/tasks/:id` | tasks:view | 任务详情（当前 phase + spec 快照） |
 | POST | `/api/v1/tasks/:id/cancel` | tasks:write | 幂等取消（终态任务重复取消无副作用） |
@@ -591,7 +591,7 @@ helm upgrade --install mcp helm/ -n compute --create-namespace
 | GET | `/metrics` | Bearer Token | Prometheus 指标；production 配置 `OBSERVABILITY_METRICS_TOKEN` 后必须带正确 Bearer（缺失/错误返回 401），未配置 token 时 fail-closed 返回 403；Prometheus 使用 `deployments/.prometheus_metrics_token` 认证 |
 
 <details>
-<summary>提交任务示例</summary>
+<summary>提交通用任务示例（任意容器镜像；训练模型请使用「训练作业」）</summary>
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/tasks \
@@ -599,11 +599,16 @@ curl -X POST http://localhost:8080/api/v1/tasks \
   -H "Content-Type: application/json" \
   -d '{
     "id": "task-001",
-    "image": "busybox",
-    "command": ["echo", "hello"],
+    "name": "每日数据清洗",
+    "image": "python:3.12-slim",
+    "command": ["python3", "/app/job.py", "--limit", "100"],
+    "workingDir": "/app",
+    "env": {"BATCH_SIZE": "100"},
+    "resources": {"cpu": "1", "memory": "512Mi"},
     "submitter": "alice",
     "concurrencyGroup": "cpu",
-    "timeoutSeconds": 60
+    "timeoutSeconds": 600,
+    "backoffLimit": 2
   }'
 ```
 

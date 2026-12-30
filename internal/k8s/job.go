@@ -5,6 +5,7 @@ import (
 	"fmt"      // 错误包装：fmt.Errorf("...: %w", err)
 	"io"       // io.Writer：日志流式输出写入目标（第一梯队-5）
 	"net/http" // http.Flusher 接口：SSE 实时刷新（Flush 推送缓冲）
+	"sort"     // 环境变量按 key 排序，保证 PodSpec 稳定可复现
 	"strings"  // 名称清洗 + 错误判断
 	"time"     // Job 创建时间（GPU 碎片化 Pending 检测）
 
@@ -43,7 +44,10 @@ type JobStatus struct {
 //	namespace      → 目标命名空间
 //	taskID         → 平台任务 id（PG task.id，用于 label 关联）
 //	image          → 容器镜像
-//	command        → 容器入口参数（args 形式，镜像 CMD 之后追加）
+//	entrypoint     → 容器入口命令（覆盖镜像 ENTRYPOINT，空则沿用镜像默认）
+//	command        → 容器启动参数（覆盖/追加镜像 CMD）
+//	workingDir     → 容器工作目录（空则沿用镜像默认）
+//	env            → 容器环境变量
 //	timeoutSeconds → 超时秒数（超时 Job 被强制终止）
 //	backoffLimit   → 重试次数（失败 Pod 数达此值后 Job 标记 Failed）
 //	spot           → 是否 Spot 抢占式实例
@@ -52,7 +56,7 @@ type JobStatus struct {
 //	ownerCRDUID   → 关联的 CRD UID
 //
 // 返回：(string, error) → Job 名或错误
-func (c *Client) SubmitTask(ctx context.Context, namespace string, taskID string, image string, command []string, timeoutSeconds int32, backoffLimit int32, spot bool, resources map[string]string, ownerCRDName string, ownerCRDUID string) (string, error) {
+func (c *Client) SubmitTask(ctx context.Context, namespace string, taskID string, image string, entrypoint []string, command []string, workingDir string, env map[string]string, timeoutSeconds int32, backoffLimit int32, spot bool, resources map[string]string, ownerCRDName string, ownerCRDUID string) (string, error) {
 	jobName := jobNameFor(taskID)
 
 	// 幂等：Job 已存在直接返回（并发下两个请求同时创建，冲突方走这里）
@@ -85,7 +89,7 @@ func (c *Client) SubmitTask(ctx context.Context, namespace string, taskID string
 			BackoffLimit:            &backoffLimit,                  // 重试次数（与 PG backoff_limit 对齐）
 			ActiveDeadlineSeconds:   ptrTo64(int64(timeoutSeconds)), // 超时强制终止（JobSpec 字段是 *int64）
 			TTLSecondsAfterFinished: ptrTo(int32(3600)),             // 完成后 1h 自动清理（对标 K8s TTL）
-			Template:                podSpecFor(image, command, spot, resources),
+			Template:                podSpecFor(image, entrypoint, command, workingDir, env, spot, resources),
 		},
 	}
 
@@ -231,12 +235,12 @@ func jobNameFor(taskID string) string {
 	return strings.Trim(name, "-")
 }
 
-// podSpecFor 构造 Pod spec：镜像 + 命令（args 形式执行）。
+// podSpecFor 构造 Pod spec：镜像 + 可选入口命令/启动参数/工作目录/环境变量 + 资源规格。
 // spot=true 时添加 Spot 节点选择器 + 容忍度（对标各厂商 Spot 实例）。
-// resources 非空时设置容器资源限制（第三梯队-12：GPU 资源感知调度）。
-// 参数：image/command/spot/resources → Pod 规格参数
+// resources 非空时同步设置 requests/limits（第三梯队-12：GPU 资源感知调度）。
+// 参数：image/entrypoint/command/workingDir/env/spot/resources → Pod 规格参数
 // 返回：corev1.PodTemplateSpec → Job 的 Pod 模板
-func podSpecFor(image string, command []string, spot bool, resources map[string]string) corev1.PodTemplateSpec {
+func podSpecFor(image string, entrypoint, command []string, workingDir string, env map[string]string, spot bool, resources map[string]string) corev1.PodTemplateSpec {
 	spec := corev1.PodTemplateSpec{
 		Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever, // Job 语义：失败由 Job backoff 重试，不靠 Pod restart
@@ -244,23 +248,46 @@ func podSpecFor(image string, command []string, spot bool, resources map[string]
 				Name:            "task",
 				Image:           image,
 				ImagePullPolicy: corev1.PullIfNotPresent, // 本地 kind load 的镜像不触发远程拉取
-				Args:            command,                 // ["echo","hello"] → 容器入口参数（追加到镜像 CMD 之后）
+				Command:         entrypoint,              // 覆盖镜像 ENTRYPOINT（为空则沿用镜像默认）
+				Args:            command,                 // 覆盖/追加镜像 CMD
+				WorkingDir:      workingDir,
 			}},
 		},
 	}
-	// GPU / CPU 资源限制（第三梯队-12）
+	// 环境变量按名称排序后写入，避免 map 遍历顺序导致 PodSpec 抖动。
+	if len(env) > 0 {
+		keys := make([]string, 0, len(env))
+		for k := range env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		envVars := make([]corev1.EnvVar, 0, len(keys))
+		for _, k := range keys {
+			envVars = append(envVars, corev1.EnvVar{Name: k, Value: env[k]})
+		}
+		spec.Spec.Containers[0].Env = envVars
+	}
+	// GPU / CPU 资源限制（第三梯队-12）：requests 与 limits 对齐，保证调度器按真实规格筛选节点。
 	if len(resources) > 0 {
-		limits := make(corev1.ResourceList)
+		requests := corev1.ResourceList{}
+		limits := corev1.ResourceList{}
 		for k, v := range resources {
 			// K8s 资源名称：nvidia.com/gpu, cpu, memory 等
-			quantity := parseQuantity(v)
+			quantity, err := resource.ParseQuantity(v)
+			if err != nil || quantity.Sign() <= 0 {
+				continue
+			}
+			requests[corev1.ResourceName(k)] = quantity
 			limits[corev1.ResourceName(k)] = quantity
 		}
-		spec.Spec.Containers[0].Resources = corev1.ResourceRequirements{
-			Limits: limits,
+		if len(limits) > 0 {
+			spec.Spec.Containers[0].Resources = corev1.ResourceRequirements{
+				Requests: requests,
+				Limits:   limits,
+			}
 		}
 		// GPU 任务需要节点选择器（只调度到 GPU 节点）
-		if _, hasGPU := resources["nvidia.com/gpu"]; hasGPU {
+		if quantity, ok := limits["nvidia.com/gpu"]; ok && quantity.Sign() > 0 {
 			if spec.Spec.NodeSelector == nil {
 				spec.Spec.NodeSelector = make(map[string]string)
 			}
@@ -284,14 +311,6 @@ func podSpecFor(image string, command []string, spot bool, resources map[string]
 		}
 	}
 	return spec
-}
-
-// parseQuantity 把字符串解析为 K8s resource.Quantity
-// 参数：s → 资源量字符串（如 "1", "500m", "2Gi"）
-// 返回：resource.Quantity → K8s 资源量类型
-func parseQuantity(s string) resource.Quantity {
-	q := resource.MustParse(s)
-	return q
 }
 
 // ptrTo 辅助：指针字面量（JobSpec 的可选整数字段需要 *int32 / *int64）

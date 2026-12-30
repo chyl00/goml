@@ -229,7 +229,11 @@ func dispatchOne(ctx context.Context, g *Group, q *queue.Queue, st store.Store,
 	// 下发 Task CRD（Controller 感知后创建底层 Job）
 	spec := &k8s.TaskSpec{
 		Image:            t.Image,
+		Name:             t.Name,
+		Entrypoint:       t.Entrypoint,
 		Command:          t.Command,
+		WorkingDir:       t.WorkingDir,
+		Env:              t.Env,
 		TimeoutSeconds:   t.TimeoutSeconds,
 		BackoffLimit:     t.BackoffLimit,
 		ConcurrencyGroup: t.ConcurrencyGroup,

@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased] — 2026-12-31 通用任务去训练化：任意容器任务入口与运行时参数补齐
+
+### 后端运行参数
+- 新增迁移 `054_task_general_runtime.sql`：`task` 表新增 `name`、`entrypoint`、`working_dir`、`env` 列（全部带默认值，兼容历史任务）。
+- `SubmitReq` / `Task` / `TaskResp` / Cron 与 Sensor 的 `TaskSpec` / Task CRD v1 schema 同步支持 `name`、`entrypoint`（覆盖镜像 ENTRYPOINT）、`workingDir`、`env`（环境变量）；K8s Job 下发时写入容器 `Command` / `Args` / `WorkingDir` / `Env`（按变量名排序），资源规格同时写入 `requests` 与 `limits`，仅申请 GPU 时添加 `nvidia.com/gpu` 节点选择器。
+- `TaskLogic.Submit` 增加通用任务参数校验并返回明确中文/英文 422：名称长度、工作目录必须为容器内绝对路径、环境变量键名/数量/总大小、`resources` 仅允许 `cpu` / `memory` / `nvidia.com/gpu` 且必须为正数（GPU 必须整数），申请 GPU 时复用集群容量预检；移除 `MustParse` 避免非法 quantity panic。
+
+### 前端通用任务页
+- `TasksView.vue` 不再预填训练镜像与训练命令：提供 Shell（`alpine:3.20`）、Python（`python:3.12-slim`）快速模板与清空按钮，镜像候选改为公共示例镜像 + 历史任务镜像。
+- 表单新增任务名称、启动参数、环境变量（复用 `KeyValueEditor`）、CPU/内存/GPU 资源规格、超时（分钟）、失败重试次数；高级折叠区提供入口命令、容器工作目录、依赖上游任务、优先级、并发分组、Spot 与回调 URL。
+- 列表改为展示任务名称/命令摘要 + 镜像、状态、资源规格、创建时间、提交人与日志/取消操作；模块注册表与页面文案明确「通用任务」运行任意容器镜像，不绑定数据集、模型或 MLflow，训练模型请使用「训练作业」。
+
+### 文档与验证
+- 同步 OpenAPI（`docs/openapi.yaml`）、README、`docs/manual.md` 中的通用任务字段与示例。
+- 新增后端单测覆盖通用任务 Pod 规格（入口/参数/工作目录/环境变量/requests+limits/GPU selector/非法 quantity 忽略）与提交参数校验；更新 `go vet`、架构门禁、全量竞态测试与前端 `vue-tsc` / `vitest` / `vite build` 验证。
+
 ## [Unreleased] — 2026-12-31 数据集/权重/实验数据版本管理完整性修复
 
 ### 并发安全与唯一性

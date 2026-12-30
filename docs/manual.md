@@ -93,6 +93,8 @@ docker compose --env-file deployments/.env -f deployments/docker-compose.prod.ym
 
 ### 3.1 通用任务
 
+通用任务用于运行**任意容器镜像**的批处理、脚本或数据处理作业，不绑定数据集、模型或 MLflow；训练模型请使用「训练作业」。提交时除镜像外可配置启动参数（`command`）、可选覆盖入口命令（`entrypoint`）、工作目录（`workingDir`）、环境变量（`env`）、资源规格（`resources.cpu/memory/nvidia.com/gpu`）、超时与失败重试次数。
+
 ```bash
 # 登录获取 JWT
 TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/auth/login \
@@ -102,9 +104,12 @@ TOKEN=$(curl -s -X POST http://localhost:8080/api/v1/auth/login \
 # 幂等提交（id 客户端生成，重复提交返回同一任务）
 curl -X POST http://localhost:8080/api/v1/tasks \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
-    "id": "task-001", "image": "busybox",
-    "command": ["echo", "hello"], "submitter": "alice",
-    "concurrencyGroup": "cpu", "timeoutSeconds": 60
+    "id": "task-001", "name": "每日数据清洗",
+    "image": "python:3.12-slim",
+    "command": ["python3", "/app/job.py", "--limit", "100"],
+    "workingDir": "/app", "env": {"BATCH_SIZE": "100"},
+    "resources": {"cpu": "1", "memory": "512Mi"},
+    "submitter": "alice", "concurrencyGroup": "cpu", "timeoutSeconds": 600
   }'
 
 # 查询状态 / 取消 / 流式日志
